@@ -162,6 +162,12 @@ export interface State {
   seen: Record<string, number>;
   engineHold: Record<string, { until: number; reason: string }>;
   engineFails: Record<string, number>;
+  /**
+   * Project names in the priority order you set by hand, top first. Unset or empty = A to Z.
+   * Higher projects are scheduled first among tasks of the same priority, and scouted first.
+   * Projects not listed (found after the order was set) come after the listed ones, A to Z.
+   */
+  repoOrder?: string[];
   /** Per-provider request log, newest last, capped per provider (see Store.recordStat). */
   providerStats?: Record<string, ProviderStat[]>;
 }
