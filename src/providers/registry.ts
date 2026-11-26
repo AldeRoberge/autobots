@@ -5,6 +5,7 @@ import { oneLine } from '../util.ts';
 import { builtin } from './builtin.ts';
 import { chat, listModels, ping, type QuotaWindow } from './client.ts';
 import type { ProviderStat } from '../types.ts';
+import { estimateCallTokens, type QuotaHint } from '../usage.ts';
 import { ProviderError, type ChatMessage, type ErrorKind, type ProviderPlugin, type Resolved } from './types.ts';
 
 export interface Health {
@@ -29,6 +30,8 @@ export interface ProviderView {
   model: string;
   priority: number;
   limits?: string;
+  /** Published numeric limits, for usage estimates. */
+  quota?: QuotaHint;
   signup?: string;
   /** The user picked this model (env var or keys.json) instead of the default. */
   modelOverridden?: boolean;
@@ -189,6 +192,7 @@ export class Registry {
           ...(e.plugin.autoModel ? { autoModel: true } : {}),
           priority: e.plugin.priority ?? 50,
           ...(e.plugin.limits ? { limits: e.plugin.limits } : {}),
+          ...(e.plugin.quota ? { quota: e.plugin.quota } : {}),
           ...(e.plugin.signup ? { signup: e.plugin.signup } : {}),
           source: e.source,
           health: { ...e.health, status: this.status(e, missing) },
@@ -277,7 +281,10 @@ export class Registry {
         }
         if (!message) throw new ProviderError('unknown', p.id, 'no model answered');
         const { quota, ...tokens } = usage;
-        this.onStat?.(p.id, { t: t0, outcome: 'success', latencyMs: Date.now() - t0, ...tokens });
+        // No usage field in the reply: estimate from the text, and mark it so it is never shown as measured.
+        const est = tokens.tokensIn === undefined || tokens.tokensOut === undefined ? estimateCallTokens(messages, tools, message) : null;
+        const stat: ProviderStat = { t: t0, outcome: 'success', latencyMs: Date.now() - t0, tokensIn: tokens.tokensIn ?? est!.tokensIn, tokensOut: tokens.tokensOut ?? est!.tokensOut, ...(est ? { tokensEst: true as const } : {}) };
+        this.onStat?.(p.id, stat);
         this.record(p.id, (h) => {
           h.status = 'ok';
           h.lastOkAt = Date.now();

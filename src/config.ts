@@ -29,6 +29,7 @@ export interface RepoConfig {
 export interface ScoutConfig {
   repoHours: number;
   gapMin: number;
+  /** Scout tasks per rolling 24 hours. A safety cap: 0 stops new scout tasks, and values above SCOUT_MAX_PER_DAY_CEILING are clamped to it. */
   maxPerDay: number;
   autoQueue: boolean;
 }
@@ -77,6 +78,9 @@ export interface PublishConfig {
   minGapMs: number;
 }
 
+/** The highest `scout.maxPerDay` a config file can set, so a typo cannot let scouts run unbounded. */
+export const SCOUT_MAX_PER_DAY_CEILING = 500;
+
 export const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 type Partialish = Partial<Omit<Config, 'engines'>> & {
@@ -85,6 +89,7 @@ type Partialish = Partial<Omit<Config, 'engines'>> & {
   pollSeconds?: number;
   engines?: Partial<Config['engines']>;
   publish?: Partial<PublishConfig> & { minGapSeconds?: number };
+  scout?: Partial<ScoutConfig>;
 };
 
 export function defaults(home: string): Config {
@@ -103,7 +108,7 @@ export function defaults(home: string): Config {
     autoqueue: true,
     ci: true,
     port: 4790,
-    scout: { repoHours: 6, gapMin: 10, maxPerDay: 12, autoQueue: true },
+    scout: { repoHours: 6, gapMin: 10, maxPerDay: 30, autoQueue: true },
     name: hostname(),
     host: '127.0.0.1',
     token: process.env.AUTOBOTS_TOKEN ?? '',
@@ -147,7 +152,12 @@ export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT
     autoqueue: m.autoqueue ?? base.autoqueue,
     ci: m.ci ?? base.ci,
     port: typeof m.port === 'number' && m.port >= 0 ? m.port : base.port,
-    scout: { ...base.scout, ...(m.scout ?? {}) },
+    scout: {
+      repoHours: num(m.scout?.repoHours, base.scout.repoHours, 0),
+      gapMin: num(m.scout?.gapMin, base.scout.gapMin, 0),
+      maxPerDay: Math.min(Math.floor(num(m.scout?.maxPerDay, base.scout.maxPerDay, 0)), SCOUT_MAX_PER_DAY_CEILING),
+      autoQueue: typeof m.scout?.autoQueue === 'boolean' ? m.scout.autoQueue : base.scout.autoQueue,
+    },
     name: m.name || base.name,
     host: m.host || base.host,
     token: m.token || base.token,

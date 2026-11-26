@@ -7,6 +7,7 @@ import { createGoal } from './brain.ts';
 import { PROJECT_ROOT } from './config.ts';
 import type { Runner } from './runner.ts';
 import { STATS_CAP, summarizeStats } from './store.ts';
+import { estimateSpend } from './usage.ts';
 import { stageAverages } from './progress.ts';
 import { startPublisher } from './publish.ts';
 import type { Goal, ProjectSwitch, Repo, Task } from './types.ts';
@@ -105,7 +106,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       manualOrder: !!store.state.repoOrder?.length,
       repos: r.repos.map((x) => ({ ranked: !!store.state.repoOrder?.includes(x.name), name: x.name, defaultBranch: x.defaultBranch, deliver: x.deliver, github: x.github, hasOrigin: x.hasOrigin, remote: x.remote, preview: !!cfg.repos[x.name]?.preview, deploy: !!x.deploy, open: store.state.tasks.filter((t) => t.repo === x.name && ['inbox', 'queued', 'running'].includes(t.status)).length, switches: r.projectSwitches(x.name), locked: lockedSwitches(x) })),
       engines: r.engineStatus(),
-      providers: r.registry.list().map((p) => ({ ...p, stats: summarizeStats(store.state.providerStats?.[p.id], t0) })),
+      providers: r.registry.list().map((p) => ({ ...p, stats: summarizeStats(store.state.providerStats?.[p.id], t0), spendEstimate: estimateSpend(p, store.state.providerStats?.[p.id], t0) })),
       pluginErrors: r.registry.loadErrors,
       activity: r.log.ring.slice(-120),
       computers: [{ name: cfg.name, self: true, online: true, seenAt: t0, data: summary() }, ...[...peers.values()].map((p) => ({ name: p.name, self: false, url: p.url, online: p.online, seenAt: p.seenAt, error: p.error, data: p.data }))],

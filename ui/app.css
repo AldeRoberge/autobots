@@ -179,6 +179,7 @@ h2 { font-size: 16px; margin: 28px 0 10px; display: flex; align-items: center; g
 .prow-b { padding: 4px 16px 14px 42px; border-top: 1px solid var(--border); }
 .spend { flex-basis: 100%; display: flex; align-items: center; gap: 10px; font-weight: 400; padding-left: 26px; }
 .spend .bar { max-width: 320px; } .spend .bar i { background: var(--success); } .spend .bar i.mid { background: var(--attn); } .spend .bar i.low { background: var(--danger); }
+.spend .bar.est i { opacity: .55; background-image: repeating-linear-gradient(45deg, transparent 0 4px, rgb(255 255 255 / .35) 4px 8px); }
 .spend .bar.unk { background: repeating-linear-gradient(45deg, var(--border-m) 0 4px, transparent 4px 8px); }
 .spend-t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .perr { margin: 6px 0; } .perr .raw { margin-top: 4px; } .perr .raw summary { display: inline-flex; } .perr pre { max-height: 180px; white-space: pre-wrap; word-break: break-all; margin: 6px 0 0; }

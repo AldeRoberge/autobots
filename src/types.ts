@@ -194,6 +194,8 @@ export interface ProviderStat {
   latencyMs: number;
   tokensIn?: number;
   tokensOut?: number;
+  /** The provider did not report token counts, so these were estimated from the text sent and received. */
+  tokensEst?: true;
 }
 
 export interface Activity {

@@ -257,7 +257,7 @@ Optional. Every field has a default; bad values fall back to the default. `data/
 | `engines` | `{ "order": ["claude","codex","bionic","api"], "custom": {} }` | engine order and custom engines; `bionic` runs only on the local model, `api` fails over across all providers |
 | `scout.repoHours` | `6` | minimum hours between scout passes on one repo |
 | `scout.gapMin` | `10` | minimum minutes between any two scout passes |
-| `scout.maxPerDay` | `12` | scout tasks per rolling 24 hours |
+| `scout.maxPerDay` | `30` | scout tasks per rolling 24 hours; a safety cap: `0` stops new scout tasks, values above `500` are clamped |
 | `scout.autoQueue` | `true` | queue the picked scout task; `false` leaves it in the inbox |
 | `repos` | `{}` | per-repo settings, keyed by repo name (see below) |
 

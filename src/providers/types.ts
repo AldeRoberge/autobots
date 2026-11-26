@@ -1,3 +1,5 @@
+import type { QuotaHint } from '../usage.ts';
+
 /**
  * Provider plugin contract. A plugin is a plain object (default export of a .ts/.js file, or an array of them).
  * Built-ins live in ./builtin.ts; your own go in `<data>/plugins/*.js` and are loaded at start.
@@ -25,6 +27,8 @@ export interface ProviderPlugin {
   priority?: number;
   /** Human-readable limits, shown in the UI. */
   limits?: string;
+  /** Published limits as numbers, for estimating what is left when responses carry no rate-limit headers. Numbers in `limits` ("20 req/min") are read too. */
+  quota?: QuotaHint;
   signup?: string;
   /** Liveness-check path relative to baseUrl (default "/models"), for providers whose /models rejects GET. */
   pingPath?: string;
