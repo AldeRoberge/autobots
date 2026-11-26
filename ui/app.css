@@ -303,3 +303,7 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
 .chat .chips { padding: 0 12px 8px; display: flex; flex-wrap: wrap; gap: 6px; }
 .chat-f { display: flex; gap: 8px; padding: 8px 12px 12px; align-items: flex-end; border-top: 1px solid var(--border-m); }
 .chat-f textarea { flex: 1; resize: none; min-height: 34px; max-height: 96px; }
+
+/* Model dropdown */
+.model-line { display: flex; flex-direction: column; gap: 2px; }
+.model-select { width: 100%; max-width: 100%; padding: 4px 6px; background: var(--subtle); color: inherit; border: 1px solid var(--border); border-radius: 6px; }

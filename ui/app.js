@@ -593,6 +593,61 @@ function providerStatsView(st, pid = '') {
 }
 
 /** 'last worked 3m ago' / 'failing since 1h' / 'never used' */
+// Model dropdown. Options load from the provider's own server the first time it is opened; picking one saves it at once.
+// "Default" clears the choice, "Other…" asks for any id. A state push re-renders the card, which just resets the dropdown.
+function modelPicker(p) {
+  const DEFAULT = '__default__';
+  const OTHER = '__other__';
+  const sel = h('select', { class: 'mono model-select', 'aria-label': p.name + ' model', disabled: p.health.status === 'disabled', title: 'Choose which model ' + p.name + ' uses' });
+  const opt = (value, label, selected) => h('option', { value, selected: selected || null }, label);
+  const fill = (models) => {
+    const cur = p.model;
+    const ids = [...new Set([cur, ...models])];
+    sel.replaceChildren(
+      opt(DEFAULT, p.autoModel ? 'Default (whatever the server has loaded)' : 'Default'),
+      ...ids.map((m) => opt(m, m, m === cur)),
+      opt(OTHER, 'Other…'),
+    );
+    sel.value = cur;
+  };
+  fill([]);
+  const note = h('div', { class: 'muted sm' }, p.modelOverridden ? 'your choice' : p.autoModel ? 'auto: whatever the server has loaded' : 'default');
+  let loaded = false;
+  const load = async () => {
+    if (loaded) return;
+    loaded = true;
+    note.textContent = 'loading models…';
+    try {
+      const j = await api('/api/providers/' + p.id + '/models');
+      fill(j.models);
+      note.textContent = j.models.length + ' models available';
+    } catch (e) {
+      loaded = false;
+      note.textContent = 'could not list models (' + e.message + '); use Other…';
+    }
+  };
+  const save = async (value) => {
+    try {
+      await api('/api/providers/' + p.id + '/model', { model: value });
+      toast(value ? p.name + ' will use ' + value : p.name + ' is back on its default model');
+    } catch (e) {
+      toast(e.message, true);
+      sel.value = p.model;
+    }
+  };
+  sel.addEventListener('mousedown', load);
+  sel.addEventListener('focus', load);
+  sel.addEventListener('change', () => {
+    if (sel.value === DEFAULT) return save('');
+    if (sel.value === OTHER) {
+      const v = (prompt('Model id for ' + p.name, p.model) || '').trim();
+      return v ? save(v) : (sel.value = p.model);
+    }
+    return save(sel.value);
+  });
+  return h('div', { class: 'meta model-line' }, sel, note);
+}
+
 function providerBadge(hl) {
   if (hl.status === 'no-key' || hl.status === 'disabled') return null;
   const failing = hl.failingSince && (!hl.lastOkAt || hl.failingSince > hl.lastOkAt);
@@ -614,7 +669,7 @@ function providersView() {
       return h('div', { class: 'box', 'data-provider': p.id, 'data-pname': p.name, 'data-signup': p.signup || null, style: 'padding:12px 16px' },
         h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('span', { class: `dot ${hl.status}`, style: 'margin:0' }), h('span', { 'aria-hidden': 'true' }, PROVIDER_ICONS[p.id] || '🔌'), h('b', { class: 'grow' }, p.name), p.source === 'plugin' ? h('span', { class: 'label' }, 'plugin') : null),
         h('div', { class: 'meta' }, state, hl.latencyMs ? ` · ${hl.latencyMs} ms` : '', hl.checkedAt ? [' · checked ', when(hl.checkedAt)] : ''),
-        h('div', { class: 'meta mono' }, p.model),
+        modelPicker(p),
         providerBadge(hl),
         hl.lastError ? h('div', { class: 'meta s-failed' }, `${hl.lastError.kind}: ${hl.lastError.message}`, hl.holdUntil && hl.holdUntil > Date.now() ? [' · paused, back ', when(hl.holdUntil)] : '') : null,
         p.missing.length ? h('div', { class: 'meta' }, `needs ${p.missing.join(', ')} in data/keys.json or env`) : null,
@@ -926,8 +981,19 @@ function closeChat() {
 let drawerId = null;
 let logTimer = null;
 let logEl = null;
+// The address names the open view and, while a task drawer is open, that task: #tasks/<id>.
+// Opening or closing the drawer adds a history entry, so Back undoes it; reopening the link restores both.
+function setUrl(name, id) {
+  const want = `#${name}${id ? '/' + encodeURIComponent(id) : ''}`;
+  if (location.hash !== want) history.pushState(null, '', want);
+}
+function parseUrl() {
+  const [n, ...rest] = location.hash.slice(1).split('/');
+  return { name: VIEWS[n] ? n : 'home', id: rest.length ? decodeURIComponent(rest.join('/')) : null };
+}
 function closeDrawer() {
   drawerId = null;
+  setUrl(view.name, null);
   closeChat();
   clearInterval(logTimer);
   $('#drawer').classList.remove('on');
@@ -936,6 +1002,7 @@ function closeDrawer() {
 }
 function openTask(id) {
   drawerId = id;
+  setUrl(view.name, id);
   logEl = makeConsole();
   $('#drawer').classList.add('on');
   $('#scrim').classList.add('on');
@@ -955,6 +1022,30 @@ function openTask(id) {
   void poll();
   logTimer = setInterval(poll, 1500);
 }
+// A ready-to-paste prompt for a coding agent to fix this task: the request, where it stands, and what went wrong last time.
+function fixPrompt(t) {
+  const last = t.attempts.at(-1);
+  const clip = (s, n = 1500) => (s.length > n ? s.slice(0, n) + '…' : s);
+  const lines = ['Fix this issue in the ' + t.repo + ' repository.', '', 'Title: ' + t.title, '', 'Request:', (t.prompt || '').trim()];
+  if (t.note) lines.push('', 'Status: ' + (STATUS[t.status] || t.status) + '. ' + t.note);
+  if (last) {
+    lines.push('', 'Last attempt (' + last.n + ', ' + last.engine + (last.outcome ? ', ' + last.outcome : '') + '):');
+    if (last.reason) lines.push(last.reason);
+    if (last.detail) lines.push('', clip(last.detail));
+  }
+  lines.push('', 'Make the smallest change that fixes it, run the repository checks, and confirm the result before finishing.');
+  return lines.join('\n');
+}
+async function copyFixPrompt(t, btn) {
+  try {
+    await navigator.clipboard.writeText(fixPrompt(t));
+    btn.textContent = 'Copied!';
+  } catch {
+    btn.textContent = 'Copy failed';
+  }
+  setTimeout(() => (btn.textContent = 'Copy prompt'), 1500);
+}
+
 function renderDrawer() {
   const t = drawerId && task(drawerId);
   const el = $('#drawer');
@@ -963,6 +1054,7 @@ function renderDrawer() {
   if (t.status === 'inbox') acts.push(h('button', { class: 'btn primary', onclick: () => act(`/api/tasks/${t.id}/approve`, {}, 'Approved') }, 'Approve'));
   if (t.status === 'blocked' || t.status === 'cancelled') acts.push(h('button', { class: 'btn primary', onclick: () => act(`/api/tasks/${t.id}/retry`, {}, 'Queued again') }, 'Retry'));
   if (['inbox', 'queued', 'running', 'blocked'].includes(t.status)) acts.push(h('button', { class: 'btn danger', onclick: () => act(`/api/tasks/${t.id}/cancel`, {}, 'Cancelled') }, 'Cancel'));
+  acts.push(h('button', { class: 'btn', type: 'button', title: 'Copy a prompt that asks an agent to fix this issue', onclick: (e) => copyFixPrompt(t, e.currentTarget) }, 'Copy prompt'));
   const tl = t.attempts.map((a) => h('div', null,
     ico(a.outcome === 'delivered' ? 'delivered' : a.outcome ? 'blocked' : 'running', `${a.outcome === 'delivered' ? 's-delivered' : a.outcome ? 's-blocked' : 's-running spin'}`, 14),
     h('b', null, `Attempt ${a.n}`), ' · ', a.engine, ' · ', a.outcome || 'running', a.endedAt ? [' · ', when(a.endedAt)] : null,
@@ -1169,10 +1261,14 @@ function render(force) {
 }
 
 function route() {
-  const n = location.hash.slice(1);
-  view.name = VIEWS[n] ? n : 'home';
+  const { name, id } = parseUrl();
+  view.name = name;
   document.title = `${TABS.find((t) => t[0] === view.name)[1]} · Autobots`;
   render(true);
+  if (!S) return; // boot calls route again once the state has loaded
+  if (id && id !== drawerId && task(id)) openTask(id);
+  else if (drawerId && drawerId !== id) closeDrawer();
+  else if (id && !drawerId && !task(id)) setUrl(view.name, null); // task no longer exists
 }
 
 function showLogin() {
