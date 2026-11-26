@@ -36,6 +36,8 @@ const ICONS = {
   done: '<circle cx="8" cy="8" r="6"/><path d="M5.2 8.3l2 2 3.7-4"/>',
   attention: '<path d="M8 2.5l6 10.5H2z"/><path d="M8 7v2.7M8 11.6v.1"/>',
   failed: '<circle cx="8" cy="8" r="6"/><path d="M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6"/>',
+  veto: '<circle cx="8" cy="8" r="6"/><path d="M3.8 12.2l8.4-8.4"/>',
+  undo: '<path d="M5.5 3.5L2.5 6.5l3 3"/><path d="M2.5 6.5h7a3.5 3.5 0 0 1 0 7H7"/>',
   repo: '<path d="M2 4.5c0-.8.7-1.5 1.5-1.5h3l1.5 1.5h4.5c.8 0 1.5.7 1.5 1.5v6c0 .8-.7 1.5-1.5 1.5h-9c-.8 0-1.5-.7-1.5-1.5z"/>',
 };
 function ico(n, cls = '', size = 16) {
@@ -204,10 +206,12 @@ async function api(path, body) {
     busyBar();
   }
 }
-function toast(msg, err = false) {
-  const t = h('div', { class: `toast${err ? ' err' : ''}` }, msg);
+/** A short notice. `action` adds one button to it (such as Undo), and keeps it up longer so there is time to press it. */
+function toast(msg, err = false, action) {
+  const t = h('div', { class: `toast${err ? ' err' : ''}${action ? ' has-act' : ''}`, role: 'status' }, h('span', { class: 'toast-msg' }, msg),
+    action ? h('button', { type: 'button', class: 'btn sm toast-act', onclick: () => (t.remove(), action.run()) }, action.icon ? ico(action.icon, '', 12) : null, action.label) : null);
   $('#toasts').append(t);
-  setTimeout(() => t.remove(), err ? 7000 : 3500);
+  setTimeout(() => t.remove(), action ? 9000 : err ? 7000 : 3500);
 }
 const act = (p, body, okMsg) => api(p, body ?? {}).then(() => okMsg && toast(okMsg)).catch((e) => toast(e.message, true));
 
@@ -737,6 +741,41 @@ const sortFn = (k) => (SORTS[k].find((x) => x[0] === sortKey(k)) || SORTS[k][0])
 const sortPicker = (k) => h('select', { class: 'repo-pick', 'aria-label': 'Sort', title: 'Sort order', onchange: (e) => { try { localStorage.setItem('sort:' + k, e.target.value); } catch {} render(true); } },
   SORTS[k].map(([v, label]) => h('option', { value: v, selected: sortKey(k) === v }, label)));
 const IDEA_STATUS = { debating: ['active', 'Under review'], picked: ['delivered', 'Picked'], rejected: ['cancelled', 'Dropped'] };
+const quoteTitle = (t) => `“${t.length > 60 ? t.slice(0, 59) + '…' : t}”`;
+/** Veto an idea: it never becomes a task and scouts never propose it again. The notice offers Undo. */
+function vetoIdea(i) {
+  api(`/api/ideas/${encodeURIComponent(i.id)}/veto`, {})
+    .then((r) => {
+      i.vetoed = r.vetoed || { at: Date.now() }; // move it at once; the state stream confirms it
+      render(true);
+      toast(`Vetoed ${quoteTitle(i.title)}. ${r.task === 'cancelled' ? 'Its task was cancelled.' : r.task === 'kept' ? 'Its change was already delivered, so that stays.' : 'Scouts won’t propose it again.'}`, false, { label: 'Undo', icon: 'undo', run: () => restoreIdea(i, true) });
+    })
+    .catch((e) => toast(e.message, true));
+}
+/** Undo a veto, from the notice's Undo or the Vetoed section's Restore. */
+function restoreIdea(i, undo = false) {
+  api(`/api/ideas/${encodeURIComponent(i.id)}/restore`, {})
+    .then((r) => {
+      delete i.vetoed;
+      render(true);
+      toast(`${undo ? 'Veto undone' : `Restored ${quoteTitle(i.title)}`}.${r.task === 'restored' ? ' Its task is back.' : ''}`);
+    })
+    .catch((e) => toast(e.message, true));
+}
+/** Ideas you vetoed, collapsed under the list, each with Restore. */
+function vetoedIdeas(list) {
+  if (!list.length) return null;
+  const key = 'ideas:vetoed';
+  const d = h('details', { class: 'box vetoed-ideas', 'data-k': key, open: openKeys.has(key) },
+    h('summary', { class: 'box-h' }, ico('chev', 'chev'), h('span', { class: 'grow' }, 'Vetoed', h('span', { class: 'cnt' }, list.length)), h('span', { class: 'muted sm vetoed-hint' }, 'Never queued, never proposed again')),
+    list.map((i) => h('div', { class: 'row vetoed-row' },
+      h('div', { class: 'grow vetoed-main' },
+        h('div', { class: 'vetoed-title' }, repoTag(i.repo), h('span', { title: i.prompt }, i.title)),
+        h('div', { class: 'meta' }, 'proposed by ', h('b', null, i.proposedBy), ' · vetoed ', when(i.vetoed.at))),
+      h('button', { type: 'button', class: 'btn sm', title: 'Restore: scouts may pick it again, and a task the veto cancelled goes back to where it was', 'aria-label': `Restore idea: ${i.title}`, onclick: () => restoreIdea(i) }, ico('undo', '', 12), 'Restore'))));
+  d.addEventListener('toggle', () => (d.open ? openKeys.add(key) : openKeys.delete(key)));
+  return d;
+}
 /** Which projects have idea generation off, said once above the list, with a way to change it. */
 function ideasOffNote() {
   const off = (S.repos || []).filter((r) => !switchOn(r, 'ideas') || r.locked?.ideas).map((r) => r.name).filter((n) => !view.repo || n === view.repo);
@@ -745,11 +784,14 @@ function ideasOffNote() {
   return h('p', { class: 'muted sm ideas-off' }, `Idea generation is off for ${names}. `, h('a', { href: '#projects' }, 'Change it in Projects'), '.');
 }
 function ideasView() {
-  const list = S.ideas.filter((i) => !view.repo || i.repo === view.repo).sort(sortFn('ideas'));
+  const all = S.ideas.filter((i) => !i.vetoed);
+  const mine = (i) => !view.repo || i.repo === view.repo;
+  const list = all.filter(mine).sort(sortFn('ideas'));
+  const vetoed = S.ideas.filter((i) => i.vetoed && mine(i)).sort((a, b) => b.vetoed.at - a.vetoed.at);
   return h(
     'div',
     { class: 'ideas-view' },
-    h('h2', null, 'Ideas', h('span', { class: 'cnt' }, S.ideas.length)),
+    h('h2', null, 'Ideas', h('span', { class: 'cnt' }, all.length)),
     h('div', { class: 'ideas-toolbar-top' }, scoutsNow(), h('button', { class: 'btn', onclick: () => act('/api/scout', { on: !S.computer.scouting }, S.computer.scouting ? 'Scouts paused' : 'Scouts resumed') }, S.computer.scouting ? 'Pause scouts' : 'Resume scouts')),
     S.ideas.length ? h('div', { class: 'ideas-toolbar' }, repoPicker(S.ideas), sortPicker('ideas')) : null,
     ideasOffNote(),
@@ -757,7 +799,8 @@ function ideasView() {
       ? h('div', { class: 'stack' }, list.map((i) => {
           const key = `idea:${i.id}`;
           const d = h('details', { class: 'box', 'data-k': key, open: openKeys.has(key) },
-            h('summary', { class: 'box-h' }, ico('chev', 'chev'), h('span', { class: 'grow' }, repoTag(i.repo), ' ', i.title), i.score != null ? h('span', { class: 'score', title: 'Score = average value − 0.7 × average risk − 0.3 × average effort' }, `score ${i.score}`) : null, h('span', { class: `st s-${(IDEA_STATUS[i.status] || [])[0] || 'active'}` }, (IDEA_STATUS[i.status] || [])[1] || i.status)),
+            h('summary', { class: 'box-h' }, ico('chev', 'chev'), h('span', { class: 'grow' }, repoTag(i.repo), ' ', i.title), i.score != null ? h('span', { class: 'score', title: 'Score = average value − 0.7 × average risk − 0.3 × average effort' }, `score ${i.score}`) : null, h('span', { class: `st s-${(IDEA_STATUS[i.status] || [])[0] || 'active'}` }, (IDEA_STATUS[i.status] || [])[1] || i.status),
+              h('button', { type: 'button', class: 'btn sm idea-veto', title: 'Veto: never turn this idea into a task, and stop scouts proposing it again', 'aria-label': `Veto idea: ${i.title}`, onclick: (e) => (e.preventDefault(), e.stopPropagation(), vetoIdea(i)) }, ico('veto', '', 12), 'Veto')),
             h('div', { class: 'row idea-body' }, h('div', { class: 'idea-prompt' }, i.prompt), h('div', { class: 'meta idea-meta' }, 'proposed by ', h('b', null, i.proposedBy), ' for ', h('b', null, i.repo), ' · ', when(i.created), i.taskId && task(i.taskId) ? [' · ', h('a', { href: '#', onclick: (e) => (e.preventDefault(), openTask(i.taskId)) }, 'view task')] : null),
               i.opinions.map((o) => h('div', { class: 'op idea-op' }, h('b', null, o.agent), o.provider ? h('span', { class: 'label', style: 'margin-left:6px' }, o.provider) : null, o.value != null ? h('span', { class: 'score', style: 'margin-left:8px' }, `value ${o.value} · risk ${o.risk} · effort ${o.effort}`) : null, h('div', null, o.text)))),
           );
@@ -765,10 +808,13 @@ function ideasView() {
           return d;
         }))
       : h('div', { class: 'box' }, h('div', { class: 'empty ideas-empty' }, S.ideas.length && view.repo
-          ? [h('b', null, 'No ideas yet'), h('div', { class: 'muted sm' }, `No ideas for ${view.repo} yet.`)]
+          ? [h('b', null, 'No ideas yet'), h('div', { class: 'muted sm' }, vetoed.length ? `Nothing open for ${view.repo}. The ideas you vetoed are below.` : `No ideas for ${view.repo} yet.`)]
+          : S.ideas.length
+            ? [h('b', null, 'Nothing open'), h('div', { class: 'muted sm' }, 'You vetoed every idea so far. New ones show up after the next scout pass.')]
           : S.computer.scouting
             ? [h('b', null, 'Waiting for the first pass'), h('div', { class: 'muted sm' }, 'Scouts have not proposed anything yet. The first pass starts shortly after the runner boots.')]
             : [h('b', null, 'Scouts are paused'), h('div', { class: 'muted sm' }, 'Resume scouts to get new ideas.')])),
+    vetoedIdeas(vetoed),
   );
 }
 
@@ -1742,7 +1788,7 @@ function render(force) {
   const open = S.tasks.filter(isOpen).length;
   const blocked = S.tasks.filter((t) => t.status === 'blocked').length;
   const okP = S.providers.filter((p) => p.health.status === 'ok').length;
-  const counts = { tasks: open, projects: (S.repos || []).length, ideas: S.ideas.length, providers: `${okP}/${S.providers.filter((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled').length}`, computers: S.computers.filter((c) => c.online).length, home: blocked || '' };
+  const counts = { tasks: open, projects: (S.repos || []).length, ideas: S.ideas.filter((i) => !i.vetoed).length, providers: `${okP}/${S.providers.filter((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled').length}`, computers: S.computers.filter((c) => c.online).length, home: blocked || '' };
   $('#nav').replaceChildren(...TABS.map(([k, label]) => h('a', { href: `#${k}`, 'aria-current': view.name === k ? 'page' : null }, tabIcon(k), label, counts[k] || counts[k] === 0 ? h('span', { class: `cnt${k === 'home' && blocked ? ' attn' : ''}` }, counts[k]) : null)));
   const pause = $('#pause');
   pause.textContent = S.computer.paused ? 'Resume' : 'Pause';

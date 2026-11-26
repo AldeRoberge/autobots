@@ -366,6 +366,21 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
 .ideas-view .idea-prompt { font-size: 14px; line-height: 1.55; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 8px; }
 .ideas-view .idea-meta { margin: 0 0 4px; font-size: 12px; }
 .ideas-view .idea-op { margin: 8px 0 0 4px; padding: 6px 12px; font-size: 13px; line-height: 1.5; }
+.ideas-view .idea-veto { flex: none; color: var(--muted); }
+.ideas-view .idea-veto:hover, .ideas-view .idea-veto:focus-visible { color: var(--danger); border-color: var(--danger); }
+.ideas-view .vetoed-ideas { margin-top: 16px; }
+.ideas-view .vetoed-ideas > summary.box-h { color: var(--muted); }
+.ideas-view .vetoed-ideas > summary .grow { display: flex; align-items: center; gap: 6px; }
+.ideas-view .vetoed-hint { font-weight: 400; }
+.ideas-view .vetoed-row { align-items: center; padding: 10px 16px; }
+.ideas-view .vetoed-main { min-width: 0; }
+.ideas-view .vetoed-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; color: var(--muted); overflow-wrap: anywhere; }
+.ideas-view .vetoed-title > span { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 60%, transparent); }
+.ideas-view .vetoed-row .meta { margin-top: 2px; font-size: 12px; }
+.ideas-view .vetoed-row .btn { flex: none; }
+.toast.has-act { display: flex; align-items: center; gap: 12px; }
+.toast.has-act .toast-msg { flex: 1; min-width: 0; }
+.toast .toast-act { flex: none; }
 .ideas-empty { padding: 36px 16px; display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .ideas-empty > b { font-size: 15px; color: var(--fg); }
 .ideas-empty > div { max-width: 46ch; margin: 0 auto; line-height: 1.5; }
@@ -381,6 +396,8 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
   .ideas-view .scouts .box-h .repo { max-width: 100%; }
   .ideas-view .idea-body { padding: 10px 12px 12px; }
   .ideas-view .idea-op { margin-left: 0; }
+  .ideas-view .vetoed-hint { display: none; }
+  .ideas-view .vetoed-row { padding: 10px 12px; }
 }
 
 /* projects: priority order */

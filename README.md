@@ -101,6 +101,12 @@ Each persona proposes up to two changes. Ideas must be something a user would no
 
 Then every persona scores each remaining proposal it did not write on value, risk and effort (1 to 10). Score = average value - 1.2 x average risk - 0.3 x average effort. A proposal is accepted when it has at least two opinions, score is 2.5 or higher, average value is 6 or higher, average risk is 3 or lower, no reviewer scored risk above 5, and average effort is 7 or lower. The best accepted proposal becomes one scout task (priority 3). Scouting can be turned off with `POST /api/scout`.
 
+### Vetoing ideas
+
+Every idea on the **Ideas** tab has a **Veto** button. A vetoed idea never becomes a task: if a task was already made from it and has not finished, that task is cancelled (stopped if it is running), and it cannot be retried while the veto stands. A task that was already delivered stays, because its change is already made. Scouts are given the list of your vetoes on every pass, and any proposal whose title repeats a vetoed one (the same or nearly the same words) is refused before the debate, with "Your veto" as the reason.
+
+The notice after a veto has **Undo**. Vetoed ideas are listed, however old, in the collapsed **Vetoed** section under the list, each with **Restore**. Restoring puts a task the veto cancelled back where it was (a task that was running is queued again). Vetoes are saved on each idea in `data/state.json` (`ideas[].vetoed`, with the time and the status of the task it cancelled), so they survive restarts.
+
 ## Providers
 
 Providers are OpenAI-compatible chat endpoints. The registry tries usable providers in priority order (lower runs first), and fails over on any error. A provider that fails is held for a time chosen by its error kind. `lmlink` at priority 8 is the 4090's model through Bionic and LM Link, `bionic` at priority 10 is the local model; hosted free tiers follow.
@@ -420,6 +426,8 @@ Served on `cfg.host:cfg.port`. Routes marked *token* need the token (bearer head
 | POST | `/api/repos/order` | `{ "order": ["name", ...] }` or `{ "order": null }` | set the project priority order, top first, or go back to A to Z |
 | POST | `/api/runner` | `{ "paused": boolean }` | pause or resume the runner (token) |
 | POST | `/api/scout` | `{ "on": boolean }` | turn scouting on or off (token) |
+| POST | `/api/ideas/:id/veto` | | veto an idea; cancels its open task. Returns `{ task: "cancelled" \| "kept" \| "none" }` (token) |
+| POST | `/api/ideas/:id/restore` | | undo a veto; puts back a task it cancelled. Returns `{ task: "restored" \| "none" }` (token) |
 | POST | `/api/providers/:id/probe` | | check one provider now (token) |
 
 Errors return `{ "error": { "code", "message" } }`.

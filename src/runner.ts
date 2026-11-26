@@ -13,7 +13,7 @@ import { mergeDelivered, pendingDelivery } from './merge.ts';
 import { enterPhase, finishSteps, planSteps } from './progress.ts';
 import { Registry } from './providers/registry.ts';
 import type { Log, Store } from './store.ts';
-import type { Deliver, Deploy, DeployConfig, ProjectSwitch, Repo, Source, Task } from './types.ts';
+import type { Deliver, Deploy, DeployConfig, Idea, ProjectSwitch, Repo, Source, Task } from './types.ts';
 import { PROJECT_SWITCHES, hash, newId, now, oneLine, projectOn, repoRank, sortByOrder } from './util.ts';
 import { unlinkModules } from './verify.ts';
 
@@ -39,6 +39,8 @@ const MIN = 60_000;
 export const REPO_DELETED = 'Cancelled: this project is no longer on disk';
 /** Note on a task cancelled because its repo is set to `ignore` in the config. */
 export const REPO_IGNORED = 'Cancelled: this project is ignored in the config';
+/** Note on a task cancelled because you vetoed the idea it came from. */
+export const IDEA_VETOED = 'Cancelled: you vetoed the idea it came from';
 
 export class Runner {
   repos: Repo[] = [];
@@ -48,6 +50,8 @@ export class Runner {
   readonly deploying = new Map<string, { ac: AbortController; done: Promise<void>; task: string }>();
   /** Tasks being merged by hand right now. */
   readonly merging = new Set<string>();
+  /** Running tasks stopped by a veto that was undone before they finished stopping: queued again once they stop. */
+  private readonly requeueOnStop = new Set<string>();
   /** How often deploys poll gh and health URLs (tests shorten it). */
   deployPollMs = 15_000;
   /** Heartbeat for the UI: proves the loop is alive even when nothing is happening. */
@@ -320,9 +324,56 @@ export class Runner {
     if (r) r.ac.abort('cancel');
     else if (['inbox', 'queued', 'blocked'].includes(t.status)) this.set(t, (x) => void (x.status = 'cancelled'));
   }
-  /** Only blocked or cancelled tasks of a repo that still exists can be retried. */
+  /** Only blocked or cancelled tasks of a repo that still exists, and not made from an idea you vetoed, can be retried. */
   retryable(t: Task) {
-    return (t.status === 'blocked' || t.status === 'cancelled') && this.repos.some((r) => r.name === t.repo);
+    return (t.status === 'blocked' || t.status === 'cancelled') && this.repos.some((r) => r.name === t.repo) && !this.ideaOf(t)?.vetoed;
+  }
+
+  /** The scout idea a task was made from, if any. */
+  ideaOf(t: Task): Idea | undefined {
+    return t.ideaId ? this.store.state.ideas.find((i) => i.id === t.ideaId) : undefined;
+  }
+
+  /**
+   * Veto a scout idea by hand. It never becomes a task, and scouts never propose it again (see brain.ts).
+   * If a task was already made from it and has not finished, that task is cancelled (stopped if running);
+   * a delivered one stays, since its change is already made. Returns what happened to the task.
+   */
+  vetoIdea(idea: Idea): 'cancelled' | 'kept' | 'none' {
+    if (idea.vetoed) return 'none';
+    const t = idea.taskId ? this.store.state.tasks.find((x) => x.id === idea.taskId) : undefined;
+    const open = t && ['inbox', 'queued', 'blocked', 'running'].includes(t.status) ? t : undefined;
+    this.store.mutate(() => void (idea.vetoed = { at: now(), ...(open ? { task: open.status } : {}) }));
+    if (open) {
+      this.requeueOnStop.delete(open.id);
+      this.cancel(open);
+      this.set(open, (x) => void (x.note = IDEA_VETOED));
+    }
+    this.log.add('info', `you vetoed the idea "${idea.title}" for ${idea.repo}${open ? '; its task was cancelled' : ''}`, open?.id);
+    return open ? 'cancelled' : t ? 'kept' : 'none';
+  }
+
+  /** Undo a veto. A task the veto cancelled goes back to where it was (a task that was running is queued again). */
+  restoreIdea(idea: Idea): 'restored' | 'none' {
+    const was = idea.vetoed?.task;
+    if (!idea.vetoed) return 'none';
+    this.store.mutate(() => void delete idea.vetoed);
+    this.log.add('info', `you restored the idea "${idea.title}" for ${idea.repo}`);
+    const t = idea.taskId ? this.store.state.tasks.find((x) => x.id === idea.taskId) : undefined;
+    if (!was || !t || t.note !== IDEA_VETOED) return 'none';
+    if (t.status === 'running') {
+      // Still stopping: queue it again as soon as it has stopped.
+      this.requeueOnStop.add(t.id);
+      return 'restored';
+    }
+    if (t.status !== 'cancelled') return 'none';
+    this.set(t, (x) => {
+      x.status = was === 'running' ? 'queued' : was;
+      if (was === 'running') x.epoch = x.attempts.length; // the stopped attempt was not its fault
+      delete x.note;
+    });
+    void this.tick();
+    return 'restored';
   }
   /** Change a task's priority while it has not started yet (inbox, queued or blocked). */
   setPriority(t: Task, priority: 1 | 2 | 3) {
@@ -733,6 +784,12 @@ export class Runner {
       }
       if (r.outcome === 'cancelled') {
         t.status = 'cancelled';
+        if (this.requeueOnStop.delete(t.id)) {
+          // Stopped by a veto you undid while it was stopping.
+          t.status = 'queued';
+          t.epoch = t.attempts.length;
+          delete t.note;
+        }
         return;
       }
       if (r.outcome === 'engine-error' && !r.infra) {

@@ -47,6 +47,12 @@ export interface Idea {
   score?: number;
   opinions: Opinion[];
   taskId?: string;
+  /**
+   * Set when you vetoed the idea by hand. A vetoed idea never becomes a task, and scouts are told
+   * about it and never propose it (or one with nearly the same title) again. Saved in state.json.
+   * `task` is the status its task had when the veto cancelled it, so Restore can put it back.
+   */
+  vetoed?: { at: number; task?: Status };
 }
 
 /** One stage of an attempt, shown as a node in the task's progress tree. */
