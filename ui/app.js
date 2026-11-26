@@ -1706,7 +1706,8 @@ function boot() {
     if (!items.length || !sel) {
       if (items.length) items.push({ sep: true });
       if (S) items.push({ label: 'New task', icon: 'plus', hint: 'C', run: () => newTask() });
-      if (S) items.push({ label: S.computer.paused ? 'Resume work' : 'Pause work', icon: S.computer.paused ? 'play' : 'pause', run: () => $('#pause')?.click() });
+      // The read-only hosted copy hides the header's pause button, so the menu leaves it out too.
+      if (S && !S.hosted) items.push({ label: S.computer.paused ? 'Resume work' : 'Pause work', icon: S.computer.paused ? 'play' : 'pause', run: () => $('#pause')?.click() });
       items.push({ label: 'Go to', icon: 'goto', sub: TABS.map(([k, label]) => ({ label, icon: k, current: view.name === k, run: () => (location.hash = `#${k}`) })) });
       const cur = currentTheme();
       items.push({
