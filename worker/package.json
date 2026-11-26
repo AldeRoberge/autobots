@@ -1,0 +1,11 @@
+{
+  "name": "autobots-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check": "wrangler deploy --dry-run --outdir dist"
+  },
+  "devDependencies": { "wrangler": "^4.0.0" }
+}
