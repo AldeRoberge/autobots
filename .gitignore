@@ -8,3 +8,4 @@ data/
 .wrangler/
 worker/dist/
 worker/.dev.vars
+worker/wrangler.local.toml

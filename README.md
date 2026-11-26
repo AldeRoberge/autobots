@@ -349,20 +349,21 @@ A read-only copy of the dashboard is served at **https://alderoberge.com/autobot
 - **Who can open it.** Google sign-in, only accounts in `ALLOWED_EMAILS` (code copied from management, cookie `autobots_session`, 7 days), with Cloudflare Access in front as a second lock. The UI files themselves are only served after sign-in.
 - **The UI is the same files** (`ui/`), served as Worker static assets. They use relative paths, so they work at `/` locally and under `/autobots/` hosted.
 
-Deploy or update (Windows PowerShell, from the repo root; resumable, skips what is done):
+**Deploying is automatic.** Every `run.bat` start checks whether `worker\` or `ui\` changed since the last deploy (`data\worker-deploy.json`) and, if so, runs `scripts\deploy-worker.ps1 -Auto` before starting the runner. It never prompts and never blocks the start. Turn it off with `AUTOBOTS_SKIP_DEPLOY=1` in the environment or `.env`.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\deploy-worker.ps1
-```
+The script finds or creates the KV namespace `autobots-snapshot` by name (the id goes into the gitignored `worker\wrangler.local.toml`, so the repo never changes), deploys, and sets only the secrets the Worker is missing:
 
-It signs in to Cloudflare if needed, creates the `SNAPSHOT` KV namespace (writes its id into `worker/wrangler.toml`; commit it), deploys, sets the secrets (`INGEST_TOKEN` and `SESSION_SECRET` generated; Google client id and secret read from your downloaded `client_secret*.json` or typed; `ALLOWED_EMAILS` typed), and saves `publish.url` and `publish.token` in `data/config.json`. Restart autobots afterwards so it starts pushing. `-DryRun` changes nothing, `-Rotate` sets the secrets again.
+- `INGEST_TOKEN`: generated, and saved with the site URL as `publish` in `data\config.json`, so the runner starts pushing.
+- `SESSION_SECRET`: generated.
+- `ALLOWED_EMAILS`: `publish.allowedEmails` in `data\config.json`, else the email of your Cloudflare login.
+- `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`: from the newest `client_secret*.json` in your Downloads folder (management's Google client works). Until one is there, the page says sign-in is not set up, and each start tries again.
 
-Once, by hand:
+It needs `wrangler login` once on the computer (management's deploy already did that). Run it by hand with `powershell -ExecutionPolicy Bypass -File scripts\deploy-worker.ps1` (`-DryRun` changes nothing, `-Rotate` replaces the secrets).
 
-1. Google console, the OAuth client (management's client is fine): add the redirect URI `https://alderoberge.com/autobots/auth/callback`.
-2. Cloudflare Zero Trust, Access: a self-hosted application for `alderoberge.com/autobots` and `/autobots/*` that allows only you, plus a **Bypass** policy for `/autobots/ingest` (the Worker still requires `INGEST_TOKEN` there).
+Two things only a console can do, both once:
 
-After a UI change, run the script again (or `npx wrangler deploy` in `worker/`) to update the hosted files.
+1. Google allows redirect URIs to be added only in its console: add `https://alderoberge.com/autobots/auth/callback` to the OAuth client. When run by hand, the script opens that page with the URI on your clipboard, and it reports when the client JSON does not list it.
+2. Optional second lock, as for management: a Cloudflare Access application for `alderoberge.com/autobots*`, with a Bypass policy for `/autobots/ingest` (the Worker still requires `INGEST_TOKEN` there).
 
 ## Running 24/7 on Windows
 
