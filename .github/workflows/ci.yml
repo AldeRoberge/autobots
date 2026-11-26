@@ -9,11 +9,16 @@ on:
 jobs:
   check:
     name: typecheck and test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            runner: ubuntu-latest
+          # The self-hosted runner on the dev PC, set up by start-runner.bat.
+          - os: windows
+            runner: [self-hosted, windows, autobots]
     steps:
       - uses: actions/checkout@v4
 
