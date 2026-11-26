@@ -1,6 +1,7 @@
 @echo off
 rem autobots launcher. Double-click it, or run it from a terminal:
-rem   run.bat          start the runner and open the dashboard
+rem   run.bat          stop any older autobots, start fresh, open the dashboard
+rem   run.bat keep     reuse a running autobots instead of restarting it
 rem   run.bat check    checks and live status only; starts nothing
 rem   run.bat doctor   full environment report
 setlocal

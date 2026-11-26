@@ -1,9 +1,9 @@
 # autobots launcher. Called by run.bat.
-#   run.bat           start the runner and dashboard, then open the dashboard in your browser
+#   run.bat           stop any older autobots, start the runner and dashboard fresh, open the dashboard
+#   run.bat keep      if autobots is already running, show its live status and open the dashboard instead of restarting it
 #   run.bat check     checks and live status only; starts nothing
 #   run.bat doctor    the full environment report (node src/cli.ts doctor)
-# If autobots is already running, a start shows its live status and opens the dashboard instead of starting a second copy.
-param([ValidateSet('start', 'check', 'doctor')][string]$Command = 'start')
+param([ValidateSet('start', 'keep', 'check', 'doctor')][string]$Command = 'start')
 
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
@@ -204,6 +204,41 @@ if ($Command -eq 'doctor') {
   exit $LASTEXITCODE
 }
 
+# Every running `node src/cli.ts up` (an autobots runner), plus whatever process owns the dashboard port.
+# Engine and MCP helpers (`cli.ts mcp`) are not matched on purpose; they die with the runner that spawned them.
+function Get-OldRunners {
+  $found = @{}
+  foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue)) {
+    if ($p.CommandLine -match 'cli\.ts"?\s+up(\s|$)') { $found[[int]$p.ProcessId] = $p }
+  }
+  try {
+    foreach ($c in @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop)) {
+      $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)" -ErrorAction SilentlyContinue
+      if ($null -ne $owner -and $owner.CommandLine -match 'cli\.ts') { $found[[int]$owner.ProcessId] = $owner }
+    }
+  } catch { }
+  return @($found.Values)
+}
+
+# `run.bat start` replaces any running copy so you always get the code on disk. `run.bat keep` reuses a running copy instead.
+if ($Command -eq 'start') {
+  Step 'Stopping older autobots'
+  $old = Get-OldRunners
+  if ($old.Count -eq 0) { Ok 'no older copy is running' }
+  foreach ($p in $old) {
+    $started = ''
+    try { $started = ([Management.ManagementDateTimeConverter]::ToDateTime($p.CreationDate)).ToString('MMM d HH:mm') } catch { }
+    # /T also ends the engines it launched, so nothing is left running without its runner.
+    & taskkill.exe /PID $p.ProcessId /T /F *> $null
+    Ok "stopped autobots (pid $($p.ProcessId))" $(if ($started) { "started $started" } else { '' })
+  }
+  if ($old.Count -gt 0) {
+    $clock0 = [Diagnostics.Stopwatch]::StartNew()
+    while ((Test-Port $port) -and $clock0.Elapsed.TotalSeconds -lt 10) { Start-Sleep -Milliseconds 200 }
+    if (Test-Port $port) { Stop-Run "Port $port is still busy after stopping the old copy." 'Something else may be using it. Set "port" in data\config.json to another number.' }
+  }
+}
+
 Step 'Checking the port'
 if (Test-Port $port) {
   $live = Get-Live
@@ -212,7 +247,7 @@ if (Test-Port $port) {
   }
   Ok "autobots is already running on port $port"
   Show-Panel 'Live now' (Get-StatusLines $live) 'Green'
-  if ($Command -eq 'start') {
+  if ($Command -ne 'check') {
     Start-Process $dashboard
     Write-Host "  Opened $dashboard" -ForegroundColor DarkGray
     Write-Host ''

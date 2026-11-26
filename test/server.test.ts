@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { loadConfig, type Config } from '../src/config.ts';
 import { Registry } from '../src/providers/registry.ts';
+import { builtin } from '../src/providers/builtin.ts';
 import { Runner } from '../src/runner.ts';
 import { startServer } from '../src/server.ts';
 import { Log, Store } from '../src/store.ts';
@@ -58,7 +59,9 @@ function makeRoots(base: string): string {
 async function harness(over: Over = {}, serve = true): Promise<Harness> {
   const base = mkdtempSync(join(tmpdir(), 'autobots-server-'));
   const root = makeRoots(base);
-  const cfg = loadConfig(join(base, 'home'), { roots: [root], ...over });
+  // Keyless providers (a local model server, a public API) count as usable and would answer chat for real: keep the fixtures offline.
+  const keyless = builtin.filter((b) => b.keyless).map((b) => b.id);
+  const cfg = loadConfig(join(base, 'home'), { roots: [root], disabledProviders: keyless, ...over });
   // loadConfig treats port 0 as unset and falls back to the default, so set it here.
   cfg.port = 0;
   const store = new Store(cfg.home);
@@ -156,6 +159,28 @@ describe('autobots server', () => {
   });
   after(async () => {
     await teardown(h);
+  });
+
+  describe('provider model picker', () => {
+    it('saves a chosen model, reports it in state, and clears it again', async () => {
+      const set = await post(h.url, '/api/providers/groq/model', { model: 'my-model' });
+      assert.equal(set.status, 200);
+      assert.equal((await getState(h.url)).providers.find((p: Json) => p.id === 'groq').model, 'my-model');
+      const cleared = await post(h.url, '/api/providers/groq/model', { model: '' });
+      assert.equal(cleared.status, 200);
+      assert.equal((await getState(h.url)).providers.find((p: Json) => p.id === 'groq').modelOverridden, undefined);
+    });
+
+    it('rejects a non-string model and an unknown provider', async () => {
+      assert.equal((await post(h.url, '/api/providers/groq/model', { model: 5 })).status, 400);
+      assert.equal((await post(h.url, '/api/providers/nope/model', { model: 'x' })).status, 400);
+    });
+
+    it('answers GET /models with a JSON error, not a missing route, when the provider has no key', async () => {
+      const r = await fetch(h.url + '/api/providers/groq/models');
+      assert.equal(r.status, 502);
+      assert.equal(((await r.json()) as Json).error.code, 'models_unavailable');
+    });
   });
 
   describe('GET /api/state', () => {
