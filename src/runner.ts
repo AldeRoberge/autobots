@@ -27,6 +27,8 @@ export interface NewTask {
 }
 
 const MIN = 60_000;
+/** Phase shown on a queued task whose repo is no longer found under the roots. */
+export const REPO_DELETED = 'This project has been deleted from disk';
 
 export class Runner {
   repos: Repo[] = [];
@@ -342,7 +344,7 @@ export class Runner {
         if (this.running.size >= this.cfg.concurrency) break;
         const repo = this.repos.find((r) => r.name === t.repo);
         if (!repo) {
-          if (t.phase !== 'waiting: repo not found on this computer') this.set(t, (x) => (x.phase = 'waiting: repo not found on this computer'));
+          if (t.phase !== REPO_DELETED) this.set(t, (x) => (x.phase = REPO_DELETED));
           continue;
         }
         const inRepo = [...this.running.keys()].filter((id) => this.store.state.tasks.find((x) => x.id === id)?.repo === repo.name).length;

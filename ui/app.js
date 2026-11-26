@@ -303,7 +303,8 @@ function taskRow(t, onClick = true) {
   const meta = [h('span', { class: 'mono' }, t.id), h('span', null, 'opened ', when(t.created))];
   if (t.status === 'running' && a) meta.push(h('span', null, `attempt ${a.n} · `, when(a.startedAt, 'elapsed')));
   else if (t.attempts.length) meta.push(h('span', null, `${t.attempts.length} attempt${t.attempts.length > 1 ? 's' : ''}`));
-  const line = t.status === 'running' ? t.phase : t.note || t.phase || a?.reason;
+  const gone = S?.repos && ['inbox', 'queued', 'blocked'].includes(t.status) && !S.repos.some((r) => r.name === t.repo);
+  const line = gone ? 'This project has been deleted from disk' : t.status === 'running' ? t.phase : t.note || t.phase || a?.reason;
   return h(
     'div',
     { class: `row${onClick ? ' click' : ''}`, 'data-task': t.id, onclick: onClick ? () => openTask(t.id) : null },
