@@ -466,7 +466,7 @@ function homeView() {
   );
   if (blocked.length) frag.append(h('h2', { class: 's-blocked' }, ico('blocked'), 'Needs your attention', blocked.length > 1 ? h('button', { class: 'btn sm primary', style: 'margin-left:auto', type: 'button', onclick: async (e) => { e.currentTarget.disabled = true; for (const t of blocked) await act(`/api/tasks/${t.id}/retry`, {}); toast(`Queued ${blocked.length} tasks again`); } }, 'Retry all') : null), h('div', { class: 'box' }, blocked.sort(byNew).map((t) => taskRow(t))));
   frag.append(h('h2', null, ico('running', run.length ? 'spin s-running' : ''), 'Running now'));
-  frag.append(run.length ? h('div', { class: 'box' }, run.map((t) => taskRow(t))) : h('div', { class: 'box' }, h('div', { class: 'empty' }, S.computer.paused ? 'Paused. Press Resume to continue.' : queued.length ? 'Starting the next task…' : 'Idle. Describe something above, or the scouts will find work.')));
+  frag.append(run.length ? h('div', { class: 'box' }, run.map((t) => taskRow(t))) : h('div', { class: 'box' }, h('div', { class: 'empty' }, S.computer.paused ? 'Paused. Press Resume to continue.' : S.computer.waiting ? [S.computer.waiting.text, S.computer.waiting.until ? [' The first one is back ', when(S.computer.waiting.until, 'in'), '.'] : null] : queued.length ? 'Starting the next task…' : 'Idle. Describe something above, or the scouts will find work.')));
   frag.append(h('h2', null, 'Goals', h('span', { class: 'cnt' }, S.goals.length)));
   frag.append(S.goals.length ? h('div', { class: 'stack' }, S.goals.map(goalCard)) : h('div', { class: 'box' }, h('div', { class: 'empty' }, 'Nothing yet. Type a request in the box above and the bots will plan it across every repo.')));
   frag.append(h('h2', null, ico('delivered', 's-delivered'), 'Delivered', h('span', { class: 'muted sm' }, 'what changed while you were away')));
@@ -621,7 +621,7 @@ const SWITCHES = [
   ['ideas', 'Ideas', 'Generate ideas: scouts propose changes for this project and queue the best one'],
   ['goals', 'Goals', 'Goals you type in the chat box are planned for this project'],
   ['files', 'Task files', 'Unchecked items in this project’s task files become tasks'],
-  ['ci', 'CI fixes', 'A failing CI workflow on the default branch becomes a fix task'],
+  ['ci', 'CI fixes', 'A failing CI workflow, or checks that already fail on the default branch, become a fix task'],
   ['run', 'Run tasks', 'Queued tasks start. Off pauses the project: tasks wait, running ones finish'],
 ];
 const SWITCH_SAID = { ideas: 'Idea generation', goals: 'Goal planning', files: 'Task files', ci: 'CI fixes', run: 'Running tasks' };

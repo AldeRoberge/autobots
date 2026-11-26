@@ -36,12 +36,14 @@ Then open http://127.0.0.1:4790.
 2. **Worktree.** The attempt creates a fresh worktree on branch `autobots/<taskId>` from the latest `origin/<default branch>` under `data/wt/`.
 3. **Engine.** The first available engine for that repo runs in the worktree with the task prompt. The engine's log goes to `data/runs/`.
 4. **Scan.** Added lines are checked for secret-looking strings (AWS, GitHub, OpenAI-style and private-key patterns) and for merge-conflict markers. A hit stops the attempt.
-5. **Repo checks.** The repo's `verify` commands, or detected ones (`typecheck`, `lint`, `test` scripts from `package.json`; `pytest`; `go test`; `cargo test`). Dependencies are reinstalled when package files changed.
+5. **Repo checks.** The repo's `verify` commands, or detected ones (`typecheck`, `lint`, `test` scripts from `package.json`; `pytest`; `go test`; `cargo test`). Dependencies are reinstalled only when what gets installed changed: a version bump in `package.json` or `package-lock.json` keeps the linked dependencies. A failing check then runs on the base commit without the change (once per base commit), and the failing tests are compared one by one (vitest, jest, node --test/TAP, pytest, go, cargo, tsc). If the change adds no new failures, they are pre-existing: the change is delivered as a pull request or branch, never merged, and autobots queues one priority-1 `checks` task to make the default branch pass again (that task must make them pass; it is not excused by them, and it follows the project's CI fixes switch). Otherwise the check runs once more, and a pass then counts as flaky and is noted on the task.
 6. **Screenshot (optional).** If the repo has a `preview`, the finished change is served and screenshotted. A failed screenshot never fails the task.
 7. **Deliver.** See the safety rules below.
 8. **Cleanup.** The worktree is removed. The `autobots/<taskId>` branch is deleted unless it was kept for delivery.
 
-A failed attempt is retried with the failure details in the prompt, up to `maxAttempts`. Outcomes: `delivered`, `no-change`, `verify-failed`, `engine-error`, `conflict`, `interrupted`, `cancelled`. Task statuses: `inbox`, `queued`, `running`, `delivered`, `blocked`, `cancelled`.
+The engine's work is staged by explicit path (`git ls-files --modified --deleted --others --exclude-standard`), so ignored paths such as `node_modules` never reach `git add`, and task files are left out.
+
+A failed attempt is retried with the failure details in the prompt, up to `maxAttempts`. When the repo's checks are still failing after that, the task gets exactly one recovery attempt before it is blocked: the prompt names the failing check, includes its output, says whether the failure was caused by the change, and asks for the smallest change that makes it pass without deleting, skipping or loosening tests. A manual retry starts a new round with its own recovery attempt. Outcomes: `delivered`, `no-change`, `verify-failed`, `engine-error`, `conflict`, `interrupted`, `cancelled`. Task statuses: `inbox`, `queued`, `running`, `delivered`, `blocked`, `cancelled`.
 
 ## Safety rules
 
@@ -51,7 +53,7 @@ A failed attempt is retried with the failure details in the prompt, up to `maxAt
 - **Re-verifies after rebasing.** Before pushing, the branch is rebased onto the newest default branch. If the base moved, the checks run again. A rebase conflict ends that attempt as `conflict`, which counts toward `maxAttempts`, and the task is retried from the latest base. Protected-branch rejections fall back to a pull request.
 - **Delivery is serialised per repo**, so two attempts cannot race each other's push.
 - **Engine holds.** Three engine errors in a row pause that engine for 15 minutes. A usage or rate limit from a CLI engine pauses it for 30 minutes without counting the attempt. When every provider fails, the built-in `api` engine pauses for up to 15 minutes.
-- **Attempt limits.** A task is blocked after `maxAttempts` failed attempts. Blocked tasks retry automatically after `retryBlockedMin`, doubling each time, up to 3 times. `POST /api/tasks/:id/retry` tries again sooner.
+- **Attempt limits.** A task is blocked after `maxAttempts` failed attempts, plus the one recovery attempt when checks were what failed. Blocked tasks retry automatically after `retryBlockedMin`, doubling each time, up to 3 times. `POST /api/tasks/:id/retry` tries again sooner.
 - **Scouts are capped.** At most `scout.maxPerDay` scout tasks per rolling 24 hours, at most one scout pass per repo every `scout.repoHours`, and at least `scout.gapMin` minutes between passes. A repo with an open scout task is skipped.
 - **Local by default.** The server binds to `127.0.0.1` and rejects requests whose Host header is not loopback. Binding to anything else requires a token.
 
