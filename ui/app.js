@@ -1426,7 +1426,7 @@ function render(force) {
   pause.textContent = S.computer.paused ? 'Resume' : 'Pause';
   pause.className = `btn sm${S.computer.paused ? ' primary' : ''}`;
   const stalled = S.hosted ? Date.now() - (S.pushedAt ?? 0) > HOSTED_STALE_MS : Date.now() - S.computer.tickAt > 30000 && S.computer.tickAt > 0;
-  pause.hidden = !!S.hosted;
+  pause.style.display = S.hosted ? 'none' : ''; // the hosted copy cannot pause the runner
   const pill = $('#live');
   pill.className = `pill ${!live ? 'bad' : stalled ? 'warn' : 'ok'}`;
   pill.textContent = !live ? 'reconnecting…' : S.hosted ? (stalled ? 'copy is out of date' : 'read-only copy') : stalled ? 'runner loop stalled' : S.computer.paused ? 'paused' : S.computer.running.length ? `${S.computer.running.length} running` : 'idle';
@@ -1516,7 +1516,7 @@ function boot() {
     es.addEventListener('state', (e) => { live = true; lostAt = null; lastOkAt = Date.now(); apply(JSON.parse(e.data)); });
     es.onerror = () => { live = false; lostAt ??= Date.now(); if (S) render(true); };
   };
-  api('/api/state').then((s) => { S = s; if (hosted) { lastOkAt = Date.now(); } route(); listen(); }, (e) => { failed(e); listen(); });
+  api('/api/state').then((s) => { S = s; if (hosted) { live = true; lastOkAt = Date.now(); } route(); listen(); }, (e) => { failed(e); listen(); });
 }
 // ───────── global context menu (self-contained) ─────────
 (() => {
