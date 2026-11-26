@@ -380,6 +380,8 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
   .ideas-view .scouts .box-h .repo { max-width: 100%; }
   .ideas-view .idea-body { padding: 10px 12px 12px; }
   .ideas-view .idea-op { margin-left: 0; }
+}
+
 /* projects: priority order */
 .proj-head { display: flex; gap: 16px; align-items: flex-end; margin-bottom: 12px; }
 .proj-head h2 { margin: 0 0 4px; }
