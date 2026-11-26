@@ -758,11 +758,13 @@ export function knownFixPrompt(repo: Pick<Repo, 'defaultBranch'>, known: string[
   return [
     `Fix the checks that already fail on ${repo.defaultBranch}`,
     '',
-    `These checks fail on ${repo.defaultBranch} even without any change (found while delivering "${foundBy}"). Until they pass, autobots cannot merge verified work here:`,
+    `These checks fail on ${repo.defaultBranch} even without any change. Until they pass, autobots cannot merge verified work here:`,
     ...known.map((k) => `- ${k}`),
     '',
     'Find the cause and make the smallest change that makes them pass. Run them yourself before finishing.',
     'Do not delete, skip or loosen tests, and do not change the check scripts. If a test depends on timing, make it deterministic instead of raising its timeout.',
+    '',
+    `Found while delivering: ${foundBy}`,
   ].join('\n');
 }
 
