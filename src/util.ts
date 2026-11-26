@@ -78,7 +78,9 @@ export function run(cmd: string, args: string[] = [], o: RunOpts = {}): Promise<
     const shim = win && /\.(cmd|bat)$/i.test(cmd);
     const shell = o.shell ?? shim;
     const file = !o.shell && shim && /\s/.test(cmd) ? `"${cmd}"` : cmd;
-    const child = spawn(file, o.shell ? [] : args, {
+    // A .cmd/.bat shim runs through cmd.exe, which splits unquoted arguments on spaces: quote those.
+    const argv = o.shell ? [] : shim ? args.map((a) => (/[\s&|<>^]/.test(a) && !a.includes('"') ? `"${a}"` : a)) : args;
+    const child = spawn(file, argv, {
       cwd: o.cwd,
       env: o.env ?? process.env,
       shell,
@@ -138,4 +140,14 @@ export function run(cmd: string, args: string[] = [], o: RunOpts = {}): Promise<
     child.stdin.on('error', () => {});
     child.stdin.end(o.input ?? '');
   });
+}
+
+/** A reply's text: content may arrive as a string, a list of parts, or nothing. Reasoning is dropped. */
+export function replyText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content))
+    return content
+      .map((p) => (typeof p === 'string' ? p : p && typeof p === 'object' && !/think|reason/i.test(String((p as { type?: unknown }).type ?? '')) && typeof (p as { text?: unknown }).text === 'string' ? (p as { text: string }).text : ''))
+      .join('');
+  return content == null ? '' : String(content);
 }
