@@ -341,7 +341,7 @@ function taskRow(t, onClick = true) {
   if (t.status === 'running' && a) meta.push(h('span', null, `attempt ${a.n} · `, when(a.startedAt, 'elapsed')));
   else if (t.attempts.length) meta.push(h('span', null, `${t.attempts.length} attempt${t.attempts.length > 1 ? 's' : ''}`));
   const gone = S?.repos && ['inbox', 'queued', 'blocked'].includes(t.status) && !S.repos.some((r) => r.name === t.repo);
-  const line = gone ? 'This project has been deleted from disk' : t.status === 'running' ? t.phase : t.note || t.phase || a?.reason;
+  const line = gone ? 'This project is no longer on disk (or is ignored); it will be cancelled' : t.status === 'running' ? t.phase : t.note || t.phase || a?.reason;
   return h(
     'div',
     { class: `row${onClick ? ' click' : ''}`, 'data-task': t.id, onclick: onClick ? () => openTask(t.id) : null },
@@ -471,7 +471,7 @@ function tasksView() {
   return h(
     'div',
     null,
-    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center' }, seg('open', 'Open'), seg('running', 'Running'), seg('queued', 'Queued'), seg('blocked', 'Blocked'), seg('done', 'Done'), seg('all', 'All'), repoPicker(S.tasks.filter(sets[f])), h('input', { id: 'tq', placeholder: 'Filter tasks… (press / to focus)',value: view.q || '', style: 'flex:1;min-width:140px;width:auto', oninput: (e) => ((view.q = e.target.value), render(true), $('#tq')?.focus(), $('#tq')?.setSelectionRange(99, 99)) }), h('button', { class: 'btn primary', onclick: () => newTask(view.repo || undefined) }, 'New task')),
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center' }, seg('open', 'Open'), seg('running', 'Running'), seg('queued', 'Queued'), seg('blocked', 'Blocked'), seg('done', 'Done'), seg('all', 'All'), repoPicker(S.tasks.filter(sets[f])), h('input', { id: 'tq', placeholder: 'Filter tasks… (press / to focus)',value: view.q || '', style: 'flex:1;min-width:140px;width:auto', oninput: (e) => ((view.q = e.target.value), render(true), $('#tq')?.focus(), $('#tq')?.setSelectionRange(99, 99)) }), S.tasks.some((t) => t.status === 'inbox') ? h('button', { class: 'btn', title: 'Queue every task waiting for approval', onclick: () => act('/api/inbox/approve', {}, 'Approved all') }, 'Approve all') : null, h('button', { class: 'btn primary', onclick: () => newTask(view.repo || undefined) }, 'New task')),
     h('div', { class: 'box' }, list.length ? list.map((t) => taskRow(t)) : h('div', { class: 'empty' }, S.tasks.length ? (view.repo ? `No ${f === 'all' ? '' : f + ' '}tasks for ${view.repo}.` : 'No tasks match this filter.') : 'No tasks yet. Click "New task" above to queue one.')),
   );
 }
@@ -1142,6 +1142,20 @@ async function copyFixPrompt(t, btn) {
   setTimeout(() => (btn.textContent = 'Copy prompt'), 1500);
 }
 
+const DEPLOY = { pending: 'Deploy waiting', running: 'Deploying', succeeded: 'Deployed', failed: 'Deploy failed', superseded: 'Deployed with a newer change' };
+function deploySection(d) {
+  const cls = d.state === 'succeeded' ? 's-delivered' : d.state === 'failed' ? 's-blocked' : d.state === 'running' ? 's-running' : 'muted';
+  return [
+    h('h3', null, 'Deploy'),
+    h('div', { class: cls }, DEPLOY[d.state] || d.state, ' · ', h('span', { class: 'mono' }, d.commit.slice(0, 7)), d.startedAt ? [' · started ', when(d.startedAt)] : null, d.endedAt ? [' · ended ', when(d.endedAt)] : null),
+    d.phase && d.state === 'running' ? h('div', { class: 'meta' }, d.phase) : null,
+    d.reason && d.state !== 'succeeded' ? h('div', { class: 'meta' }, d.reason) : null,
+    d.url ? h('div', { class: 'meta' }, h('a', { href: d.url, target: '_blank', rel: 'noreferrer' }, d.url)) : null,
+    d.fixTask ? h('div', { class: 'meta' }, 'Fix queued: ', h('a', { href: '#', onclick: (e) => (e.preventDefault(), openTask(d.fixTask)) }, d.fixTask)) : null,
+    d.detail ? h('pre', { class: 'log mono', style: 'max-height:160px;margin-top:6px' }, d.detail) : null,
+  ];
+}
+
 function renderDrawer() {
   const t = drawerId && task(drawerId);
   const el = $('#drawer');
@@ -1150,6 +1164,9 @@ function renderDrawer() {
   if (t.status === 'inbox') acts.push(h('button', { class: 'btn primary', onclick: () => act(`/api/tasks/${t.id}/approve`, {}, 'Approved') }, 'Approve'));
   if (t.status === 'blocked' || t.status === 'cancelled') acts.push(h('button', { class: 'btn primary', onclick: () => act(`/api/tasks/${t.id}/retry`, {}, 'Queued again') }, 'Retry'));
   if (['inbox', 'queued', 'running', 'blocked'].includes(t.status)) acts.push(h('button', { class: 'btn danger', onclick: () => act(`/api/tasks/${t.id}/cancel`, {}, 'Cancelled') }, 'Cancel'));
+  const last = t.attempts.at(-1);
+  if (t.status === 'delivered' && !t.merged && last && (last.delivered === 'branch' || last.delivered === 'pr')) acts.push(h('button', { class: 'btn primary', title: 'Rebase on the newest default branch, run the checks again and merge', onclick: () => act(`/api/tasks/${t.id}/merge`, {}, 'Merging…') }, 'Merge to main'));
+  if (t.merged && S.repos.find((r) => r.name === t.repo)?.deploy && !['pending', 'running'].includes(t.deploy?.state)) acts.push(h('button', { class: 'btn', onclick: () => act(`/api/tasks/${t.id}/deploy`, {}, 'Deploy queued') }, t.deploy ? 'Deploy again' : 'Deploy'));
   acts.push(h('button', { class: 'btn', type: 'button', title: 'Copy a prompt that asks an agent to fix this issue', onclick: (e) => copyFixPrompt(t, e.currentTarget) }, 'Copy prompt'));
   const tl = t.attempts.map((a) => h('div', null,
     ico(a.outcome === 'delivered' ? 'delivered' : a.outcome ? 'blocked' : 'running', `${a.outcome === 'delivered' ? 's-delivered' : a.outcome ? 's-blocked' : 's-running spin'}`, 14),
@@ -1165,6 +1182,8 @@ function renderDrawer() {
     h('div', { class: 'db' },
       t.note ? h('div', { class: t.status === 'blocked' ? 's-blocked' : 'muted' }, t.note) : null,
       t.evidence?.length ? [h('h3', null, 'Screenshot'), t.evidence.map((f) => h('a', { href: `/evidence/${f}`, target: '_blank' }, h('img', { class: 'shot', src: `/evidence/${f}`, alt: 'Result screenshot' })))] : null,
+      t.merged ? h('div', { class: 's-delivered' }, `Merged to ${t.merged.branch} · ${t.merged.commit.slice(0, 7)} · `, when(t.merged.at)) : null,
+      t.deploy ? deploySection(t.deploy) : null,
       h('h3', null, 'Request'), h('div', { class: 'prompt' }, t.prompt),
       t.attempts.length ? [h('h3', null, 'Attempts'), h('div', { class: 'tl' }, tl)] : null,
       h('h3', null, 'Live output', copyBtn(() => logEl?.plain() || '')), logEl),

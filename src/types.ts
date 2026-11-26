@@ -8,7 +8,7 @@ export type Outcome =
   | 'interrupted'
   | 'cancelled';
 export type Deliver = 'merge' | 'pr' | 'branch';
-export type Source = 'manual' | 'file' | 'ci' | 'goal' | 'scout';
+export type Source = 'manual' | 'file' | 'ci' | 'goal' | 'scout' | 'deploy';
 
 /** A request typed into the chat box, fanned out into one child per repo. */
 export interface Goal {
@@ -107,6 +107,46 @@ export interface Task {
   ideaId?: string;
   /** Screenshot file names under data/evidence, captured from the finished change. */
   evidence?: string[];
+  /** Set once the change is on the default branch: merged by autobots after its checks, or by you with the Merge button. */
+  merged?: { commit: string; at: number; branch: string; by: 'autobots' | 'you'; how: string };
+  /** The deploy of this task's merged commit, once it reached the default branch of a repo with `deploy` set. */
+  deploy?: Deploy;
+  /** For a deploy fix: the task whose deploy failed. */
+  parent?: string;
+  /** How many deploy fixes in a row led to this task (0 for an ordinary task). */
+  fixDepth?: number;
+}
+
+/** What `repos.<name>.deploy` asks for. At least one of workflow, command or healthUrl is set. */
+export interface DeployConfig {
+  /** GitHub Actions workflow (file name or name) that deploys on a push to the default branch. */
+  workflow?: string;
+  /** true = start the workflow with `gh workflow run` instead of waiting for the push to start it. */
+  dispatch?: boolean;
+  /** Shell command run in a clean checkout of the merged commit, e.g. "npm run deploy". */
+  command?: string;
+  /** Polled after the deploy until it answers 2xx. */
+  healthUrl?: string;
+  timeoutMs: number;
+  /** Fix tasks in a row before autobots gives up and asks you. 0 = never fix by itself. */
+  maxFixes: number;
+}
+
+export interface Deploy {
+  state: 'pending' | 'running' | 'succeeded' | 'failed' | 'superseded';
+  commit: string;
+  queuedAt: number;
+  startedAt?: number;
+  endedAt?: number;
+  /** What is happening now, in plain words ("waiting for the deploy workflow", "checking https://..."). */
+  phase?: string;
+  reason?: string;
+  detail?: string;
+  /** Link to the workflow run, when there is one. */
+  url?: string;
+  runId?: number;
+  /** The fix task queued after a failure. */
+  fixTask?: string;
 }
 
 export interface State {
@@ -153,4 +193,5 @@ export interface Repo {
   verify?: string[];
   ci: boolean;
   engines?: string[];
+  deploy?: DeployConfig;
 }

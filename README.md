@@ -32,7 +32,7 @@ Then open http://127.0.0.1:4790.
 
 ## How a task flows
 
-1. **Intake.** A task comes from the dashboard or CLI (`manual`), a goal fan-out (`goal`), an unchecked `- [ ]` item in `TASKS.md`, `docs/TASKS.md` or `TODO.md` on the default branch (`file`), a failing GitHub Actions workflow (`ci`), or a scout (`scout`).
+1. **Intake.** A task comes from the dashboard or CLI (`manual`), a goal fan-out (`goal`), an unchecked `- [ ]` item in `TASKS.md`, `docs/TASKS.md` or `TODO.md` on the default branch (`file`), a failing GitHub Actions workflow (`ci`), a failed deploy (`deploy`), or a scout (`scout`).
 2. **Worktree.** The attempt creates a fresh worktree on branch `autobots/<taskId>` from the latest `origin/<default branch>` under `data/wt/`.
 3. **Engine.** The first available engine for that repo runs in the worktree with the task prompt. The engine's log goes to `data/runs/`.
 4. **Scan.** Added lines are checked for secret-looking strings (AWS, GitHub, OpenAI-style and private-key patterns) and for merge-conflict markers. A hit stops the attempt.
@@ -57,19 +57,25 @@ A failed attempt is retried with the failure details in the prompt, up to `maxAt
 
 ## Goals and the chat box
 
-A goal is one request for all repos. `POST /api/goals` (or `node src/cli.ts goal "..."`) creates a goal and asks a model, once per repo and three at a time, whether that repo needs a change. Each repo either gets a task (source `goal`, priority 2) or is marked skipped (or error) with a reason. The goal's status rolls up from its child tasks: planning, active, attention (something blocked), done, or failed.
+A goal is one request for all repos. `POST /api/goals` (or `node src/cli.ts goal "..."`) creates a goal and asks a model, once per repo and `planners` (default 8) at a time, whether that repo needs a change. Each repo either gets a task (source `goal`, priority 2) or is marked skipped (or error) with a reason. The goal's status rolls up from its child tasks: planning, active, attention (something blocked), done, or failed.
 
 The API accepts the request. The bundled `ui/index.html` does not yet include a chat box, so for now use the CLI or the API.
 
 ## Scouts and debate
 
-When scouting is on (default), idle repos are read by three personas:
+When scouting is on (default), idle repos are read by three personas who think like the people using the project:
 
-- **Bug hunter**: crashes, wrong results, unhandled errors, races, security holes.
-- **Maintainer**: missing or weak tests, docs, outdated dependencies, dead code.
-- **Product thinker**: small improvements a user would notice.
+- **Product thinker**: new or better functionality.
+- **UX designer**: confusing screens or output, missing feedback, unclear errors, extra steps.
+- **Power user**: quality of life: shortcuts, sensible defaults, less waiting, fewer clicks.
 
-Each persona proposes up to two changes. Then every persona scores each proposal it did not write on value, risk and effort (1 to 10). Score = average value - 0.7 x average risk - 0.3 x average effort. A proposal is accepted when it has at least two opinions, score is 2.5 or higher, average risk is 5 or lower and average effort is 7 or lower. The best accepted proposal becomes one scout task (priority 3). Scouting can be turned off with `POST /api/scout`.
+Each persona proposes up to two changes. Ideas must be something a user would notice and something an AI agent can finish alone. These are refused before any debate:
+
+- renaming, moving or deleting existing files or folders, and restructuring (they break references);
+- housekeeping a user never sees (`.gitignore`, linting, formatting, docs, tests on their own, refactors, dependency bumps, CI);
+- anything that needs a person (native-speaker reviews, user testing, manual or visual checks).
+
+Then every persona scores each remaining proposal it did not write on value, risk and effort (1 to 10). Score = average value - 1.2 x average risk - 0.3 x average effort. A proposal is accepted when it has at least two opinions, score is 2.5 or higher, average value is 6 or higher, average risk is 3 or lower, no reviewer scored risk above 5, and average effort is 7 or lower. The best accepted proposal becomes one scout task (priority 3). Scouting can be turned off with `POST /api/scout`.
 
 ## Providers
 
@@ -189,8 +195,9 @@ Optional. Every field has a default; bad values fall back to the default. `data/
 | --- | --- | --- |
 | `roots` | the folder that contains autobots | folders scanned for git clones (two levels deep) |
 | `deliver` | `"merge"` | default delivery: `merge`, `pr` or `branch` |
-| `concurrency` | `3` | attempts running at once (max 32) |
-| `perRepo` | `2` | attempts running at once in one repo |
+| `concurrency` | `8` | attempts running at once (max 64) |
+| `perRepo` | `4` | attempts running at once in one repo (max 16); merges to the default branch are still one at a time per repo |
+| `planners` | `8` | repos a goal is planned for at once (max 32) |
 | `maxAttempts` | `2` | failed attempts before a task is blocked |
 | `engineTimeoutMinutes` | `20` | limit for one engine run |
 | `verifyTimeoutMinutes` | `10` | limit for installs and checks |
@@ -224,6 +231,7 @@ Per-repo settings in `repos.<name>` (the name is the folder name, or `parent/fol
 | `ci` | watch this repo's GitHub Actions |
 | `scout` | `false` leaves this repo alone for scouts |
 | `preview` | `{ "command", "url", "waitMs"? }` for screenshots (see below) |
+| `deploy` | how the repo deploys after a merge (see below) |
 
 Example:
 
@@ -242,6 +250,38 @@ Example:
 ```
 
 Runtime files, all in `data/` (gitignored): `config.json`, `keys.json`, `state.json`, `events.jsonl`, `runs/<taskId>-<n>.log`, `wt/` (worktrees), `evidence/` (screenshots), `plugins/`.
+
+## Merge, deploy and fix
+
+**Merge.** With `deliver: "merge"`, a change whose checks passed is pushed to the default branch. A task delivered to a branch or pull request can be merged later with **Merge to main** in its drawer (`POST /api/tasks/:id/merge`): a pull request is squash-merged on GitHub; a branch is rebased onto the newest default branch, checked again and pushed. Merged tasks carry `merged: { commit, at, branch, by, how }`.
+
+**Deploy.** Set `repos.<name>.deploy` and every merge of that repo is deployed and watched:
+
+```json
+"repos": {
+  "website": {
+    "deploy": {
+      "workflow": "Deploy",
+      "healthUrl": "https://example.com/health",
+      "timeoutMinutes": 30,
+      "maxFixes": 2
+    }
+  }
+}
+```
+
+| field | meaning |
+| --- | --- |
+| `workflow` | GitHub Actions workflow (name or file) that deploys on push. autobots finds its run for the merged commit and follows it to the end. Needs `gh`. |
+| `dispatch` | `true` starts the workflow with `gh workflow run` instead of waiting for the push to start it |
+| `command` | shell command run in a clean checkout of the merged commit, e.g. `npm run deploy` |
+| `healthUrl` | polled after the deploy (up to 5 minutes) until it answers 2xx |
+| `timeoutMinutes` | limit for the whole deploy, default 30 |
+| `maxFixes` | fix tasks in a row before autobots stops and asks you, default 2, max 5; `0` never fixes by itself |
+
+One deploy runs at a time per repo. When several merges land while one is deploying, only the newest is deployed next; the others are marked `superseded`. Progress shows on the task (`deploy.state`: `pending`, `running`, `succeeded`, `failed`, `superseded`, with `phase` and the run `url`). **Deploy again** (`POST /api/tasks/:id/deploy`) re-runs it.
+
+**Fix.** When a deploy fails, autobots queues a high-priority fix task (source `deploy`) with the failure and log. A fix always merges once its checks pass, even if the repo otherwise delivers to a branch, so it is deployed in turn. After `maxFixes` failed fixes in a row the chain stops and the activity log says it needs you. The CI watcher leaves the deploy workflow to this flow.
 
 ## Screenshots
 
@@ -305,6 +345,9 @@ Served on `cfg.host:cfg.port`. Routes marked *token* need the token (bearer head
 | POST | `/api/tasks/:id/approve` | | move an inbox task to queued (token) |
 | POST | `/api/tasks/:id/cancel` | | cancel a task, stopping it if running (token) |
 | POST | `/api/tasks/:id/retry` | | queue a blocked, cancelled or delivered task again (token) |
+| POST | `/api/tasks/:id/merge` | | merge a task delivered to a branch or pull request, then deploy it (token) |
+| POST | `/api/tasks/:id/deploy` | | deploy a merged task again (token) |
+| POST | `/api/inbox/approve` | `{ "repo"? }` | queue every inbox task, or those of one repo (token) |
 | POST | `/api/runner` | `{ "paused": boolean }` | pause or resume the runner (token) |
 | POST | `/api/scout` | `{ "on": boolean }` | turn scouting on or off (token) |
 | POST | `/api/providers/:id/probe` | | check one provider now (token) |
@@ -323,6 +366,8 @@ Errors return `{ "error": { "code", "message" } }`.
 - **`refusing to listen on <host> without a token`**: binding to anything other than `127.0.0.1` needs `AUTOBOTS_TOKEN` (or `token` in `data/config.json`).
 - **`bad_host` (403)**: the request's Host header is not loopback (`127.0.0.1`, `localhost` or `[::1]`). Open the dashboard at `http://127.0.0.1:<port>`.
 - **`csrf` (403)**: a POST was sent without the `x-autobots: 1` header. The dashboard sends it; custom scripts must add it.
+- **Tasks say `Cancelled: this project is no longer on disk`** (or `is ignored in the config`): the repo was deleted, moved or set to `ignore`, so its open tasks were cancelled instead of waiting forever. They cannot be retried until the repo is back.
+- **Only one task runs at a time**: tasks wait in the inbox until approved when `autoqueue` (task files) or `scout.autoQueue` is `false`. Use **Approve all** on the Tasks page, or raise `concurrency`/`perRepo` if they are set low.
 - **A task is `blocked`**: it hit `maxAttempts`. Check its log (`GET /api/tasks/:id/log`), then retry with `POST /api/tasks/:id/retry`.
 - **Screenshots missing**: a `preview` needs Edge or Chrome installed. A failed screenshot never fails the task.
 

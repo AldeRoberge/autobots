@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { attempt, type AttemptResult } from './attempt.ts';
 import { Council } from './brain.ts';
@@ -8,10 +8,12 @@ import type { Config } from './config.ts';
 import { discoverRepos, readTaskFiles } from './discover.ts';
 import { buildEngines, type Engine } from './engines.ts';
 import { gitRaw } from './git.ts';
+import { fixPrompt, runDeploy } from './deploy.ts';
+import { mergeDelivered, pendingDelivery } from './merge.ts';
 import { enterPhase, finishSteps, planSteps } from './progress.ts';
 import { Registry } from './providers/registry.ts';
 import type { Log, Store } from './store.ts';
-import type { Repo, Source, Task } from './types.ts';
+import type { Deploy, DeployConfig, Repo, Source, Task } from './types.ts';
 import { hash, newId, now, oneLine } from './util.ts';
 import { unlinkModules } from './verify.ts';
 
@@ -24,16 +26,26 @@ export interface NewTask {
   sourceRef?: string;
   key?: string;
   status?: 'inbox' | 'queued';
+  parent?: string;
+  fixDepth?: number;
 }
 
 const MIN = 60_000;
-/** Phase shown on a queued task whose repo is no longer found under the roots. */
-export const REPO_DELETED = 'This project has been deleted from disk';
+/** Note on a task cancelled because its repo is no longer found under the roots. */
+export const REPO_DELETED = 'Cancelled: this project is no longer on disk';
+/** Note on a task cancelled because its repo is set to `ignore` in the config. */
+export const REPO_IGNORED = 'Cancelled: this project is ignored in the config';
 
 export class Runner {
   repos: Repo[] = [];
   readonly engines: Map<string, Engine>;
   readonly running = new Map<string, { ac: AbortController; done: Promise<void> }>();
+  /** One deploy at a time per repo, keyed by repo name. */
+  readonly deploying = new Map<string, { ac: AbortController; done: Promise<void>; task: string }>();
+  /** Tasks being merged by hand right now. */
+  readonly merging = new Set<string>();
+  /** How often deploys poll gh and health URLs (tests shorten it). */
+  deployPollMs = 15_000;
   /** Heartbeat for the UI: proves the loop is alive even when nothing is happening. */
   lastTickAt = 0;
   lastScanAt = 0;
@@ -76,6 +88,8 @@ export class Runner {
         t.status = 'queued';
         t.phase = 'restarted';
       }
+      // A deploy cut short by a restart is picked up again; a known workflow run is watched, not started twice.
+      for (const t of s.tasks) if (t.deploy?.state === 'running') (t.deploy.state = 'pending'), (t.deploy.phase = 'restarted');
     });
     await this.registry.load();
     await this.refresh();
@@ -109,7 +123,8 @@ export class Runner {
     clearInterval(this.indexTimer);
     this.indexAc.abort();
     for (const r of this.running.values()) r.ac.abort('shutdown');
-    await Promise.all([...this.running.values()].map((r) => r.done));
+    for (const d of this.deploying.values()) d.ac.abort('shutdown');
+    await Promise.all([...this.running.values(), ...this.deploying.values()].map((r) => r.done));
     this.store.flush();
     this.index?.close();
     this.index = null;
@@ -144,9 +159,9 @@ export class Runner {
   async drain(limit = 200) {
     for (let i = 0; i < limit; i++) {
       await this.tick();
-      await Promise.all([...this.running.values()].map((r) => r.done));
-      const open = this.store.state.tasks.some((t) => t.status === 'queued' && (t.retryAt ?? 0) <= now());
-      if (!open && !this.running.size) return;
+      await Promise.all([...this.running.values(), ...this.deploying.values()].map((r) => r.done));
+      const open = this.store.state.tasks.some((t) => (t.status === 'queued' && (t.retryAt ?? 0) <= now()) || t.deploy?.state === 'pending');
+      if (!open && !this.running.size && !this.deploying.size) return;
     }
   }
 
@@ -161,6 +176,28 @@ export class Runner {
       for (const ft of tasks) {
         this.add({ repo: repo.name, prompt: ft.prompt, priority: ft.priority, source: 'file', key: `file:${repo.name}:${hash(ft.title)}`, status: this.cfg.autoqueue ? 'queued' : 'inbox' });
       }
+    }
+    this.closeOrphans();
+  }
+
+  /**
+   * Cancel open tasks whose repo is gone (deleted, moved) or ignored, so they stop waiting and retrying.
+   * Skipped when the scan found nothing at all: an unplugged drive must not cancel every task.
+   */
+  closeOrphans() {
+    if (!this.repos.length) return;
+    const names = new Set(this.repos.map((r) => r.name));
+    const orphans = this.store.state.tasks.filter((t) => ['inbox', 'queued', 'blocked'].includes(t.status) && !names.has(t.repo));
+    if (!orphans.length) return;
+    for (const t of orphans) {
+      const ignored = this.cfg.repos[t.repo]?.ignore === true;
+      this.set(t, (x) => {
+        x.status = 'cancelled';
+        x.note = ignored ? REPO_IGNORED : REPO_DELETED;
+        delete x.phase;
+        delete x.retryAt;
+      });
+      this.log.add('warn', `cancelled "${t.title}": ${t.repo} is ${ignored ? 'ignored in the config' : 'no longer on disk'}`, t.id);
     }
   }
 
@@ -182,6 +219,8 @@ export class Runner {
       ...(n.engine ? { engine: n.engine } : {}),
       source: n.source ?? 'manual',
       ...(n.sourceRef ? { sourceRef: n.sourceRef } : {}),
+      ...(n.parent ? { parent: n.parent } : {}),
+      ...(n.fixDepth ? { fixDepth: n.fixDepth } : {}),
       status: n.status ?? 'queued',
       attempts: [],
       created: now(),
@@ -204,9 +243,9 @@ export class Runner {
     if (r) r.ac.abort('cancel');
     else if (['inbox', 'queued', 'blocked'].includes(t.status)) this.set(t, (x) => void (x.status = 'cancelled'));
   }
-  /** Only blocked or cancelled tasks can be retried. */
+  /** Only blocked or cancelled tasks of a repo that still exists can be retried. */
   retryable(t: Task) {
-    return t.status === 'blocked' || t.status === 'cancelled';
+    return (t.status === 'blocked' || t.status === 'cancelled') && this.repos.some((r) => r.name === t.repo);
   }
   /** Change a task's priority while it has not started yet (inbox, queued or blocked). */
   setPriority(t: Task, priority: 1 | 2 | 3) {
@@ -227,7 +266,7 @@ export class Runner {
   }
   /** Retry a blocked/cancelled task with a rewritten request and/or a different engine. */
   retryWith(t: Task, o: { prompt?: string; engine?: string }) {
-    if (t.status !== 'blocked' && t.status !== 'cancelled') return;
+    if (!this.retryable(t)) return;
     const prompt = o.prompt?.trim();
     if (o.engine && !this.engines.has(o.engine)) throw new Error(`unknown engine "${o.engine}"`);
     this.set(t, (x) => {
@@ -256,6 +295,8 @@ export class Runner {
       }
       this.ciGh = 'ok';
       for (const w of wfs) {
+        // The deploy workflow is watched and fixed by the deploy flow; two fixers for one failure would race.
+        if (repo.deploy?.workflow && repo.deploy.workflow.toLowerCase() === w.workflow.toLowerCase()) continue;
         const ref = `ci:${repo.name}:${w.workflow}`;
         const mine = this.store.state.tasks.filter((t) => t.sourceRef === ref);
         if (w.conclusion === 'success') {
@@ -335,6 +376,7 @@ export class Runner {
           this.log.add('info', 'retrying a blocked task automatically', t.id);
         }
       }
+      this.deployTick();
       if (this.store.state.paused) return;
       this.council.maybe();
       const queued = this.store.state.tasks
@@ -344,7 +386,7 @@ export class Runner {
         if (this.running.size >= this.cfg.concurrency) break;
         const repo = this.repos.find((r) => r.name === t.repo);
         if (!repo) {
-          if (t.phase !== REPO_DELETED) this.set(t, (x) => (x.phase = REPO_DELETED));
+          this.closeOrphans();
           continue;
         }
         const inRepo = [...this.running.keys()].filter((id) => this.store.state.tasks.find((x) => x.id === id)?.repo === repo.name).length;
@@ -384,7 +426,8 @@ export class Runner {
     this.log.add('info', `attempt ${n} on ${repo.name} with ${engine.name}: ${task.title}`, task.id);
     const done = attempt({
       cfg: this.cfg,
-      repo,
+      // A deploy fix has to reach the default branch to be deployed, so it merges (still only when the checks pass).
+      repo: task.source === 'deploy' && repo.deliver !== 'merge' ? { ...repo, deliver: 'merge' } : repo,
       task,
       engine,
       prompt: this.promptFor(task, repo),
@@ -400,12 +443,144 @@ export class Runner {
       lock: this.lock(repo.name),
     })
       .catch((e): AttemptResult => ({ outcome: 'engine-error', reason: 'runner error', detail: String(e?.message ?? e) }))
-      .then((r) => this.finish(task, engine, r))
+      .then((r) => this.finish(task, engine, r, repo))
       .finally(() => {
         this.running.delete(task.id);
         if (!this.stopping) void this.tick();
       });
     this.running.set(task.id, { ac, done });
+  }
+
+  // ───────────── merge and deploy ─────────────
+
+  /** Whether a task's branch or pull request can be merged by hand now. */
+  mergeable(t: Task) {
+    return !!pendingDelivery(t) && !this.merging.has(t.id) && this.repos.some((r) => r.name === t.repo);
+  }
+
+  /** Merge a task delivered to a branch or pull request, then deploy it if the repo deploys. Resolves when done. */
+  async merge(t: Task): Promise<{ ok: boolean; reason: string }> {
+    const repo = this.repos.find((r) => r.name === t.repo);
+    if (!repo) return { ok: false, reason: `${t.repo} is no longer on disk` };
+    if (!this.mergeable(t)) return { ok: false, reason: 'this task has nothing waiting to be merged' };
+    this.merging.add(t.id);
+    const ac = new AbortController();
+    const logFile = join(this.cfg.home, 'runs', `${t.id}-merge.log`);
+    try {
+      this.log.add('info', `merging "${t.title}" into ${repo.defaultBranch}`, t.id);
+      const r = await this.lock(repo.name)(() =>
+        mergeDelivered({
+          home: this.cfg.home,
+          repo,
+          task: t,
+          verifyTimeoutMs: this.cfg.verifyTimeoutMs,
+          signal: ac.signal,
+          phase: (p) => this.set(t, (x) => void (x.phase = p)),
+          log: (s) => appendLog(logFile, s),
+        }),
+      );
+      this.set(t, (x) => {
+        delete x.phase;
+        if (!r.ok) return void (x.note = `Merge failed: ${r.reason}`);
+        x.note = r.how;
+        x.merged = { commit: r.commit, at: now(), branch: repo.defaultBranch, by: 'you', how: r.how };
+        if (repo.deploy) x.deploy = { state: 'pending', commit: r.commit, queuedAt: now() };
+      });
+      this.log.add(r.ok ? 'ok' : 'warn', r.ok ? `${r.how}: ${t.title}` : `could not merge "${t.title}": ${r.reason}`, t.id);
+      void this.tick();
+      return r.ok ? { ok: true, reason: r.how } : r;
+    } finally {
+      this.merging.delete(t.id);
+    }
+  }
+
+  /** Deploy a task's merged commit again (after a manual fix outside autobots, or a flaky host). */
+  redeploy(t: Task) {
+    const repo = this.repos.find((r) => r.name === t.repo);
+    if (!repo?.deploy) throw new Error(`${t.repo} has no deploy set up`);
+    if (!t.merged) throw new Error('this task has not been merged yet');
+    if (t.deploy && (t.deploy.state === 'pending' || t.deploy.state === 'running')) throw new Error('this task is already deploying');
+    this.set(t, (x) => void (x.deploy = { state: 'pending', commit: x.merged!.commit, queuedAt: now() }));
+    void this.tick();
+  }
+
+  /** Start the newest pending deploy of each repo that is not deploying. Older pending deploys are covered by it. */
+  private deployTick() {
+    if (this.stopping) return;
+    const pending = this.store.state.tasks.filter((t) => t.deploy?.state === 'pending');
+    const byRepo = new Map<string, Task[]>();
+    for (const t of pending) byRepo.set(t.repo, [...(byRepo.get(t.repo) ?? []), t]);
+    for (const [name, list] of byRepo) {
+      if (this.deploying.has(name)) continue;
+      const repo = this.repos.find((r) => r.name === name);
+      if (!repo?.deploy) {
+        for (const t of list) this.set(t, (x) => Object.assign(x.deploy!, { state: 'failed', endedAt: now(), reason: repo ? 'deploy is no longer set up for this repo' : 'the repo is no longer on disk' }));
+        continue;
+      }
+      list.sort((a, b) => b.deploy!.queuedAt - a.deploy!.queuedAt);
+      const [newest, ...older] = list;
+      for (const t of older) this.set(t, (x) => Object.assign(x.deploy!, { state: 'superseded', endedAt: now(), reason: `included in the deploy of ${newest!.deploy!.commit.slice(0, 7)}` }));
+      this.startDeploy(newest!, repo as Repo & { deploy: DeployConfig });
+    }
+  }
+
+  private startDeploy(task: Task, repo: Repo & { deploy: DeployConfig }) {
+    const ac = new AbortController();
+    const dep = task.deploy!;
+    const logFile = join(this.cfg.home, 'runs', `${task.id}-deploy.log`);
+    const upd = (p: Partial<Deploy>) => this.set(task, (x) => void Object.assign(x.deploy!, p));
+    upd({ state: 'running', startedAt: now() });
+    this.log.add('info', `deploying ${repo.name} at ${dep.commit.slice(0, 7)}`, task.id);
+    const done = runDeploy({
+      home: this.cfg.home,
+      repo,
+      commit: dep.commit,
+      signal: ac.signal,
+      log: (s) => appendLog(logFile, s),
+      update: upd,
+      pollMs: this.deployPollMs,
+      ...(dep.runId ? { runId: dep.runId } : {}),
+    })
+      .then((r) => {
+        if (ac.signal.aborted) return upd({ state: 'pending', phase: 'restarted' });
+        if (r.ok) {
+          upd({ state: 'succeeded', endedAt: now(), reason: r.reason, phase: 'deployed' });
+          this.log.add('ok', `deployed ${repo.name} at ${dep.commit.slice(0, 7)}`, task.id);
+          return;
+        }
+        upd({ state: 'failed', endedAt: now(), reason: r.reason, ...(r.detail ? { detail: r.detail.slice(-6000) } : {}), phase: 'failed' });
+        this.onDeployFailed(task, repo, r);
+      })
+      .catch((e) => upd({ state: 'failed', endedAt: now(), reason: 'deploy crashed', detail: String((e as Error)?.message ?? e) }))
+      .finally(() => {
+        this.deploying.delete(repo.name);
+        if (!this.stopping) void this.tick();
+      });
+    this.deploying.set(repo.name, { ac, done, task: task.id });
+  }
+
+  /** Queue a fix for a failed deploy, unless this is already the last fix allowed in a row. */
+  private onDeployFailed(task: Task, repo: Repo & { deploy: DeployConfig }, r: { ok: boolean; reason: string; detail?: string }) {
+    const depth = task.fixDepth ?? 0;
+    const max = repo.deploy.maxFixes;
+    if (depth >= max) {
+      const msg = max === 0 ? 'automatic fixes are off for this repo' : `gave up after ${depth} fix${depth === 1 ? '' : 'es'} in a row`;
+      this.set(task, (x) => void (x.deploy!.reason = `${r.reason}; ${msg}`));
+      this.log.add('err', `deploy of ${repo.name} failed: ${r.reason}. ${msg[0]!.toUpperCase() + msg.slice(1)}; it needs you.`, task.id);
+      return;
+    }
+    const fix = this.add({
+      repo: repo.name,
+      priority: 1,
+      source: 'deploy',
+      sourceRef: `deploy:${repo.name}`,
+      key: `deploy:${task.id}:${task.deploy!.commit}`,
+      parent: task.id,
+      fixDepth: depth + 1,
+      prompt: fixPrompt(repo, task.deploy!.commit, task.title, r, task.deploy!.url),
+    });
+    if (fix) this.set(task, (x) => void (x.deploy!.fixTask = fix.id));
+    this.log.add('warn', `deploy of ${repo.name} failed: ${r.reason}. Queued fix ${depth + 1} of at most ${max}.`, task.id);
   }
 
   private promptFor(task: Task, repo: Repo): string {
@@ -420,7 +595,7 @@ export class Runner {
     ].join('\n');
   }
 
-  private finish(task: Task, engine: Engine, r: AttemptResult) {
+  private finish(task: Task, engine: Engine, r: AttemptResult, repo?: Repo) {
     const st = this.store.state;
     this.set(task, (t) => {
       const a = t.attempts.at(-1)!;
@@ -441,6 +616,10 @@ export class Runner {
         t.status = 'delivered';
         t.note = r.reason ?? '';
         st.engineFails[engine.name] = 0;
+        if (r.delivered === 'merge' && r.commit && repo) {
+          t.merged = { commit: r.commit, at: now(), branch: repo.defaultBranch, by: 'autobots', how: r.reason ?? 'merged' };
+          if (repo.deploy) t.deploy = { state: 'pending', commit: r.commit, queuedAt: now() };
+        }
         return;
       }
       if (r.outcome === 'cancelled') {
@@ -462,6 +641,14 @@ export class Runner {
     });
     const lvl = r.outcome === 'delivered' ? 'ok' : r.outcome === 'cancelled' || r.outcome === 'interrupted' ? 'info' : 'warn';
     this.log.add(lvl, `${r.outcome}: ${r.reason ?? ''} (${task.title})`, task.id);
+  }
+}
+
+function appendLog(file: string, s: string) {
+  try {
+    appendFileSync(file, s);
+  } catch {
+    /* logs are best effort */
   }
 }
 
