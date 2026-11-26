@@ -48,10 +48,12 @@ export class Registry {
   readonly loadErrors: { file: string; message: string }[] = [];
   private keys: Record<string, { vars?: Record<string, string> }> = {};
 
-  constructor(
-    private home: string,
-    private disabled: string[] = [],
-  ) {}
+  private home: string;
+  private disabled: string[];
+  constructor(home: string, disabled: string[] = []) {
+    this.home = home;
+    this.disabled = disabled;
+  }
 
   async load() {
     this.entries.clear();
@@ -174,9 +176,15 @@ export class Registry {
   }
 
   /** One completion with failover down the priority list. Only throws ProviderError('unknown'|last error) when all fail. */
-  async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}): Promise<{ message: ChatMessage; provider: string }> {
+  async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}, prefer?: number): Promise<{ message: ChatMessage; provider: string }> {
     let last: ProviderError | undefined;
-    for (const p of this.usable()) {
+    let order = this.usable();
+    // `prefer` rotates the start so different agents are served by different models when several are available.
+    if (prefer !== undefined && order.length > 1) {
+      const k = prefer % order.length;
+      order = [...order.slice(k), ...order.slice(0, k)];
+    }
+    for (const p of order) {
       const t0 = Date.now();
       this.record(p.id, (h) => h.calls++);
       try {

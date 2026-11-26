@@ -14,8 +14,19 @@ export interface RepoConfig {
   deliver?: Deliver;
   engines?: string[];
   ci?: boolean;
+  /** false = scouts leave this repo alone. */
+  scout?: boolean;
+  /** Start this to screenshot the result: { command, url, waitMs? }. Run inside the finished worktree. */
+  preview?: { command: string; url: string; waitMs?: number };
+}
+export interface ScoutConfig {
+  repoHours: number;
+  gapMin: number;
+  maxPerDay: number;
+  autoQueue: boolean;
 }
 export interface Config {
+  scout: ScoutConfig;
   home: string;
   roots: string[];
   deliver: Deliver;
@@ -67,6 +78,7 @@ export function defaults(home: string): Config {
     autoqueue: true,
     ci: true,
     port: 4790,
+    scout: { repoHours: 6, gapMin: 10, maxPerDay: 12, autoQueue: true },
     name: hostname(),
     host: '127.0.0.1',
     token: process.env.AUTOBOTS_TOKEN ?? '',
@@ -105,7 +117,8 @@ export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT
     retryBlockedMin: num(m.retryBlockedMin, base.retryBlockedMin, 0),
     autoqueue: m.autoqueue ?? base.autoqueue,
     ci: m.ci ?? base.ci,
-    port: num(m.port, base.port),
+    port: typeof m.port === 'number' && m.port >= 0 ? m.port : base.port,
+    scout: { ...base.scout, ...(m.scout ?? {}) },
     name: m.name || base.name,
     host: m.host || base.host,
     token: m.token || base.token,

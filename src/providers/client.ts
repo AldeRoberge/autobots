@@ -52,7 +52,7 @@ export async function chat(p: Resolved, messages: ChatMessage[], tools: unknown[
   const r = await call(
     p,
     root(p) + '/chat/completions',
-    { method: 'POST', headers: headers(p), body: JSON.stringify({ model: p.model, messages, tools, tool_choice: 'auto', temperature: 0.2, ...p.extraBody }) },
+    { method: 'POST', headers: headers(p), body: JSON.stringify({ model: p.model, messages,temperature: 0.2, ...(tools.length ? { tools, tool_choice: 'auto' } : {}), ...p.extraBody }) },
     signal,
     120_000,
   );

@@ -1,0 +1,424 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { request, type IncomingHttpHeaders } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { loadConfig, type Config } from '../src/config.ts';
+import { Registry } from '../src/providers/registry.ts';
+import { Runner } from '../src/runner.ts';
+import { startServer } from '../src/server.ts';
+import { Log, Store } from '../src/store.ts';
+
+// Keep the developer's own token out of the fixtures.
+delete process.env.AUTOBOTS_TOKEN;
+
+type Json = any;
+type Over = Parameters<typeof loadConfig>[1];
+
+interface Harness {
+  base: string;
+  cfg: Config;
+  runner: Runner;
+  port: number;
+  url: string;
+  close?: () => Promise<void>;
+}
+
+const JSON_HEADERS = { 'x-autobots': '1', 'content-type': 'application/json' };
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+function git(cwd: string, args: string[]) {
+  execFileSync('git', args, {
+    cwd,
+    stdio: 'ignore',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'test',
+      GIT_AUTHOR_EMAIL: 'test@example.invalid',
+      GIT_COMMITTER_NAME: 'test',
+      GIT_COMMITTER_EMAIL: 'test@example.invalid',
+    },
+  });
+}
+
+/** A roots dir holding one real git repo, `demo`, with one commit and no origin. */
+function makeRoots(base: string): string {
+  const root = join(base, 'roots');
+  const demo = join(root, 'demo');
+  mkdirSync(demo, { recursive: true });
+  git(demo, ['init', '-b', 'main']);
+  writeFileSync(join(demo, 'README.md'), '# demo\n');
+  git(demo, ['add', 'README.md']);
+  git(demo, ['commit', '-m', 'init']);
+  return root;
+}
+
+async function harness(over: Over = {}, serve = true): Promise<Harness> {
+  const base = mkdtempSync(join(tmpdir(), 'autobots-server-'));
+  const root = makeRoots(base);
+  const cfg = loadConfig(join(base, 'home'), { roots: [root], ...over });
+  // loadConfig treats port 0 as unset and falls back to the default, so set it here.
+  cfg.port = 0;
+  const store = new Store(cfg.home);
+  const log = new Log(cfg.home);
+  const registry = new Registry(cfg.home, cfg.disabledProviders);
+  await registry.load();
+  const runner = new Runner(cfg, store, log, registry);
+  await runner.refresh();
+  // Paused, so POST /api/tasks and the retry/approve endpoints never launch an engine.
+  store.mutate((s) => void (s.paused = true));
+  const h: Harness = { base, cfg, runner, port: 0, url: '' };
+  if (serve) {
+    const s = await startServer(runner);
+    h.port = s.port;
+    h.url = `http://127.0.0.1:${s.port}`;
+    h.close = s.close;
+  }
+  return h;
+}
+
+async function teardown(h: Harness) {
+  await h.close?.();
+  h.runner.store.flush();
+  try {
+    rmSync(h.base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch {
+    /* git object files can be read-only on Windows; a leftover temp dir is harmless */
+  }
+}
+
+/** Raw HTTP, so the Host header and path bytes are sent exactly as given. */
+function raw(port: number, path: string, opts: { method?: string; headers?: Record<string, string>; body?: string } = {}) {
+  return new Promise<{ status: number; headers: IncomingHttpHeaders; body: string }>((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port, path, method: opts.method ?? 'GET', headers: opts.headers }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (c: string) => (body += c));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    req.setTimeout(5000, () => req.destroy(new Error('request timed out')));
+    req.end(opts.body);
+  });
+}
+
+const post = (url: string, path: string, body?: unknown, headers: Record<string, string> = JSON_HEADERS) =>
+  fetch(url + path, {
+    method: 'POST',
+    headers,
+    body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+  });
+
+const getState = async (url: string): Promise<Json> => (await fetch(url + '/api/state')).json();
+
+/** Open the SSE stream and collect every `event: state` frame in the background. */
+async function openEvents(url: string) {
+  const res = await fetch(url + '/api/events');
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type') ?? '', /text\/event-stream/);
+  const reader = res.body!.getReader();
+  const dec = new TextDecoder();
+  const states: Json[] = [];
+  let buf = '';
+  const pump = (async () => {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      buf += dec.decode(value, { stream: true });
+      let i: number;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const frame = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        const data = /^data: (.*)$/m.exec(frame);
+        if (/^event: state$/m.test(frame) && data) states.push(JSON.parse(data[1]!));
+      }
+    }
+  })().catch(() => {});
+  const waitFor = async (pred: (s: Json[]) => boolean, ms: number) => {
+    const end = Date.now() + ms;
+    while (!pred(states) && Date.now() < end) await sleep(50);
+    return states;
+  };
+  const close = async () => {
+    await reader.cancel().catch(() => {});
+    await pump;
+  };
+  return { states, waitFor, close };
+}
+
+describe('autobots server', () => {
+  let h: Harness;
+  before(async () => {
+    h = await harness();
+  });
+  after(async () => {
+    await teardown(h);
+  });
+
+  describe('GET /api/state', () => {
+    it('returns tasks, repos, engines, providers and this computer', async () => {
+      const r = await fetch(h.url + '/api/state');
+      assert.equal(r.status, 200);
+      assert.match(r.headers.get('content-type') ?? '', /application\/json/);
+      const s = await r.json();
+      assert.ok(Array.isArray(s.tasks));
+      assert.ok(s.repos.some((x: Json) => x.name === 'demo'), 'repo demo is discovered');
+      assert.ok(Array.isArray(s.engines) && s.engines.length > 0);
+      assert.ok(Array.isArray(s.providers));
+      assert.equal(s.computers[0].self, true);
+      assert.equal(s.computers[0].name, h.cfg.name);
+      assert.equal(typeof s.computer.tickAt, 'number');
+      assert.equal(s.computer.paused, true);
+    });
+  });
+
+  describe('POST /api/tasks', () => {
+    it('creates a queued task that shows up in state', async () => {
+      const r = await post(h.url, '/api/tasks', { repo: 'demo', prompt: 'add a footer' });
+      assert.equal(r.status, 201);
+      const { id } = await r.json();
+      assert.equal(typeof id, 'string');
+      const t = (await getState(h.url)).tasks.find((x: Json) => x.id === id);
+      assert.ok(t, 'task is in state');
+      assert.equal(t.status, 'queued');
+      assert.equal(t.repo, 'demo');
+    });
+
+    it('rejects an unknown repo with a JSON error envelope', async () => {
+      const r = await post(h.url, '/api/tasks', { repo: 'nope', prompt: 'x' });
+      assert.equal(r.status, 400);
+      const body = await r.json();
+      assert.equal(typeof body.error.code, 'string');
+      assert.match(body.error.message, /unknown repo/);
+    });
+
+    it('rejects an empty prompt with 400', async () => {
+      const r = await post(h.url, '/api/tasks', { repo: 'demo', prompt: '   ' });
+      assert.equal(r.status, 400);
+      assert.match((await r.json()).error.message, /description/);
+    });
+
+    it('rejects a POST without the x-autobots header with 403 csrf', async () => {
+      const r = await post(h.url, '/api/tasks', { repo: 'demo', prompt: 'x' }, { 'content-type': 'application/json' });
+      assert.equal(r.status, 403);
+      assert.equal((await r.json()).error.code, 'csrf');
+    });
+
+    it('rejects invalid JSON with 400 bad_json', async () => {
+      const r = await post(h.url, '/api/tasks', '{not json', JSON_HEADERS);
+      assert.equal(r.status, 400);
+      assert.equal((await r.json()).error.code, 'bad_json');
+    });
+  });
+
+  describe('task actions', () => {
+    const inbox = () => h.runner.add({ repo: 'demo', prompt: 'an inbox task', status: 'inbox' })!;
+
+    it('approve moves inbox to queued', async () => {
+      const t = inbox();
+      const r = await post(h.url, `/api/tasks/${t.id}/approve`);
+      assert.equal(r.status, 200);
+      assert.equal(h.runner.store.find(t.id)?.status, 'queued');
+    });
+
+    it('cancel marks the task cancelled', async () => {
+      const t = inbox();
+      const r = await post(h.url, `/api/tasks/${t.id}/cancel`);
+      assert.equal(r.status, 200);
+      assert.equal(h.runner.store.find(t.id)?.status, 'cancelled');
+    });
+
+    it('retry requeues a cancelled task', async () => {
+      const t = inbox();
+      await post(h.url, `/api/tasks/${t.id}/cancel`);
+      assert.equal(h.runner.store.find(t.id)?.status, 'cancelled');
+      const r = await post(h.url, `/api/tasks/${t.id}/retry`);
+      assert.equal(r.status, 200);
+      assert.equal(h.runner.store.find(t.id)?.status, 'queued');
+    });
+
+    it('retry leaves an inbox task alone (runner only retries blocked or cancelled)', async () => {
+      const t = inbox();
+      const r = await post(h.url, `/api/tasks/${t.id}/retry`);
+      assert.equal(r.status, 200);
+      assert.equal(h.runner.store.find(t.id)?.status, 'inbox');
+    });
+
+    it('returns 404 for an unknown task id', async () => {
+      for (const action of ['approve', 'cancel', 'retry']) {
+        const r = await post(h.url, `/api/tasks/doesnotexist/${action}`);
+        assert.equal(r.status, 404, action);
+        assert.equal((await r.json()).error.code, 'no_such_task');
+      }
+    });
+  });
+
+  describe('Host header guard', () => {
+    it('answers 403 to a non-loopback Host header', async () => {
+      const r = await raw(h.port, '/api/state', { headers: { host: 'evil.example' } });
+      assert.equal(r.status, 403);
+      assert.equal(JSON.parse(r.body).error.code, 'bad_host');
+    });
+
+    it('answers loopback Host headers', async () => {
+      const r = await raw(h.port, '/api/state', { headers: { host: `localhost:${h.port}` } });
+      assert.equal(r.status, 200);
+    });
+  });
+
+  describe('path traversal', () => {
+    it('does not serve files above the UI directory', async () => {
+      const r = await raw(h.port, '/..%2f..%2fpackage.json');
+      assert.equal(r.status, 404);
+      assert.doesNotMatch(r.body, /"dependencies"|"scripts"/);
+    });
+
+    it('does not serve files above the evidence directory', async () => {
+      const r = await raw(h.port, '/evidence/..%2f..%2fstate.json');
+      assert.equal(r.status, 404);
+      assert.doesNotMatch(r.body, /"tasks"/);
+    });
+  });
+
+  describe('static UI', () => {
+    it('serves index.html at /', async () => {
+      const r = await raw(h.port, '/');
+      assert.equal(r.status, 200);
+      assert.match(String(r.headers['content-type']), /^text\/html/);
+      assert.ok(r.body.includes('<title>Autobots'));
+    });
+  });
+
+  describe('SSE /api/events', () => {
+    it('sends an initial state frame, then a new frame after a runner change', async () => {
+      const ev = await openEvents(h.url);
+      try {
+        const first = await ev.waitFor((s) => s.length >= 1, 4000);
+        assert.ok(first.length >= 1, 'initial state frame arrives');
+        assert.equal(first[0].computers[0].self, true);
+        const seen = first.length;
+        const r = await post(h.url, '/api/runner', { paused: true });
+        assert.equal(r.status, 200);
+        const got = await ev.waitFor((s) => s.length > seen, 4000);
+        assert.ok(got.length > seen, 'a new frame arrives after POST /api/runner');
+        assert.equal(got.at(-1).computer.paused, true);
+      } finally {
+        await ev.close();
+      }
+    });
+  });
+});
+
+describe('token auth', () => {
+  let h: Harness;
+  before(async () => {
+    h = await harness({ token: 'secret-token' });
+  });
+  after(async () => {
+    await teardown(h);
+  });
+
+  it('answers 401 to /api/state without a token', async () => {
+    const r = await raw(h.port, '/api/state');
+    assert.equal(r.status, 401);
+    assert.equal(JSON.parse(r.body).error.code, 'auth_required');
+  });
+
+  it('answers 401 to a wrong bearer token', async () => {
+    const r = await raw(h.port, '/api/state', { headers: { authorization: 'Bearer nope' } });
+    assert.equal(r.status, 401);
+  });
+
+  it('accepts the right bearer token', async () => {
+    const r = await raw(h.port, '/api/state', { headers: { authorization: 'Bearer secret-token' } });
+    assert.equal(r.status, 200);
+  });
+
+  it('accepts the ab_token cookie', async () => {
+    const r = await raw(h.port, '/api/state', { headers: { cookie: 'ab_token=secret-token' } });
+    assert.equal(r.status, 200);
+  });
+
+  it('login rejects a wrong token with 401', async () => {
+    const r = await raw(h.port, '/api/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'nope' }),
+    });
+    assert.equal(r.status, 401);
+    assert.equal(JSON.parse(r.body).error.code, 'bad_token');
+  });
+
+  it('login with the right token sets an HttpOnly cookie with Max-Age', async () => {
+    const r = await raw(h.port, '/api/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'secret-token' }),
+    });
+    assert.equal(r.status, 200);
+    const cookie = String(r.headers['set-cookie'] ?? '');
+    assert.match(cookie, /^ab_token=secret-token/);
+    assert.match(cookie, /Max-Age=31536000/);
+    assert.match(cookie, /HttpOnly/);
+  });
+});
+
+describe('startServer refuses an open bind without a token', () => {
+  it('rejects when host is 0.0.0.0 and no token is set', async () => {
+    const h = await harness({ host: '0.0.0.0', token: '' }, false);
+    // startServer starts its heartbeat interval before it validates the bind, and the
+    // refusal path never clears it. Record the timers so the test can clear them.
+    const realSetInterval = globalThis.setInterval;
+    const made: NodeJS.Timeout[] = [];
+    globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => {
+      const t = realSetInterval(...args);
+      made.push(t);
+      return t;
+    }) as typeof setInterval;
+    try {
+      await assert.rejects(startServer(h.runner), /refusing to listen on 0\.0\.0\.0 without a token/);
+    } finally {
+      globalThis.setInterval = realSetInterval;
+      for (const t of made) clearInterval(t);
+      await teardown(h);
+    }
+  });
+});
+
+describe('peers', () => {
+  it('shows a peer computer as online with its summary, and offline with a bad token', async () => {
+    const b = await harness({ token: 'secret-token', name: 'bee' });
+    const a = await harness({
+      name: 'ay',
+      peers: [
+        { name: 'b', url: `http://127.0.0.1:${b.port}`, token: 'secret-token' },
+        { name: 'c', url: `http://127.0.0.1:${b.port}`, token: 'wrong-token' },
+      ],
+    });
+    try {
+      let good: Json;
+      let bad: Json;
+      const end = Date.now() + 6000;
+      while (Date.now() < end) {
+        const comps: Json[] = (await getState(a.url)).computers;
+        good = comps.find((c) => c.name === 'b');
+        bad = comps.find((c) => c.name === 'c');
+        if (good?.online && bad && !bad.online) break;
+        await sleep(200);
+      }
+      assert.ok(good, 'peer b is listed');
+      assert.equal(good.online, true);
+      assert.equal(good.self, false);
+      assert.equal(good.data.name, 'bee');
+      assert.ok(bad, 'peer c is listed');
+      assert.equal(bad.online, false);
+      assert.match(bad.error, /wrong or missing token/);
+    } finally {
+      await teardown(a);
+      await teardown(b);
+    }
+  });
+});

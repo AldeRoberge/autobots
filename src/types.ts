@@ -8,7 +8,46 @@ export type Outcome =
   | 'interrupted'
   | 'cancelled';
 export type Deliver = 'merge' | 'pr' | 'branch';
-export type Source = 'manual' | 'file' | 'ci';
+export type Source = 'manual' | 'file' | 'ci' | 'goal' | 'scout';
+
+/** A request typed into the chat box, fanned out into one child per repo. */
+export interface Goal {
+  id: string;
+  text: string;
+  created: number;
+  status: 'planning' | 'active' | 'done' | 'failed';
+  error?: string;
+  items: GoalItem[];
+}
+export interface GoalItem {
+  repo: string;
+  state: 'planning' | 'task' | 'skipped' | 'error';
+  /** Why the planner skipped it, or what went wrong. */
+  reason?: string;
+  taskId?: string;
+}
+
+export interface Opinion {
+  agent: string;
+  provider: string;
+  text: string;
+  value?: number;
+  risk?: number;
+  effort?: number;
+}
+/** A change a scout agent proposed, debated by others, then picked or dropped. */
+export interface Idea {
+  id: string;
+  repo: string;
+  title: string;
+  prompt: string;
+  proposedBy: string;
+  created: number;
+  status: 'debating' | 'picked' | 'rejected';
+  score?: number;
+  opinions: Opinion[];
+  taskId?: string;
+}
 
 export interface Attempt {
   n: number;
@@ -45,12 +84,26 @@ export interface Task {
   note?: string;
   retryAt?: number;
   blockedCount: number;
+  /** attempts.length when the task was last (re)queued by a human; attempts before it do not count. */
+  epoch?: number;
+  limitHits?: number;
+  goal?: string;
+  ideaId?: string;
+  /** Screenshot file names under data/evidence, captured from the finished change. */
+  evidence?: string[];
 }
 
 export interface State {
   v: 1;
   tasks: Task[];
+  goals: Goal[];
+  ideas: Idea[];
   paused: boolean;
+  /** Scout loop on/off (the chat box and queue keep working when off). */
+  scouting: boolean;
+  scoutedAt: Record<string, number>;
+  /** Every task key ever created, so pruned or finished file tasks are never re-created. */
+  seen: Record<string, number>;
   engineHold: Record<string, { until: number; reason: string }>;
   engineFails: Record<string, number>;
 }

@@ -27,7 +27,7 @@ export interface Engine {
   run(ctx: RunCtx): Promise<EngineRun>;
 }
 
-const LIMIT = /(usage|rate)[ _-]?limit|quota (exceeded|reached)|too many requests|credit balance|resets? (at )?\d/i;
+const LIMIT = /usage limit (reached|exceeded)|rate limit (reached|exceeded|hit)|you('ve| have) hit your .{0,30}limit|quota (exceeded|reached)|too many requests|credit balance is too low|limit will reset/i;
 
 function cliEngine(name: string, command: string, args: string[]): Engine {
   return {
@@ -59,7 +59,7 @@ const TOOLS = [
   fn('finish', 'Call when the task is complete.', ['summary']),
 ];
 
-const SAFE_CMD = /^(npm|npx|node|pnpm|yarn|python|python3|pytest|go|cargo|dotnet|tsc|git)\b/;
+const SAFE_CMD = /^(npm|pnpm|yarn|pytest|go|cargo|dotnet|tsc|git)\b/;
 const SAFE_GIT = /^git (status|diff|log|show)\b/;
 
 async function runTool(cwd: string, name: string, a: Record<string, string>, signal: AbortSignal): Promise<string> {
@@ -67,7 +67,7 @@ async function runTool(cwd: string, name: string, a: Record<string, string>, sig
   const abs = (p: string) => {
     const r = resolve(root, p || '.');
     if (r !== root && !r.startsWith(root + sep)) throw new Error('path escapes the repo');
-    if (relative(root, r).split(sep)[0] === '.git') throw new Error('.git is off limits');
+    if (['.git', 'node_modules'].includes(relative(root, r).split(sep)[0] ?? '')) throw new Error('that folder is off limits');
     return r;
   };
   switch (name) {
@@ -97,7 +97,7 @@ async function runTool(cwd: string, name: string, a: Record<string, string>, sig
     }
     case 'run': {
       const c = (a.command ?? '').trim();
-      if (!SAFE_CMD.test(c) || /[;&|<>`$()\n]/.test(c) || (c.startsWith('git') && !SAFE_GIT.test(c))) throw new Error('command not allowed');
+      if (!SAFE_CMD.test(c) || /[;&|<>`$()\n]|--output|\binstall\b|\b(add|publish)\b/.test(c) || (c.startsWith('git') && !SAFE_GIT.test(c))) throw new Error('command not allowed');
       const r = await run(c, [], { cwd: root, shell: true, timeoutMs: 180_000, signal });
       return tail(r.out, 8000) + `\n[exit ${r.code}]`;
     }

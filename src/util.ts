@@ -119,6 +119,15 @@ export function run(cmd: string, args: string[] = [], o: RunOpts = {}): Promise<
       finish(null);
     });
     child.on('close', (code) => finish(code));
+    // A grandchild can hold the pipes open after the process exited: settle shortly after 'exit'.
+    child.on('exit', (code) => {
+      const t = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(code);
+      }, 1500);
+      t.unref();
+    });
     child.stdin.on('error', () => {});
     child.stdin.end(o.input ?? '');
   });

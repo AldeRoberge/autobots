@@ -1,9 +1,9 @@
 import { EventEmitter } from 'node:events';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Activity, State, Task } from './types.ts';
 
-const empty = (): State => ({ v: 1, tasks: [], paused: false, engineHold: {}, engineFails: {} });
+const empty = (): State => ({ v: 1, tasks: [], goals: [], ideas: [], paused: false, scouting: true, scoutedAt: {}, seen: {}, engineHold: {}, engineFails: {} });
 const KEEP_CLOSED = 300;
 
 /** The one place state lives: an in-memory object, saved atomically and debounced. */
@@ -21,7 +21,7 @@ export class Store extends EventEmitter {
       try {
         this.state = { ...empty(), ...JSON.parse(readFileSync(this.file, 'utf8')) };
       } catch {
-        // A torn write cannot happen (atomic rename), so this is a hand edit: keep the bad file.
+        // Unreadable state: keep the bytes next to it and start fresh rather than lose them.
         renameSync(this.file, this.file + '.bad-' + Date.now());
       }
     }
@@ -38,8 +38,21 @@ export class Store extends EventEmitter {
     clearTimeout(this.timer);
     this.timer = undefined;
     const tmp = this.file + '.tmp';
-    writeFileSync(tmp, JSON.stringify(this.state));
-    renameSync(tmp, this.file);
+    try {
+      const fd = openSync(tmp, 'w');
+      try {
+        writeSync(fd, JSON.stringify(this.state));
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      renameSync(tmp, this.file);
+    } catch (e) {
+      // Antivirus/OneDrive can hold the file for a moment. Never crash the runner over it: try again soon.
+      console.error('state save failed, retrying:', (e as Error).message);
+      this.timer = setTimeout(() => this.flush(), 1000);
+      this.timer.unref();
+    }
   }
 
   find(idOrPrefix: string): Task | undefined {

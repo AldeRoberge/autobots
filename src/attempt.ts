@@ -2,10 +2,11 @@ import { appendFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Config } from './config.ts';
 import type { Engine } from './engines.ts';
+import { capture } from './evidence.ts';
 import { git, gitRaw } from './git.ts';
 import type { Attempt, Deliver, Outcome, Repo, Task } from './types.ts';
 import { run, tail, which } from './util.ts';
-import { detectChecks, install, linkModules, runChecks, unlinkModules, usesNode } from './verify.ts';
+import { detectChecks, install, runChecks, unlinkModules, usesNode } from './verify.ts';
 
 export interface AttemptCtx {
   cfg: Config;
@@ -17,6 +18,8 @@ export interface AttemptCtx {
   /** Aborted with reason 'cancel' (user) or 'shutdown' (process exit). */
   signal: AbortSignal;
   phase: (p: string) => void;
+  n: number;
+  evidence: (file: string) => void;
   /** Serialises delivery per repo. */
   lock: <T>(fn: () => Promise<T>) => Promise<T>;
 }
@@ -24,16 +27,21 @@ export interface AttemptCtx {
 export type AttemptResult = Pick<Attempt, 'reason' | 'detail' | 'branch' | 'commit' | 'verified' | 'delivered' | 'prUrl' | 'files'> & {
   outcome: Outcome;
   limitUntil?: number;
+  /** Our own plumbing failed (git, disk): do not blame the engine. */
+  infra?: boolean;
 };
 
 const EXCLUDE = [':!node_modules', ':!TASKS.md', ':!TODO.md', ':!docs/TASKS.md'];
-const SECRET = /AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{36,}|sk-[A-Za-z0-9]{32,}|gsk_[A-Za-z0-9]{40,}|nvapi-[A-Za-z0-9_-]{40,}/;
+const SECRET = /AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{36,}|sk-[A-Za-z0-9]{32,}|gsk_[A-Za-z0-9]{40,}|nvapi-[A-Za-z0-9_-]{40,}|sk_live_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[A-Za-z0-9-]{10,}/;
 const MARKER = /^(<{7}|>{7})( |$)/;
 
 /** Scan added lines only. Returns a reason when the diff must not ship. */
 export function scanDiff(diff: string): string | null {
-  for (const l of diff.split('\n')) {
-    if (!l.startsWith('+') || l.startsWith('+++')) continue;
+  const lines = diff.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]!;
+    // A real file header is "--- a/x" immediately followed by "+++ b/x"; a content line may also start with "++".
+    if (!l.startsWith('+') || (l.startsWith('+++ ') && (lines[i - 1] ?? '').startsWith('--- '))) continue;
     if (SECRET.test(l)) return 'the change adds something that looks like a secret';
     if (MARKER.test(l.slice(1))) return 'the change contains merge conflict markers';
   }
@@ -58,12 +66,16 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
 
   try {
     c.phase('preparing');
-    if (repo.hasOrigin) await gitRaw(repo.path, ['fetch', '--prune', 'origin']);
     const base = repo.hasOrigin ? `origin/${repo.defaultBranch}` : repo.defaultBranch;
-    await git(repo.path, ['worktree', 'prune']);
-    await git(repo.path, ['worktree', 'add', '--no-track', '-B', branch, wt, base]);
+    await c.lock(async () => {
+      if (repo.hasOrigin) await gitRaw(repo.path, ['fetch', '--prune', 'origin']);
+      await git(repo.path, ['worktree', 'prune']);
+      await git(repo.path, ['worktree', 'add', '--no-track', '-B', branch, wt, base]);
+    });
     let baseSha = await git(wt, ['rev-parse', 'HEAD']);
-    linkModules(repo.path, wt);
+    let installedAt = baseSha;
+    // Checks are decided from the untouched base tree, so an engine cannot grant itself a passing check.
+    const checks = repo.verify ?? detectChecks(wt);
 
     c.phase(`running ${c.engine.name}`);
     const er = await c.engine.run({ cwd: wt, prompt: c.prompt, timeoutMs: cfg.engineTimeoutMs, signal, onData: log });
@@ -85,15 +97,12 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
     await git(wt, ['reset', '-q', '--hard', 'HEAD']);
 
     // ── verify ──
-    const checks = repo.verify ?? detectChecks(wt);
     const verifyTree = async (): Promise<string | null> => {
       if (!checks.length) return null;
       c.phase('verifying');
       if (usesNode(checks)) {
-        const changed = (await git(wt, ['diff', '--name-only', baseSha, 'HEAD'])).split('\n');
-        const depsChanged = changed.some((f) => /(^|\/)(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/.test(f));
-        if (depsChanged || !existsSync(join(wt, 'node_modules'))) {
-          unlinkModules(wt);
+        if (!existsSync(join(wt, 'node_modules')) || (await git(wt, ['diff', '--name-only', installedAt, 'HEAD'])).split('\n').some((f) => /(^|\/)(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/.test(f))) {
+          installedAt = await git(wt, ['rev-parse', 'HEAD']);
           c.phase('installing dependencies');
           const err = await install(wt, cfg.verifyTimeoutMs, signal);
           if (err) return err;
@@ -108,6 +117,15 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
     if (s2) return s2;
     if (fail) return { outcome: 'verify-failed', reason: 'the repo\'s checks failed', detail: fail, files, verified: false };
     const verified = checks.length ? true : null;
+
+    // ── evidence: a screenshot of the finished change, when the repo can be previewed ──
+    const pv = cfg.repos[repo.name]?.preview;
+    if (pv) {
+      c.phase('taking a screenshot');
+      const ev = await capture(cfg.home, `${task.id}-${c.n}`, pv, wt, signal);
+      if (ev.file) c.evidence(ev.file);
+      else log(`\n[screenshot skipped: ${ev.skipped}]\n`);
+    }
 
     // ── deliver ──
     let mode: Deliver = repo.deliver;
@@ -136,9 +154,11 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
       keepBranch = true;
       return { outcome: 'delivered', reason: `kept on branch ${branch}: ${why || 'delivery is set to branch'}`, branch, commit: await git(wt, ['rev-parse', 'HEAD']), files, verified, delivered: 'branch' };
     }
-    if (mode === 'pr') return await c.lock(openPr);
+    if (mode === 'pr') return await c.lock(async () => stopped() ?? openPr());
 
     return await c.lock(async (): Promise<AttemptResult> => {
+      const early = stopped();
+      if (early) return early;
       c.phase('merging to ' + repo.defaultBranch);
       for (let i = 0; i < 4; i++) {
         await git(repo.path, ['fetch', 'origin', repo.defaultBranch]);
@@ -153,6 +173,8 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
           const f = await verifyTree();
           if (f) return { outcome: 'verify-failed', reason: `checks failed after rebasing onto newer ${repo.defaultBranch}`, detail: f, files, verified: false };
         }
+        const late = stopped();
+        if (late) return late;
         const push = await gitRaw(wt, ['push', '--no-verify', 'origin', `HEAD:${repo.defaultBranch}`]);
         if (push.code === 0) return { outcome: 'delivered', reason: `merged to ${repo.defaultBranch}`, commit: await git(wt, ['rev-parse', 'HEAD']), files, verified, delivered: 'merge' };
         if (/protected|GH006|GH013|rule violations|not allowed/i.test(push.out)) {
@@ -163,7 +185,7 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
       return { outcome: 'conflict', reason: `${repo.defaultBranch} kept moving while pushing; retrying`, files, verified };
     });
   } catch (e) {
-    return stopped() ?? { outcome: 'engine-error', reason: 'unexpected error while delivering', detail: tail(String((e as Error).message ?? e), 1500) };
+    return stopped() ?? { outcome: 'engine-error', infra: true, reason: 'unexpected error while preparing or delivering', detail: tail(String((e as Error).message ?? e), 1500) };
   } finally {
     unlinkModules(wt);
     await gitRaw(repo.path, ['worktree', 'remove', '--force', wt]);

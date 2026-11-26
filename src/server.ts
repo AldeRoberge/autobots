@@ -1,0 +1,302 @@
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
+import { timingSafeEqual } from 'node:crypto';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { join, normalize, sep } from 'node:path';
+import { createGoal } from './brain.ts';
+import { PROJECT_ROOT } from './config.ts';
+import type { Runner } from './runner.ts';
+import type { Goal, Task } from './types.ts';
+import { now, oneLine } from './util.ts';
+
+const UI = join(PROJECT_ROOT, 'ui');
+const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
+const DAY = 86_400_000;
+
+class HttpError extends Error {
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+interface PeerInfo {
+  name: string;
+  url: string;
+  online: boolean;
+  seenAt?: number;
+  error?: string;
+  data?: Summary;
+}
+interface Summary {
+  name: string;
+  tickAt: number;
+  startedAt: number;
+  paused: boolean;
+  running: { id: string; title: string; repo: string; phase?: string }[];
+  queued: number;
+  blocked: number;
+  delivered24h: number;
+  repos: number;
+}
+
+export function startServer(r: Runner): Promise<{ server: Server; port: number; close: () => Promise<void> }> {
+  const { cfg, store } = r;
+  if (cfg.host !== '127.0.0.1' && cfg.host !== 'localhost' && !cfg.token) return Promise.reject(new Error(`refusing to listen on ${cfg.host} without a token (set AUTOBOTS_TOKEN)`));
+  const peers = new Map<string, PeerInfo>(cfg.peers.map((p) => [p.name, { name: p.name, url: p.url.replace(/\/$/, ''), online: false }]));
+  const clients = new Set<ServerResponse>();
+  const fails = new Map<string, { n: number; at: number }>();
+
+  const delivered = (since: number) => store.state.tasks.filter((t) => t.status === 'delivered' && t.updated > since).length;
+  const summary = (): Summary => ({
+    name: cfg.name,
+    tickAt: r.lastTickAt,
+    startedAt: r.startedAt,
+    paused: store.state.paused,
+    running: store.state.tasks.filter((t) => t.status === 'running').map((t) => ({ id: t.id, title: t.title, repo: t.repo, ...(t.phase ? { phase: t.phase } : {}) })),
+    queued: store.state.tasks.filter((t) => t.status === 'queued').length,
+    blocked: store.state.tasks.filter((t) => t.status === 'blocked').length,
+    delivered24h: delivered(now() - DAY),
+    repos: r.repos.length,
+  });
+
+  const rollup = (g: Goal) => {
+    const tasks = g.items.map((i) => (i.taskId ? store.state.tasks.find((t) => t.id === i.taskId) : undefined));
+    const planned = g.items.filter((i) => i.state === 'task').length;
+    const done = tasks.filter((t) => t?.status === 'delivered').length;
+    const open = tasks.some((t) => t && ['inbox', 'queued', 'running'].includes(t.status));
+    const stuck = tasks.some((t) => t?.status === 'blocked');
+    const status = g.status === 'failed' ? 'failed' : g.items.some((i) => i.state === 'planning') ? 'planning' : open ? 'active' : stuck ? 'attention' : 'done';
+    return { ...g, status, planned, done };
+  };
+
+  const view = () => {
+    const t0 = now();
+    const days: number[] = Array(14).fill(0);
+    for (const t of store.state.tasks) if (t.status === 'delivered') {
+      const d = Math.floor((t0 - t.updated) / DAY);
+      if (d >= 0 && d < 14) days[13 - d]!++;
+    }
+    const trim = (t: Task) => ({ ...t, prompt: t.prompt.slice(0, 2500), attempts: t.attempts.map((a) => ({ ...a, detail: a.detail?.slice(0, 900) })) });
+    return {
+      now: t0,
+      computer: { ...summary(), scouting: store.state.scouting, concurrency: cfg.concurrency, ci: r.ciGh, scanAt: r.lastScanAt, home: undefined },
+      stats: { delivered24h: delivered(t0 - DAY), delivered7d: delivered(t0 - 7 * DAY), days, attempts24h: store.state.tasks.reduce((n, t) => n + t.attempts.filter((a) => (a.endedAt ?? 0) > t0 - DAY).length, 0) },
+      tasks: store.state.tasks.map(trim),
+      goals: store.state.goals.slice(0, 30).map(rollup),
+      ideas: store.state.ideas.slice(0, 40),
+      repos: r.repos.map((x) => ({ name: x.name, defaultBranch: x.defaultBranch, deliver: x.deliver, github: x.github, hasOrigin: x.hasOrigin, preview: !!cfg.repos[x.name]?.preview, open: store.state.tasks.filter((t) => t.repo === x.name && ['inbox', 'queued', 'running'].includes(t.status)).length })),
+      engines: r.engineStatus(),
+      providers: r.registry.list(),
+      pluginErrors: r.registry.loadErrors,
+      activity: r.log.ring.slice(-120),
+      computers: [{ name: cfg.name, self: true, online: true, seenAt: t0, data: summary() }, ...[...peers.values()].map((p) => ({ name: p.name, self: false, url: p.url, online: p.online, seenAt: p.seenAt, error: p.error, data: p.data }))],
+    };
+  };
+
+  // ── push to browsers: coalesced, so a busy runner costs at most 4 frames/s ──
+  let pending = false;
+  const push = () => {
+    if (pending || !clients.size) return;
+    pending = true;
+    setTimeout(() => {
+      pending = false;
+      const frame = `event: state\ndata: ${JSON.stringify(view())}\n\n`;
+      for (const c of clients) c.write(frame);
+    }, 250);
+  };
+  store.on('change', push);
+  r.log.on('activity', push);
+  const beat = setInterval(() => {
+    push();
+    for (const c of clients) c.write(': keepalive\n\n');
+  }, 5000);
+
+  // ── other computers: poll their /api/summary with the shared token ──
+  const pollPeers = async () => {
+    await Promise.all(
+      cfg.peers.map(async (p) => {
+        const info = peers.get(p.name)!;
+        try {
+          const res = await fetch(info.url + '/api/summary', { headers: p.token ? { authorization: `Bearer ${p.token}` } : {}, signal: AbortSignal.timeout(4000) });
+          if (!res.ok) throw new Error(res.status === 401 ? 'wrong or missing token' : `HTTP ${res.status}`);
+          info.data = (await res.json()) as Summary;
+          info.online = true;
+          info.seenAt = now();
+          delete info.error;
+        } catch (e) {
+          info.online = false;
+          info.error = oneLine(String((e as Error).cause ?? (e as Error).message), 80);
+        }
+      }),
+    );
+    push();
+  };
+  const peerTimer = cfg.peers.length ? setInterval(() => void pollPeers(), 5000) : undefined;
+  if (peerTimer) void pollPeers();
+
+  // ── auth: one shared token, stored once in a long-lived cookie. No sign-in flow, no expiry. ──
+  const tokenOk = (given: string) => {
+    const a = Buffer.from(given);
+    const b = Buffer.from(cfg.token);
+    return a.length === b.length && timingSafeEqual(a, b);
+  };
+  const authed = (req: IncomingMessage) => {
+    if (!cfg.token) return true;
+    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
+    const cookie = /(?:^|; )ab_token=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
+    return [bearer, cookie && decodeURIComponent(cookie)].some((v) => v && tokenOk(v));
+  };
+
+  const json = (res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}) => {
+    res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...extra });
+    res.end(JSON.stringify(body));
+  };
+  const readBody = async (req: IncomingMessage): Promise<Record<string, unknown>> => {
+    let s = '';
+    for await (const c of req) {
+      s += c;
+      if (s.length > 200_000) throw new HttpError(413, 'too_large', 'request body too large');
+    }
+    try {
+      return s ? (JSON.parse(s) as Record<string, unknown>) : {};
+    } catch {
+      throw new HttpError(400, 'bad_json', 'request body is not valid JSON');
+    }
+  };
+  const need = (id: string): Task => {
+    const t = store.find(id);
+    if (!t) throw new HttpError(404, 'no_such_task', `no task matches "${id}"`);
+    return t;
+  };
+  const file = (res: ServerResponse, path: string, cache = 'no-cache') => {
+    const ext = path.slice(path.lastIndexOf('.'));
+    res.writeHead(200, { 'content-type': MIME[ext] ?? 'application/octet-stream', 'cache-control': cache });
+    createReadStream(path).pipe(res);
+  };
+
+  async function handle(req: IncomingMessage, res: ServerResponse) {
+    const url = new URL(req.url ?? '/', 'http://x');
+    const path = url.pathname;
+    // DNS-rebinding guard: a loopback-only server answers only to loopback names.
+    const host = (req.headers.host ?? '').replace(/:\d+$/, '');
+    if (['127.0.0.1', 'localhost', '[::1]'].includes(cfg.host) || cfg.host === '127.0.0.1') {
+      if (!['127.0.0.1', 'localhost', '[::1]'].includes(host)) throw new HttpError(403, 'bad_host', 'unexpected Host header');
+    }
+    if (path === '/api/login' && req.method === 'POST') {
+      const ip = req.socket.remoteAddress ?? '?';
+      const f = fails.get(ip);
+      if (f && f.n >= 5 && now() - f.at < 600_000) throw new HttpError(429, 'too_many', 'too many wrong tokens; wait 10 minutes');
+      const b = await readBody(req);
+      if (!cfg.token || !tokenOk(String(b.token ?? ''))) {
+        fails.set(ip, { n: (f && now() - f.at < 600_000 ? f.n : 0) + 1, at: now() });
+        throw new HttpError(401, 'bad_token', 'that token is not right');
+      }
+      fails.delete(ip);
+      return json(res, 200, { ok: true }, { 'set-cookie': `ab_token=${encodeURIComponent(cfg.token)}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict` });
+    }
+    const isStatic = !path.startsWith('/api/') && !path.startsWith('/evidence/');
+    if (!isStatic && !authed(req)) throw new HttpError(401, 'auth_required', 'token required');
+    if (req.method === 'POST' && req.headers['x-autobots'] !== '1') throw new HttpError(403, 'csrf', 'missing x-autobots header');
+
+    if (req.method === 'GET') {
+      if (path === '/api/state') return json(res, 200, view());
+      if (path === '/api/summary') return json(res, 200, summary());
+      if (path === '/api/events') {
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+        res.write(`retry: 2000\nevent: state\ndata: ${JSON.stringify(view())}\n\n`);
+        clients.add(res);
+        req.on('close', () => clients.delete(res));
+        return;
+      }
+      const m = /^\/api\/tasks\/([^/]+)\/log$/.exec(path);
+      if (m) {
+        const t = need(m[1]!);
+        const n = t.attempts.at(-1)?.n ?? 1;
+        const f = join(cfg.home, 'runs', `${t.id}-${n}.log`);
+        const text = existsSync(f) ? readFileSync(f, 'utf8') : '';
+        return json(res, 200, { attempt: n, text: text.slice(-30_000) });
+      }
+      const ev = /^\/evidence\/([\w.-]+\.png)$/.exec(path);
+      if (ev) {
+        const f = normalize(join(cfg.home, 'evidence', ev[1]!));
+        if (!f.startsWith(join(cfg.home, 'evidence') + sep) || !existsSync(f)) throw new HttpError(404, 'not_found', 'no such screenshot');
+        return file(res, f, 'public, max-age=86400');
+      }
+      if (path.startsWith('/api/')) throw new HttpError(404, 'not_found', 'no such endpoint');
+      const rel = path === '/' ? 'index.html' : path.slice(1);
+      const f = normalize(join(UI, rel));
+      if (!f.startsWith(UI + sep) || !existsSync(f) || !statSync(f).isFile()) throw new HttpError(404, 'not_found', 'not found');
+      return file(res, f);
+    }
+
+    if (req.method === 'POST') {
+      const b = await readBody(req);
+      if (path === '/api/tasks') {
+        const prio = Number(b.priority ?? 2);
+        const t = r.add({ repo: String(b.repo ?? ''), prompt: String(b.prompt ?? ''), priority: ([1, 2, 3].includes(prio) ? prio : 2) as 1 | 2 | 3, ...(b.engine ? { engine: String(b.engine) } : {}) });
+        void r.tick();
+        return json(res, 201, { id: t?.id });
+      }
+      if (path === '/api/goals') {
+        const g = createGoal(r, String(b.text ?? ''));
+        return json(res, 201, { id: g.id });
+      }
+      let m = /^\/api\/tasks\/([^/]+)\/(approve|cancel|retry)$/.exec(path);
+      if (m) {
+        const t = need(m[1]!);
+        if (m[2] === 'approve') r.approve(t);
+        else if (m[2] === 'cancel') r.cancel(t);
+        else r.retry(t);
+        return json(res, 200, { ok: true });
+      }
+      if (path === '/api/runner') {
+        store.mutate((s) => void (s.paused = !!b.paused));
+        if (!b.paused) void r.tick();
+        return json(res, 200, { paused: store.state.paused });
+      }
+      if (path === '/api/scout') {
+        store.mutate((s) => void (s.scouting = !!b.on));
+        return json(res, 200, { scouting: store.state.scouting });
+      }
+      m = /^\/api\/providers\/([\w-]+)\/probe$/.exec(path);
+      if (m) {
+        await r.registry.probe(m[1]);
+        push();
+        return json(res, 200, { ok: true });
+      }
+    }
+    throw new HttpError(404, 'not_found', 'no such endpoint');
+  }
+
+  const server = createServer((req, res) => {
+    handle(req, res).catch((e) => {
+      const he = e instanceof HttpError ? e : new HttpError(e?.message?.startsWith?.('unknown repo') || e?.message?.includes('needs') || e?.message?.startsWith?.('say what') || e?.message?.startsWith?.('cannot plan') ? 400 : 500, 'error', String(e?.message ?? e));
+      if (res.headersSent) return res.end();
+      json(res, he.status, { error: { code: he.code, message: he.message } });
+    });
+  });
+
+  return new Promise((resolve, reject) => {
+    if (cfg.host !== '127.0.0.1' && cfg.host !== 'localhost' && !cfg.token) return reject(new Error(`refusing to listen on ${cfg.host} without a token (set AUTOBOTS_TOKEN)`));
+    server.once('error', reject);
+    server.listen(cfg.port, cfg.host, () => {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : cfg.port;
+      resolve({
+        server,
+        port,
+        close: () =>
+          new Promise<void>((done) => {
+            clearInterval(beat);
+            if (peerTimer) clearInterval(peerTimer);
+            for (const c of clients) c.end();
+            server.close(() => done());
+            server.closeAllConnections();
+          }),
+      });
+    });
+  });
+}

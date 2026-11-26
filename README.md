@@ -1,0 +1,275 @@
+# autobots
+
+A 24/7 runner that turns tasks into verified, delivered code changes across all of your git repos.
+
+You describe what you want (in the dashboard, from the CLI, or as `- [ ]` items in a repo's task file). autobots finds the repos under your roots, gives each task its own git worktree, runs a coding engine in it, checks the result, and delivers it: merged to the default branch when the repo's checks pass, otherwise as a pull request or a local branch. Your checkouts are never touched.
+
+## Quick start
+
+Requirements: Node 22.18 or newer, git on PATH. Optional: `gh` (CI watching, pull requests), and one coding engine (`claude`, `codex`) or at least one provider key.
+
+```sh
+npm install
+npm run doctor
+npm run up
+```
+
+Then open http://127.0.0.1:4790.
+
+`npm run doctor` checks Node, git, gh, each engine, each provider key, plugin load errors, the configured roots and how many repos it found.
+
+## How a task flows
+
+1. **Intake.** A task comes from the dashboard or CLI (`manual`), a goal fan-out (`goal`), an unchecked `- [ ]` item in `TASKS.md`, `docs/TASKS.md` or `TODO.md` on the default branch (`file`), a failing GitHub Actions workflow (`ci`), or a scout (`scout`).
+2. **Worktree.** The attempt creates a fresh worktree on branch `autobots/<taskId>` from the latest `origin/<default branch>` under `data/wt/`.
+3. **Engine.** The first available engine for that repo runs in the worktree with the task prompt. The engine's log goes to `data/runs/`.
+4. **Scan.** Added lines are checked for secret-looking strings (AWS, GitHub, OpenAI-style and private-key patterns) and for merge-conflict markers. A hit stops the attempt.
+5. **Repo checks.** The repo's `verify` commands, or detected ones (`typecheck`, `lint`, `test` scripts from `package.json`; `pytest`; `go test`; `cargo test`). Dependencies are reinstalled when package files changed.
+6. **Screenshot (optional).** If the repo has a `preview`, the finished change is served and screenshotted. A failed screenshot never fails the task.
+7. **Deliver.** See the safety rules below.
+8. **Cleanup.** The worktree is removed. The `autobots/<taskId>` branch is deleted unless it was kept for delivery.
+
+A failed attempt is retried with the failure details in the prompt, up to `maxAttempts`. Outcomes: `delivered`, `no-change`, `verify-failed`, `engine-error`, `conflict`, `interrupted`, `cancelled`. Task statuses: `inbox`, `queued`, `running`, `delivered`, `blocked`, `cancelled`.
+
+## Safety rules
+
+- **Your checkout is never touched.** Work happens in a separate worktree. autobots fetches from `origin`, adds and removes its own `autobots/<id>` branches, and never changes your working tree.
+- **Merge only when checks passed.** Straight to the default branch only when the repo has checks and they passed. Repos with no checks get a pull request (GitHub repos with `gh`) or a local branch instead.
+- **Repos without an origin** deliver to a local branch.
+- **Re-verifies after rebasing.** Before pushing, the branch is rebased onto the newest default branch. If the base moved, the checks run again. A rebase conflict ends that attempt as `conflict`, which counts toward `maxAttempts`, and the task is retried from the latest base. Protected-branch rejections fall back to a pull request.
+- **Delivery is serialised per repo**, so two attempts cannot race each other's push.
+- **Engine holds.** Three engine errors in a row pause that engine for 15 minutes. A usage or rate limit from a CLI engine pauses it for 30 minutes without counting the attempt. When every provider fails, the built-in `api` engine pauses for up to 15 minutes.
+- **Attempt limits.** A task is blocked after `maxAttempts` failed attempts. Blocked tasks retry automatically after `retryBlockedMin`, doubling each time, up to 3 times. `POST /api/tasks/:id/retry` tries again sooner.
+- **Scouts are capped.** At most `scout.maxPerDay` scout tasks per rolling 24 hours, at most one scout pass per repo every `scout.repoHours`, and at least `scout.gapMin` minutes between passes. A repo with an open scout task is skipped.
+- **Local by default.** The server binds to `127.0.0.1` and rejects requests whose Host header is not loopback. Binding to anything else requires a token.
+
+## Goals and the chat box
+
+A goal is one request for all repos. `POST /api/goals` (or `node src/cli.ts goal "..."`) creates a goal and asks a model, once per repo and three at a time, whether that repo needs a change. Each repo either gets a task (source `goal`, priority 2) or is marked skipped (or error) with a reason. The goal's status rolls up from its child tasks: planning, active, attention (something blocked), done, or failed.
+
+The API accepts the request. The bundled `ui/index.html` does not yet include a chat box, so for now use the CLI or the API.
+
+## Scouts and debate
+
+When scouting is on (default), idle repos are read by three personas:
+
+- **Bug hunter**: crashes, wrong results, unhandled errors, races, security holes.
+- **Maintainer**: missing or weak tests, docs, outdated dependencies, dead code.
+- **Product thinker**: small improvements a user would notice.
+
+Each persona proposes up to two changes. Then every persona scores each proposal it did not write on value, risk and effort (1 to 10). Score = average value - 0.7 x average risk - 0.3 x average effort. A proposal is accepted when it has at least two opinions, score is 2.5 or higher, average risk is 5 or lower and average effort is 7 or lower. The best accepted proposal becomes one scout task (priority 3). Scouting can be turned off with `POST /api/scout`.
+
+## Providers
+
+Providers are OpenAI-compatible chat endpoints. The registry tries usable providers in priority order (lower runs first), and fails over on any error. A provider that fails is held for a time chosen by its error kind. `lmstudio` at priority 10 is the local model; hosted free tiers follow.
+
+Built-in providers: `lmstudio` (keyless, 127.0.0.1:1234), `groq`, `cerebras`, `nvidia`, `gemini`, `mistral`, `zai`, `openrouter`, `cloudflare`, `deepseek`, `github`.
+
+### Giving a provider its key
+
+Keys are read from, in order: environment variables (including `.env` in the project root, which never overrides a variable already set), then `data/keys.json`:
+
+```json
+{
+  "groq": { "vars": { "GROQ_API_KEY": "..." } }
+}
+```
+
+A provider is usable when all of its `vars` are present (unless it is `keyless`). The first var in `vars` is sent as the bearer token. The import script `scripts/import-keys.mjs` can copy keys from another file in the same format (see its header).
+
+### Writing a plugin
+
+Put a `.js`, `.mjs` or `.ts` file in `data/plugins/`. Its default export is one plugin object or an array of them:
+
+```js
+// data/plugins/myprovider.mjs
+export default {
+  id: 'myprovider',                  // lowercase: a-z 0-9 _ -
+  name: 'My Provider',
+  vars: ['MYPROVIDER_API_KEY'],      // credential vars; the first one is the bearer token
+  baseUrl: 'https://api.example.com/v1', // {VAR} placeholders are filled from vars
+  model: 'some-model',
+  priority: 30,                      // optional, default 50
+  limits: 'free tier, 60 requests/min', // optional, shown in the UI
+  signup: 'https://example.com/keys',   // optional
+  keyless: false,                    // optional
+  extraBody: {},                     // optional, merged into every request body
+  headers: {},                       // optional, extra request headers
+};
+```
+
+Required fields: `id`, `name`, `baseUrl`, `model`, `vars`. A plugin with the same `id` as a built-in replaces it. A file that fails to load is listed under plugin errors in `doctor` output and in `/api/state`; nothing else stops.
+
+Plugins are declarative: they do not implement the request themselves. The shared client makes the call and turns every failure into a typed `ProviderError`:
+
+| kind | meaning | held for |
+| --- | --- | --- |
+| `auth` | 401/403: key invalid or revoked | 6 hours |
+| `quota` | 402, or 429 mentioning quota/credits/billing | 1 hour |
+| `rate_limit` | 429 | 10 minutes |
+| `timeout` | 408, or no answer within 120 s | 2 minutes |
+| `network` | connection failed | 2 minutes |
+| `server` | 5xx, or a malformed reply | 2 minutes |
+| `bad_request` | other 4xx: wrong model id or request | 30 minutes |
+| `aborted` | stopped by the runner | not held |
+| `unknown` | anything else | 2 minutes |
+
+A `Retry-After` header overrides the hold, up to 6 hours.
+
+## Engines
+
+An engine runs a task in a worktree. Order is `engines.order` (default `claude`, `codex`, `api`), overridable per repo with `repos.<name>.engines`. The first engine that is installed, not paused and has a key or tool runs the task.
+
+- **`claude`**: runs `claude -p --permission-mode acceptEdits` with the prompt on stdin.
+- **`codex`**: runs `codex exec --sandbox workspace-write -` with the prompt on stdin.
+- **`api`**: the built-in agent over the provider registry. It has tools `list_dir`, `read_file`, `write_file`, `replace_in_file`, `run` (an allowlist of project commands, no pipes or chaining) and `finish`. Paths cannot leave the worktree, `.git` is off limits, and it stops after 60 steps.
+- **custom**: any command. Add it under `engines.custom`; it is appended to the order automatically.
+
+```json
+"engines": {
+  "order": ["claude", "api"],
+  "custom": { "aider": { "command": "aider", "args": ["--yes"] } }
+}
+```
+
+## Configuration: `data/config.json`
+
+Optional. Every field has a default; bad values fall back to the default. `data/` is gitignored. Set `AUTOBOTS_HOME` to use another directory, or pass `--home`.
+
+| field | default | meaning |
+| --- | --- | --- |
+| `roots` | the folder that contains autobots | folders scanned for git clones (two levels deep) |
+| `deliver` | `"merge"` | default delivery: `merge`, `pr` or `branch` |
+| `concurrency` | `3` | attempts running at once (max 32) |
+| `perRepo` | `2` | attempts running at once in one repo |
+| `maxAttempts` | `2` | failed attempts before a task is blocked |
+| `engineTimeoutMinutes` | `20` | limit for one engine run |
+| `verifyTimeoutMinutes` | `10` | limit for installs and checks |
+| `pollSeconds` | `5` | scheduler tick (`pollMs` in milliseconds also works) |
+| `retryBlockedMin` | `60` | base delay before an automatic retry of a blocked task; `0` disables |
+| `autoqueue` | `true` | queue tasks from task files; `false` leaves them in the inbox for approval |
+| `ci` | `true` | queue fixes for failing GitHub Actions runs (needs `gh`) |
+| `port` | `4790` | dashboard and API port |
+| `name` | this computer's hostname | name shown in every dashboard |
+| `host` | `"127.0.0.1"` | bind address; anything else requires a token |
+| `token` | `""` (or env `AUTOBOTS_TOKEN`) | shared secret for non-loopback access and peers |
+| `peers` | `[]` | other computers: `{ "name", "url", "token"? }` |
+| `disabledProviders` | `[]` | provider ids to leave alone |
+| `engines` | `{ "order": ["claude","codex","api"], "custom": {} }` | engine order and custom engines |
+| `scout.repoHours` | `6` | minimum hours between scout passes on one repo |
+| `scout.gapMin` | `10` | minimum minutes between any two scout passes |
+| `scout.maxPerDay` | `12` | scout tasks per rolling 24 hours |
+| `scout.autoQueue` | `true` | queue the picked scout task; `false` leaves it in the inbox |
+| `repos` | `{}` | per-repo settings, keyed by repo name (see below) |
+
+Per-repo settings in `repos.<name>` (the name is the folder name, or `parent/folder` when two clones share a name):
+
+| field | meaning |
+| --- | --- |
+| `ignore` | `true` to skip this repo entirely |
+| `verify` | commands to run instead of the detected checks, e.g. `["npm run build"]` |
+| `deliver` | delivery mode for this repo |
+| `engines` | engine order for this repo |
+| `ci` | watch this repo's GitHub Actions |
+| `scout` | `false` leaves this repo alone for scouts |
+| `preview` | `{ "command", "url", "waitMs"? }` for screenshots (see below) |
+
+Example:
+
+```json
+{
+  "roots": ["C:\\Users\\you\\Documents\\GitHub"],
+  "deliver": "merge",
+  "repos": {
+    "website": {
+      "verify": ["npm run build"],
+      "preview": { "command": "npm run dev", "url": "http://localhost:3000" }
+    },
+    "old-experiment": { "ignore": true }
+  }
+}
+```
+
+Runtime files, all in `data/` (gitignored): `config.json`, `keys.json`, `state.json`, `events.jsonl`, `runs/<taskId>-<n>.log`, `wt/` (worktrees), `evidence/` (screenshots), `plugins/`.
+
+## Screenshots
+
+Set `repos.<name>.preview` to show the result of a change. After checks pass, autobots runs `command` inside the finished worktree, waits up to `waitMs` (default 25 s) for `url` to answer, and takes a headless Edge or Chrome screenshot at 1280x900. The image is saved to `data/evidence/` and recorded on the task. Edge or Chrome must be installed.
+
+## Multiple computers
+
+Each computer runs its own autobots. To see them together:
+
+1. On each computer, use the same token. Set it as an environment variable, `AUTOBOTS_TOKEN`, or as `token` in `data/config.json`.
+2. On the computers you want to reach remotely, set `"host": "0.0.0.0"`. This requires the token, and the server refuses to start without one.
+3. On each computer, list the others as `peers`:
+
+```json
+{
+  "host": "0.0.0.0",
+  "peers": [{ "name": "desktop", "url": "http://192.168.1.20:4790" }]
+}
+```
+
+Peers are polled every 5 seconds through `GET /api/summary`, using the peer's token as a bearer token (set `token` on the peer entry if it differs). Their summaries appear in the dashboard. Their tasks are not copied.
+
+There is no sign-in flow. A browser gives the token once by posting it to `POST /api/login`, which sets an HttpOnly `ab_token` cookie that lasts a year.
+
+## Running 24/7 on Windows
+
+Run it at logon with Task Scheduler. From PowerShell, in the autobots folder:
+
+```powershell
+$action = New-ScheduledTaskAction -Execute 'node' -Argument 'src/cli.ts up' -WorkingDirectory 'C:\Users\you\Documents\GitHub\autobots'
+$trigger = New-ScheduledTaskTrigger -AtLogOn
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
+Register-ScheduledTask -TaskName 'autobots' -Action $action -Trigger $trigger -Settings $settings
+```
+
+Replace the path with your own. If `node` is not on the PATH for scheduled tasks, use its full path. Run the task as the user who owns the repos, because git credentials, `gh` and the engine CLIs are per user. Keep the machine awake (power settings) or the runner pauses with it.
+
+## CLI
+
+Run from the project root, using `node src/cli.ts` (or the npm scripts where one exists):
+
+| command | what it does |
+| --- | --- |
+| `npm run up` / `node src/cli.ts up [--home <dir>] [--port <n>]` | start the runner and dashboard |
+| `npm run dev` | same, restarting on source changes |
+| `npm run doctor` / `node src/cli.ts doctor` | check the environment and print what is ready |
+| `node src/cli.ts add <repo> "<task>"` | queue a task in a repo (the runner must be up) |
+| `node src/cli.ts goal "<text>"` | plan a goal across all repos |
+| `node src/cli.ts tasks [--all]` | list open tasks, or all of them |
+
+## HTTP API
+
+Served on `cfg.host:cfg.port`. Routes marked *token* need the token (bearer header or the `ab_token` cookie) when one is set. Every POST except `/api/login` also needs the header `x-autobots: 1`. Task ids may be a unique prefix.
+
+| method | path | body | returns |
+| --- | --- | --- | --- |
+| GET | `/` and other UI files | | the dashboard (`ui/`), no token |
+| GET | `/api/state` | | full dashboard state: computers, stats, tasks, goals, ideas, repos, engines, providers, activity (token) |
+| GET | `/api/summary` | | this computer's summary, as used by peers (token) |
+| GET | `/api/events` | | server-sent event stream of the state (token) |
+| GET | `/api/tasks/:id/log` | | latest attempt log, last 30 KB (token) |
+| GET | `/evidence/:file.png` | | a screenshot, no token |
+| POST | `/api/login` | `{ "token" }` | sets the `ab_token` cookie |
+| POST | `/api/tasks` | `{ "repo", "prompt", "priority"?: 1-3, "engine"? }` | `201 { id }` (token) |
+| POST | `/api/goals` | `{ "text" }` | `201 { id }` (token) |
+| POST | `/api/tasks/:id/approve` | | move an inbox task to queued (token) |
+| POST | `/api/tasks/:id/cancel` | | cancel a task, stopping it if running (token) |
+| POST | `/api/tasks/:id/retry` | | queue a blocked, cancelled or delivered task again (token) |
+| POST | `/api/runner` | `{ "paused": boolean }` | pause or resume the runner (token) |
+| POST | `/api/scout` | `{ "on": boolean }` | turn scouting on or off (token) |
+| POST | `/api/providers/:id/probe` | | check one provider now (token) |
+
+Errors return `{ "error": { "code", "message" } }`.
+
+## Development
+
+```sh
+npm run typecheck
+npm test
+```
+
+`npm test` runs `test/*.test.ts` with the Node test runner.
