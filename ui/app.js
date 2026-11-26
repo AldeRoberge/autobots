@@ -179,11 +179,19 @@ function busyBar() {
   clearTimeout(busyTimer);
   busyTimer = setTimeout(() => $('#busy')?.classList.toggle('on', inflight > 0), 150);
 }
+// Set when the page is the read-only copy on alderoberge.com/autobots (the Worker marks its API answers).
+let hosted = false;
 async function api(path, body) {
   inflight++;
   busyBar();
   try {
-    const r = await fetch(path, { method: body !== undefined ? 'POST' : 'GET', headers: { 'content-type': 'application/json', 'x-autobots': '1' }, body: body !== undefined ? JSON.stringify(body) : undefined });
+    // Relative, so the same files work at / on this computer and under /autobots/ on the hosted copy.
+    const r = await fetch(path.replace(/^\//, ''), { method: body !== undefined ? 'POST' : 'GET', headers: { 'content-type': 'application/json', 'x-autobots': '1' }, body: body !== undefined ? JSON.stringify(body) : undefined });
+    if (r.headers.get('x-autobots-hosted')) hosted = true;
+    if (r.status === 401 && hosted) {
+      location.reload(); // the hosted session ended: the reload shows the Google sign-in page
+      throw new Error('sign in required');
+    }
     if (r.status === 401) {
       showLogin();
       throw new Error('sign in required');
@@ -290,6 +298,9 @@ function copyBtn(getText) {
 
 // ───────── state ─────────
 let S = null;
+const HOSTED_POLL_MS = 30_000;
+/** The runner publishes at most every 2 minutes, so a copy older than this means it stopped. */
+const HOSTED_STALE_MS = 10 * 60_000;
 let live = false;
 const pageStart = Date.now();
 let lostAt = null; // when the event stream last dropped (null while connected)
@@ -330,7 +341,8 @@ function showRepo(name) {
 }
 // Project picker shared by Tasks and Ideas: narrows the list to one repo.
 function repoPicker(items) {
-  const names = [...new Set([...(S.repos || []).map((r) => r.name), ...items.map((x) => x.repo)])].sort((a, b) => a.localeCompare(b));
+  // Your project order (A to Z until you set one), then any project no longer on disk, A to Z.
+  const names = [...new Set([...(S.repos || []).map((r) => r.name), ...items.map((x) => x.repo).sort((a, b) => a.localeCompare(b))])];
   const n = (name) => items.filter((x) => x.repo === name).length;
   return h('select', { class: 'repo-pick', 'aria-label': 'Project', title: 'Show only one project', onchange: (e) => ((view.repo = e.target.value || ''), render(true)) },
     h('option', { value: '', selected: !view.repo }, `All projects (${items.length})`),
@@ -351,17 +363,17 @@ function taskRow(t, onClick = true) {
   if (t.status === 'running' && a) meta.push(h('span', null, `attempt ${a.n} · `, when(a.startedAt, 'elapsed')));
   else if (t.attempts.length) meta.push(h('span', null, `${t.attempts.length} attempt${t.attempts.length > 1 ? 's' : ''}`));
   const gone = S?.repos && ['inbox', 'queued', 'blocked'].includes(t.status) && !S.repos.some((r) => r.name === t.repo);
-  const line = gone ? 'This project is no longer on disk (or is ignored); it will be cancelled' : t.status === 'running' ? t.phase : t.note || t.phase || a?.reason;
+  const line = gone ? 'Project not found on disk or ignored. This task will be cancelled.' : t.status === 'running' ? t.phase : t.note || t.phase || a?.reason;
   return h(
     'div',
     { class: `row${onClick ? ' click' : ''}`, 'data-task': t.id, onclick: onClick ? () => openTask(t.id) : null },
-    h('span', { class: `s-${t.status}`, style: 'margin-top:2px' }, ico(t.status, t.status === 'running' ? 'spin' : '')),
+    h('span', { class: `row-ico s-${t.status}`, 'aria-hidden': 'true' }, ico(t.status, t.status === 'running' ? 'spin' : '')),
     h(
       'div',
       { class: 'grow' },
       h('div', { class: 'title' }, repoTag(t.repo), ' ', t.title, ' ', t.priority === 1 ? h('span', { class: 'label p1' }, 'p1') : null, ' ', t.source !== 'manual' ? h('span', { class: 'label' }, t.source) : null),
       h('div', { class: 'meta' }, ...meta),
-      line ? h('div', { class: `meta ${t.status === 'blocked' ? 's-blocked' : ''}` }, line) : null,
+      line ? h('div', { class: `meta row-note ${t.status === 'blocked' ? 's-blocked' : ''}`, title: String(line) }, line) : null,
       t.status === 'running' ? h('div', { class: 'shimmer' }) : null,
     ),
     h('div', { class: 'row-acts' }, rowActions(t), taskBadge(t)),
@@ -458,32 +470,188 @@ function homeView() {
   frag.append(h('h2', null, 'Goals', h('span', { class: 'cnt' }, S.goals.length)));
   frag.append(S.goals.length ? h('div', { class: 'stack' }, S.goals.map(goalCard)) : h('div', { class: 'box' }, h('div', { class: 'empty' }, 'Nothing yet. Type a request in the box above and the bots will plan it across every repo.')));
   frag.append(h('h2', null, ico('delivered', 's-delivered'), 'Delivered', h('span', { class: 'muted sm' }, 'what changed while you were away')));
-  if (!delivered.length) frag.append(h('div', { class: 'box' }, h('div', { class: 'empty' }, 'No delivered changes yet.')));
+  if (!delivered.length) frag.append(h('div', { class: 'box' }, h('div', { class: 'empty' }, 'Nothing delivered yet. Finished changes appear here, with screenshots when there are any.')));
   if (shots.length)
     frag.append(
       h(
         'div',
         { class: 'shots' },
-        shots.map((t) => h('div', { class: 'card', 'data-task': t.id, onclick: () => openTask(t.id) }, h('img', { src: `/evidence/${t.evidence.at(-1)}`, alt: `Screenshot for ${t.title}`, loading: 'lazy' }), h('div', { class: 'cb' }, h('div', { class: 'title' }, repoTag(t.repo), ' ', t.title), h('div', { class: 'meta' }, when(t.updated), ' · ', t.note || '')))),
+        shots.map((t) => h('div', { class: 'card', 'data-task': t.id, onclick: () => openTask(t.id) }, h('img', { src: `evidence/${t.evidence.at(-1)}`, alt: `Screenshot for ${t.title}`, loading: 'lazy' }), h('div', { class: 'cb' }, h('div', { class: 'title' }, repoTag(t.repo), ' ', t.title), h('div', { class: 'meta' }, when(t.updated), ' · ', t.note || '')))),
       ),
     );
   if (rest.length) frag.append(h('div', { class: 'box', style: shots.length ? 'margin-top:12px' : '' }, rest.map((t) => taskRow(t))));
   return frag;
 }
 
+// Empty-state text per filter: say what the list is for and what to do next.
+const EMPTY_HINT = {
+  open: 'Nothing open right now. Describe a change above or click "New task".',
+  running: 'Nothing is running right now. Queued tasks start on their own.',
+  queued: 'The queue is empty. New tasks wait here until a bot picks them up.',
+  blocked: 'Nothing needs you. Blocked tasks appear here with the reason.',
+  done: 'No finished tasks yet. Delivered and cancelled tasks show up here.',
+};
 function tasksView() {
   const f = view.filter || 'open';
   const q = (view.q || '').toLowerCase();
   const sets = { open: (t) => isOpen(t), running: (t) => t.status === 'running', queued: (t) => t.status === 'queued' || t.status === 'inbox', blocked: (t) => t.status === 'blocked', done: (t) => t.status === 'delivered' || t.status === 'cancelled', all: () => true };
-  const list = S.tasks.filter(sets[f]).filter((t) => !view.repo || t.repo === view.repo).filter((t) => !q || `${t.title} ${t.repo} ${t.id} ${t.source}`.toLowerCase().includes(q)).sort((a, b) => (isOpen(b) - isOpen(a)) || a.priority - b.priority || byNew(a, b));
+  const list = S.tasks.filter(sets[f]).filter((t) => !view.repo || t.repo === view.repo).filter((t) => !q || `${t.title} ${t.repo} ${t.id} ${t.source}`.toLowerCase().includes(q)).sort(sortFn('tasks'));
   const inRepo = (t) => !view.repo || t.repo === view.repo;
   const seg = (k, label) => h('button', { class: `btn sm${f === k ? ' primary' : ''}`, onclick: () => ((view.filter = k), render(true)) }, label, ' ', h('span', { class: 'cnt' }, S.tasks.filter(inRepo).filter(sets[k]).length));
   return h(
     'div',
     null,
-    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center' }, seg('open', 'Open'), seg('running', 'Running'), seg('queued', 'Queued'), seg('blocked', 'Blocked'), seg('done', 'Done'), seg('all', 'All'), repoPicker(S.tasks.filter(sets[f])), h('input', { id: 'tq', placeholder: 'Filter tasks… (press / to focus)',value: view.q || '', style: 'flex:1;min-width:140px;width:auto', oninput: (e) => ((view.q = e.target.value), render(true), $('#tq')?.focus(), $('#tq')?.setSelectionRange(99, 99)) }), S.tasks.some((t) => t.status === 'inbox') ? h('button', { class: 'btn', title: 'Queue every task waiting for approval', onclick: () => act('/api/inbox/approve', {}, 'Approved all') }, 'Approve all') : null, h('button', { class: 'btn primary', onclick: () => newTask(view.repo || undefined) }, 'New task')),
-    h('div', { class: 'box' }, list.length ? list.map((t) => taskRow(t)) : h('div', { class: 'empty' }, S.tasks.length ? (view.repo ? `No ${f === 'all' ? '' : f + ' '}tasks for ${view.repo}.` : 'No tasks match this filter.') : 'No tasks yet. Click "New task" above to queue one.')),
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center' }, seg('open', 'Open'), seg('running', 'Running'), seg('queued', 'Queued'), seg('blocked', 'Blocked'), seg('done', 'Done'), seg('all', 'All'), repoPicker(S.tasks.filter(sets[f])), sortPicker('tasks'), h('input', { id: 'tq', placeholder: 'Filter… (press /)', title: 'Filter by title, project, id or source',value: view.q || '', style: 'flex:1;min-width:140px;width:auto', oninput: (e) => ((view.q = e.target.value), render(true), $('#tq')?.focus(), $('#tq')?.setSelectionRange(99, 99)) }), S.tasks.some((t) => t.status === 'inbox') ? h('button', { class: 'btn', title: 'Queue every task waiting for approval', onclick: () => act('/api/inbox/approve', {}, 'Approved all') }, 'Approve all') : null, h('button', { class: 'btn primary', onclick: () => newTask(view.repo || undefined) }, 'New task')),
+    h('div', { class: 'box' }, list.length ? list.map((t) => taskRow(t)) : h('div', { class: 'empty' }, S.tasks.length ? (view.repo ? `No ${f === 'all' ? '' : f + ' '}tasks for ${view.repo}.` : (view.q ? `No tasks match "${view.q}".` : EMPTY_HINT[f] || 'No tasks match this filter.')) : 'No tasks yet. Click "New task" above to queue one.')),
   );
+}
+
+// ───────── projects: your priority order ─────────
+// The runner saves the order (state.json), so it is the same in every browser and survives restarts.
+// Higher projects run first among tasks of the same priority, and are scouted first.
+let dragging = false; // while a row is being dragged, state pushes must not rebuild the list under the pointer
+const GRIP = '<circle cx="6" cy="4" r="1" fill="currentColor"/><circle cx="10" cy="4" r="1" fill="currentColor"/><circle cx="6" cy="8" r="1" fill="currentColor"/><circle cx="10" cy="8" r="1" fill="currentColor"/><circle cx="6" cy="12" r="1" fill="currentColor"/><circle cx="10" cy="12" r="1" fill="currentColor"/>';
+const ARROW = { up: '<path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/>', down: '<path d="M8 3v10M3.5 8.5 8 13l4.5-4.5"/>', top: '<path d="M3 2.5h10M8 14V5.5M4 9.5l4-4 4 4"/>' };
+const svg = (paths, size = 14) => {
+  const e = document.createElementNS(NS, 'svg');
+  e.setAttribute('viewBox', '0 0 16 16');
+  e.setAttribute('width', size);
+  e.setAttribute('height', size);
+  e.setAttribute('class', 'ico');
+  e.setAttribute('aria-hidden', 'true');
+  e.innerHTML = paths; // static, trusted strings only
+  return e;
+};
+
+/** Save a new order: show it at once, then tell the runner. `focus` names the project whose grip gets focus back. */
+async function saveOrder(names, focus, msg = 'Project order saved') {
+  const by = new Map(S.repos.map((r) => [r.name, r]));
+  const prev = { repos: S.repos, manualOrder: S.manualOrder };
+  if (names) {
+    S.repos = names.map((n) => by.get(n)).filter(Boolean).map((r) => ({ ...r, ranked: true }));
+    S.manualOrder = true;
+  } else {
+    S.repos = [...S.repos].sort((a, b) => a.name.localeCompare(b.name)).map((r) => ({ ...r, ranked: false }));
+    S.manualOrder = false;
+  }
+  render(true);
+  refocus(focus);
+  try {
+    await api('/api/repos/order', { order: names });
+    toast(msg);
+  } catch (e) {
+    Object.assign(S, prev);
+    render(true);
+    toast(`Could not save the order: ${e.message}`, true);
+  }
+}
+const refocus = (name) => name && $(`.proj-row[data-name="${CSS.escape(name)}"] .grip`)?.focus({ preventScroll: true });
+
+function moveTo(name, to) {
+  const names = S.repos.map((r) => r.name);
+  const from = names.indexOf(name);
+  to = Math.max(0, Math.min(names.length - 1, to));
+  if (from < 0 || from === to) return;
+  names.splice(to, 0, ...names.splice(from, 1));
+  saveOrder(names, name, `Moved ${name} to #${to + 1}`);
+}
+
+/** Pointer-driven drag (mouse, pen and touch alike). Neighbours slide out of the way as the row passes them. */
+function startDrag(e, row, list) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const grip = e.currentTarget;
+  grip.setPointerCapture(e.pointerId);
+  grip.focus({ preventScroll: true });
+  dragging = true;
+  const before = [...list.children].map((x) => x.dataset.name).join('\n');
+  const grab = e.clientY - row.getBoundingClientRect().top;
+  row.classList.add('dragging');
+  list.classList.add('sorting');
+  const renumber = () => [...list.children].forEach((x, i) => (x.querySelector('.rank').textContent = i + 1));
+  // FLIP: move the row in the DOM, then animate the rows that changed place from where they were.
+  const shift = (fn) => {
+    const sibs = [...list.children].filter((x) => x !== row);
+    const was = sibs.map((x) => x.offsetTop);
+    fn();
+    sibs.forEach((x, i) => {
+      const d = was[i] - x.offsetTop;
+      if (!d) return;
+      x.style.transition = 'none';
+      x.style.transform = `translateY(${d}px)`;
+      void x.offsetHeight;
+      x.style.transition = '';
+      x.style.transform = '';
+    });
+    renumber();
+  };
+  const move = (ev) => {
+    if (ev.clientY < 70) scrollBy(0, -14);
+    else if (ev.clientY > innerHeight - 50) scrollBy(0, 14);
+    const raw = ev.clientY - list.getBoundingClientRect().top - grab;
+    const top = Math.max(0, Math.min(list.clientHeight - row.offsetHeight, raw)); // the row stays inside the list
+    const mid = raw + row.offsetHeight / 2; // but the pointer decides, so it can pass the first and last rows
+    for (let p = row.previousElementSibling; p && mid < p.offsetTop + p.offsetHeight / 2; p = row.previousElementSibling) shift(() => list.insertBefore(row, p));
+    for (let n = row.nextElementSibling; n && mid > n.offsetTop + n.offsetHeight / 2; n = row.nextElementSibling) shift(() => n.after(row));
+    row.style.transform = `translateY(${top - row.offsetTop}px)`;
+  };
+  const end = () => {
+    grip.removeEventListener('pointermove', move);
+    grip.removeEventListener('pointerup', end);
+    grip.removeEventListener('pointercancel', end);
+    row.classList.remove('dragging');
+    row.classList.add('settling');
+    row.style.transform = '';
+    list.classList.remove('sorting');
+    const names = [...list.children].map((x) => x.dataset.name);
+    setTimeout(() => {
+      dragging = false;
+      if (names.join('\n') !== before) saveOrder(names, row.dataset.name, `Moved ${row.dataset.name} to #${names.indexOf(row.dataset.name) + 1}`);
+      else (render(true), refocus(row.dataset.name));
+    }, 160);
+  };
+  grip.addEventListener('pointermove', move);
+  grip.addEventListener('pointerup', end);
+  grip.addEventListener('pointercancel', end);
+}
+
+function projectsView() {
+  const repos = S.repos || [];
+  const last = repos.length - 1;
+  const ro = !!S.hosted; // the read-only copy shows the order but cannot change it
+  const btn = (kind, label, onclick, disabled) => h('button', { type: 'button', class: 'btn sm icon', title: label, 'aria-label': label, disabled, onclick }, svg(ARROW[kind]));
+  const list = h('div', { class: 'box proj-list', role: 'list', 'aria-label': 'Projects, highest priority first' });
+  repos.forEach((r, i) => {
+    const grip = h('button', { type: 'button', class: 'grip', title: 'Drag to reorder (or focus and use ↑ ↓, Home, End)', 'aria-label': `Reorder ${r.name}, priority ${i + 1} of ${repos.length}`,
+      onkeydown: (e) => {
+        const to = { ArrowUp: i - 1, ArrowDown: i + 1, Home: 0, End: last }[e.key];
+        if (to === undefined || e.metaKey || e.ctrlKey) return;
+        e.preventDefault();
+        moveTo(r.name, to);
+      } }, svg(GRIP, 16));
+    const row = h('div', { class: 'proj-row', role: 'listitem', 'data-name': r.name },
+      ro ? null : grip,
+      h('span', { class: 'rank', 'aria-hidden': 'true' }, i + 1),
+      h('div', { class: 'grow' },
+        h('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' }, repoTag(r.name), S.manualOrder && !r.ranked ? h('span', { class: 'label', title: 'Found after you set the order. It sits below the projects you placed until you move it.' }, 'new') : null),
+        h('div', { class: 'meta' },
+          h('span', null, r.remote || (r.hasOrigin ? 'origin' : 'local only')),
+          h('span', { class: 'deliver' }, { merge: 'merges when checks pass', pr: 'opens pull requests', branch: 'keeps a local branch' }[r.deliver] || r.deliver),
+          r.open ? h('a', { href: '#tasks', onclick: (e) => (e.preventDefault(), showRepo(r.name)) }, `${r.open} open task${r.open === 1 ? '' : 's'}`) : h('span', null, 'no open tasks'))),
+      ro ? null : h('div', { class: 'proj-acts' },
+        btn('top', `Move ${r.name} to the top`, () => moveTo(r.name, 0), i === 0),
+        btn('up', `Move ${r.name} up`, () => moveTo(r.name, i - 1), i === 0),
+        btn('down', `Move ${r.name} down`, () => moveTo(r.name, i + 1), i === last)));
+    grip.addEventListener('pointerdown', (e) => startDrag(e, row, list));
+    list.append(row);
+  });
+  return h('div', null,
+    h('div', { class: 'proj-head' },
+      h('div', { class: 'grow' },
+        h('h2', null, 'Project priority', h('span', { class: 'label', title: S.manualOrder ? 'You set this order by hand' : 'No order set yet: projects are listed A to Z' }, S.manualOrder ? 'your order' : 'A to Z')),
+        h('p', { class: 'muted sm', style: 'margin:0' }, ro ? 'Projects higher up run first when tasks have the same priority, and get scouted first. Change the order from the dashboard on that computer.' : 'Drag a project by its handle, or use the arrows. Projects higher up run first when tasks have the same priority, and get scouted first. The order is saved on the runner, so it stays after a reload or restart.')),
+      S.manualOrder && !ro ? h('button', { type: 'button', class: 'btn sm', title: 'Forget your order and list projects A to Z', onclick: () => confirm('Forget your project order and go back to A to Z?') && saveOrder(null, null, 'Back to A to Z') }, 'Reset to A to Z') : null),
+    repos.length ? list : h('div', { class: 'box' }, h('div', { class: 'empty' }, 'No projects found yet. autobots lists every git repo under your configured roots.')));
 }
 
 // What each scout is doing right now (or why none is running), replacing the static explainer.
@@ -501,14 +669,23 @@ function scoutsNow() {
       a.provider ? h('span', { class: 'label' }, a.provider) : null,
       h('span', { class: 'muted sm' }, when(a.since, a.state === 'working' ? 'elapsed' : 'ago')))));
 }
+// Sort control shared by Tasks and Ideas. Newest first by default.
+const SORTS = {
+  tasks: [['new', 'Newest first', (a, b) => b.created - a.created], ['updated', 'Recently updated', (a, b) => b.updated - a.updated], ['old', 'Oldest first', (a, b) => a.created - b.created], ['priority', 'Priority', (a, b) => a.priority - b.priority || b.created - a.created]],
+  ideas: [['new', 'Newest first', (a, b) => b.created - a.created], ['old', 'Oldest first', (a, b) => a.created - b.created], ['score', 'Highest score', (a, b) => (b.score ?? -99) - (a.score ?? -99) || b.created - a.created]],
+};
+const sortKey = (k) => { try { return localStorage.getItem('sort:' + k) || 'new'; } catch { return 'new'; } };
+const sortFn = (k) => (SORTS[k].find((x) => x[0] === sortKey(k)) || SORTS[k][0])[2];
+const sortPicker = (k) => h('select', { class: 'repo-pick', 'aria-label': 'Sort', title: 'Sort order', onchange: (e) => { try { localStorage.setItem('sort:' + k, e.target.value); } catch {} render(true); } },
+  SORTS[k].map(([v, label]) => h('option', { value: v, selected: sortKey(k) === v }, label)));
 const IDEA_STATUS = { debating: ['active', 'Under review'], picked: ['delivered', 'Picked'], rejected: ['cancelled', 'Dropped'] };
 function ideasView() {
-  const list = S.ideas.filter((i) => !view.repo || i.repo === view.repo);
+  const list = S.ideas.filter((i) => !view.repo || i.repo === view.repo).sort(sortFn('ideas'));
   return h(
     'div',
     null,
     h('div', { style: 'display:flex;align-items:flex-start;gap:12px;margin-bottom:12px' }, scoutsNow(), h('button', { class: 'btn', onclick: () => act('/api/scout', { on: !S.computer.scouting }, S.computer.scouting ? 'Scouts paused' : 'Scouts resumed') }, S.computer.scouting ? 'Pause scouts' : 'Resume scouts')),
-    S.ideas.length ? h('div', { style: 'display:flex;gap:8px;align-items:center;margin-bottom:12px' }, repoPicker(S.ideas)) : null,
+    S.ideas.length ? h('div', { style: 'display:flex;gap:8px;align-items:center;margin-bottom:12px' }, repoPicker(S.ideas), sortPicker('ideas')) : null,
     list.length
       ? h('div', { class: 'stack' }, list.map((i) => {
           const key = `idea:${i.id}`;
@@ -760,30 +937,103 @@ function engineReadyDetail(e) {
   return null;
 }
 
-function engineRow(e) {
+function engineHead(e) {
   const info = engineInfo(e.name);
   // Server reasons name the engine by id ("claude is at its limit"): use its label, but leave `command` names alone.
   const id = new RegExp(`(?<![\\w\`])${e.name.replace(/[.*+?^$|()[\]{}\\]/g, '\\$&')}(?![\\w\`])`, 'g');
   const reason = e.reason && cap(e.reason.replace(id, info.name));
   const detail = e.ready ? engineReadyDetail(e) : null;
-  return h('div', { class: 'row eng', 'data-engine': e.name },
+  return h('div', { class: 'row eng grow', style: 'border:0;padding:0;background:none;font-weight:400' },
     h('span', { class: `dot ${e.ready ? 'ok' : 'error'}`, title: e.ready ? 'Ready' : 'Not available' }),
     h('span', { class: 'eng-ico', 'aria-hidden': 'true' }, info.icon),
     h('div', { class: 'grow' },
       h('div', { class: 'eng-h' }, h('b', null, info.name), h('span', { class: 'muted sm' }, info.what), h('span', { class: 'label mono eng-id', title: 'Engine id, as used in config and when retrying on another engine' }, e.name)),
       reason
         ? h('div', { class: 'meta' }, h('span', null, reason, e.holdUntil ? [' · back ', when(e.holdUntil, 'in')] : null))
-        : h('div', { class: 'meta' }, h('span', null, 'Ready', detail ? [' · ', detail] : null)),
+        : h('div', { class: 'meta' }, h('span', { class: e.ready ? 's-ok' : 's-failed', style: 'font-weight:600' }, e.ready ? 'Ready' : 'Not available', detail ? [' · ', detail] : null)),
     ),
     e.fails ? h('span', { class: 'label' }, `${e.fails} recent failure${e.fails === 1 ? '' : 's'}`) : null,
   );
+}
+
+const ENGINE_ABOUT = {
+  claude: 'Claude Code CLI (the `claude` command) runs in the task worktree.',
+  codex: 'OpenAI Codex CLI (the `codex` command) runs in the task worktree.',
+  bionic: 'Built-in coding agent driven by the local model server on this computer.',
+  api: 'Built-in coding agent driven by the hosted model providers below, with failover.',
+};
+// One engine as a collapsible row: status in the header, recent attempts and stats inside.
+function engineRow(e) {
+  const key = `eng:${e.name}`;
+  const runs = S.tasks.flatMap((t) => t.attempts.filter((a) => a.engine === e.name).map((a) => ({ t, a }))).sort((x, y) => y.a.startedAt - x.a.startedAt);
+  const week = runs.filter((x) => x.a.startedAt > Date.now() - 7 * 86400000);
+  const ok = week.filter((x) => x.a.outcome === 'delivered').length;
+  const bad = week.filter((x) => x.a.outcome && !['delivered', 'no-change', 'cancelled', 'interrupted'].includes(x.a.outcome)).length;
+  const live = runs.filter((x) => !x.a.outcome).length;
+  const repos = (S.repos || []).filter((r) => r.engines?.includes?.(e.name)).map((r) => r.name);
+  const d = h('details', { class: 'box prow', 'data-k': key, 'data-engine': e.name, open: openKeys.has(key) },
+    h('summary', { class: 'box-h prow-h', style: 'flex-wrap:nowrap' }, ico('chev', 'chev'), engineHead(e),
+      live ? h('span', { class: 'label' }, `${live} running`) : null,
+      week.length ? h('span', { class: 'muted sm', style: 'font-weight:400;white-space:nowrap' }, `${ok}/${week.length} delivered this week`) : null),
+    h('div', { class: 'prow-b' },
+      h('div', { class: 'meta' }, ENGINE_ABOUT[e.name] || 'Plugin engine.'),
+      e.holdUntil ? h('div', { class: 'meta' }, 'Back ', when(e.holdUntil)) : null,
+      h('div', { class: 'meta' }, `${runs.length} attempt${runs.length === 1 ? '' : 's'} on record · ${week.length} this week (${ok} delivered, ${bad} failed)`, runs[0] ? [' · last used ', when(runs[0].a.startedAt)] : ''),
+      repos.length ? h('div', { class: 'meta' }, 'Preferred by: ', repos.join(', ')) : null,
+      runs.length ? h('div', { style: 'margin-top:6px' }, runs.slice(0, 6).map(({ t, a }) => h('div', { class: 'row click', style: 'padding:4px 0;border:0', onclick: () => openTask(t.id) },
+        h('span', { class: a.outcome === 'delivered' ? 's-delivered' : a.outcome ? 's-blocked' : 's-running' }, ico(a.outcome === 'delivered' ? 'delivered' : a.outcome ? 'blocked' : 'running', a.outcome ? '' : 'spin', 14)),
+        h('div', { class: 'grow' }, repoTag(t.repo), ' ', t.title, h('div', { class: 'meta' }, `attempt ${a.n} · ${a.outcome || 'running'}`, a.reason ? ' · ' + a.reason : '')),
+        h('span', { class: 'muted sm' }, when(a.startedAt))))) : h('div', { class: 'meta' }, 'Not used yet.'),
+    ));
+  d.addEventListener('toggle', () => (d.open ? openKeys.add(key) : openKeys.delete(key)));
+  return d;
+}
+
+// Provider errors arrive as "HTTP 402 CODE: message". Turn them into a headline, the message, a link, and the raw body on click.
+const ERR_HEAD = { quota: 'Out of credit or quota', auth: 'Key rejected', rate_limit: 'Rate limited', network: "Can't reach the server", timeout: 'No answer in time', server: 'Server error', bad_request: 'Request rejected', unknown: 'Failed' };
+function prettyError(err, holdUntil) {
+  let msg = err.message || '';
+  let code = '';
+  const m = /^HTTP (\d+)(?: ([A-Za-z0-9_.-]+))?: ([\s\S]*)$/.exec(msg);
+  if (m) {
+    code = m[2] || '';
+    msg = m[3];
+    // Older messages carried the raw (often cut-off) JSON body: pull the message out of it.
+    if (/^\s*[[{]/.test(msg)) {
+      code ||= /"code"\s*:\s*"([^"]+)"/.exec(msg)?.[1] || '';
+      msg = /"message"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(msg)?.[1] || msg;
+    }
+  }
+  // The untruncated body, when the server kept it, has the full message.
+  try { const j = JSON.parse(err.raw || ''); const e = (Array.isArray(j) ? j[0] : j)?.error ?? j; if (typeof e?.message === 'string') { msg = e.message; code ||= e.code || ''; } } catch {}
+  const link = err.link || /https?:\/\/[^\s"'<>)]+/.exec(err.raw || err.message || '')?.[0];
+  const nice = code ? code.toLowerCase().replace(/_/g, ' ') : '';
+  const raw = err.raw || err.message;
+  return h('div', { class: 'perr' },
+    h('div', null, h('b', { class: 's-failed' }, ERR_HEAD[err.kind] || err.kind), nice ? h('span', { class: 'muted' }, ` (${nice})`) : null, holdUntil && holdUntil > Date.now() ? h('span', { class: 'muted sm', title: new Date(holdUntil).toLocaleString() }, ` · paused until ${new Date(holdUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`) : null),
+    msg ? h('div', { class: 'meta', style: 'display:block' }, msg) : null,
+    link ? h('a', { class: 'btn sm', href: link, target: '_blank', rel: 'noopener noreferrer', style: 'margin-top:6px' }, /bill|plan|pay|credit/i.test(link) ? 'Open billing page' : 'Open link') : null,
+    raw && raw !== msg ? h('details', { class: 'raw' }, h('summary', { class: 'muted sm' }, 'Show raw error'), h('pre', { class: 'log mono' }, raw), copyBtn(() => raw)) : null);
+}
+
+// Spending: how much of the provider's quota is left, from its rate-limit headers.
+function spendBar(p) {
+  const q = p.health.quota;
+  const w = q?.windows?.length ? [...q.windows].sort((a, b) => a.remaining / a.limit - b.remaining / b.limit)[0] : null;
+  const pct = q?.exhausted ? 0 : w ? Math.max(0, Math.min(100, Math.round((100 * w.remaining) / w.limit))) : null;
+  const tip = q?.windows?.map((x) => `${x.remaining.toLocaleString()} of ${x.limit.toLocaleString()} ${x.label} left${x.resetAt ? ', resets ' + new Date(x.resetAt).toLocaleTimeString() : ''}`).join('\n') || '';
+  const text = q?.exhausted ? 'none left (out of credit)' : w ? `${pct}% left · ${w.remaining.toLocaleString()} of ${w.limit.toLocaleString()} ${w.label}` : p.health.status === 'no-key' ? 'no key' : 'unknown (provider does not report it)';
+  return h('div', { class: 'spend', title: tip || 'Read from the rate-limit headers of the last answer. Most free tiers report per-minute limits only.' },
+    h('span', { class: 'muted sm', style: 'min-width:62px' }, 'Spending'),
+    h('div', { class: `bar${pct == null ? ' unk' : ''}` }, h('i', { class: pct != null && pct < 15 ? 'low' : pct != null && pct < 40 ? 'mid' : '', style: `width:${pct ?? 0}%` })),
+    h('span', { class: 'muted sm spend-t' }, text));
 }
 
 function providersView() {
   const frag = h('div', null);
   for (const e of S.pluginErrors) frag.append(h('div', { class: 'bn', style: 'border-radius:6px;margin-bottom:8px' }, `Plugin ${e.file} failed to load: ${e.message}`));
   frag.append(h('h2', null, 'Engines', h('span', { class: 'muted sm' }, 'who can do the work')));
-  frag.append(h('div', { class: 'box' }, S.engines.map(engineRow)));
+  frag.append(h('div', { class: 'stack' }, S.engines.map(engineRow)));
   const PSTATE = { ok: 'Working', error: 'Failing', 'no-key': 'No key', disabled: 'Disabled' };
   const stateOf = (hl) => PSTATE[hl.status] || 'Not checked yet';
   const groups = [['ok', 'available'], ['unchecked', 'not checked yet'], ['error', 'failing'], ['no-key', 'need a key'], ['disabled', 'disabled']];
@@ -821,17 +1071,18 @@ function providersView() {
           h('span', { 'aria-hidden': 'true' }, PROVIDER_ICONS[p.id] || '🔌'),
           h('b', { class: 'prow-name' }, p.name),
           p.source === 'plugin' ? h('span', { class: 'label' }, 'plugin') : null,
-          h('span', { class: `prow-state${failing ? ' s-failed' : ''}` }, stateOf(hl)),
+          h('span', { class: `prow-state${failing ? ' s-failed' : ''}`, title: failing ? hl.lastError.message : null }, failing ? ERR_HEAD[hl.lastError.kind] || stateOf(hl) : stateOf(hl)),
           h('span', { class: 'muted sm prow-model mono', title: 'Model in use' }, p.model || p.models?.[0] || ''),
           h('span', { class: 'grow' }),
           hl.latencyMs ? h('span', { class: 'muted sm mono' }, `${hl.latencyMs} ms`) : null,
           hl.checkedAt ? h('span', { class: 'muted sm' }, 'checked ', when(hl.checkedAt)) : null,
           noToggle(jobButton({ key: `probe:${p.id}`, label: 'Test now', cls: 'btn sm test-now', disabled: hl.status === 'no-key' || hl.status === 'disabled', expectMs: probeExpectMs(hl), run: () => testProvider(p) })),
+          spendBar(p),
         ),
         h('div', { class: 'prow-b' },
           modelPicker(p),
           providerBadge(hl),
-          hl.lastError ? h('div', { class: 'meta s-failed' }, `${hl.lastError.kind}: ${hl.lastError.message}`, hl.holdUntil && hl.holdUntil > Date.now() ? [' · paused, back ', when(hl.holdUntil)] : '') : null,
+          hl.lastError ? prettyError(hl.lastError, hl.holdUntil) : null,
           p.missing.length ? h('div', { class: 'meta' }, `needs ${p.missing.join(', ')} in data/keys.json or env`) : null,
           p.missing.length && p.signup ? h('div', { style: 'margin-top:6px' }, h('a', { class: 'btn sm', href: p.signup, target: '_blank', rel: 'noopener noreferrer' }, '🔑 Open API key page')) : null,
           p.limits ? h('div', { class: 'meta' }, p.limits) : null,
@@ -876,11 +1127,11 @@ function computersView() {
     return h('div', { class: 'box', style: 'padding:12px 16px' },
       h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('span', { class: `dot ${c.online ? 'ok' : 'error'}`, style: 'margin:0' }), h('b', { class: 'grow' }, c.name, c.self ? ' (this computer)' : ''), c.url ? h('a', { href: c.url, target: '_blank', rel: 'noreferrer', class: 'sm' }, 'open') : null, c.self ? null : h('button', { class: 'btn sm', title: 'Stop showing this computer', onclick: () => confirm(`Remove ${c.name}?`) && act('/api/peers/remove', { name: c.name }, `Removed ${c.name}`) }, 'Remove')),
       c.online && d
-        ? [h('div', { class: 'meta' }, d.paused ? 'paused' : 'running', ' · loop ', when(d.tickAt), ' · up ', when(d.startedAt, 'elapsed')),
+        ? [h('div', { class: 'meta' }, h('span', { class: d.paused ? 's-running' : 's-ok', style: 'font-weight:600' }, d.paused ? 'Paused' : 'Running'), ' · loop ', when(d.tickAt), ' · up ', when(d.startedAt, 'elapsed')),
            h('div', { class: 'meta' }, ...(c.self
              ? [`${d.repos} repos · `,h('a', { href: '#tasks', onclick: () => ((view.filter = 'queued'), (view.q = '')) }, `${d.queued} queued`), ' · ', h('a', { href: '#tasks', onclick: () => ((view.filter = 'blocked'), (view.q = '')) }, `${d.blocked} blocked`), ' · ', h('a', { href: '#tasks', onclick: () => ((view.filter = 'done'), (view.q = '')) }, `${d.delivered24h} delivered in 24h`)]
              : [`${d.repos} repos · ${d.queued} queued · ${d.blocked} blocked · ${d.delivered24h} delivered in 24h`])),
-           d.running.length ? h('div', { class: 'stack', style: 'margin-top:8px' }, d.running.map((r) => h('div', null, ico('running', 'spin s-running', 12), ' ', repoTag(r.repo), ' ', r.title, r.phase ? h('div', { class: 'meta' }, r.phase) : null))) : h('div', { class: 'meta' }, 'idle')]
+           d.running.length ? h('div', { class: 'stack', style: 'margin-top:8px' }, d.running.map((r) => h('div', { class: c.self && task(r.id) ? 'click' : null, title: c.self && task(r.id) ? 'Open this task' : null, onclick: c.self && task(r.id) ? () => openTask(r.id) : null }, ico('running', 'spin s-running', 12), ' ', repoTag(r.repo), ' ', r.title, r.phase ? h('div', { class: 'meta' }, r.phase) : null))) : h('div', { class: 'meta' }, 'idle')]
         : h('div', { class: 'meta s-failed' }, c.error || 'offline', c.seenAt ? [' · last seen ', when(c.seenAt)] : ''),
     );
   }).concat([form]));
@@ -1244,14 +1495,14 @@ function renderDrawer() {
     a.detail ? h('div', null, copyBtn(() => a.detail), h('pre', { class: 'log mono', style: 'max-height:160px;margin-top:6px' }, a.detail)) : null,
   ));
   el.replaceChildren(
-    h('div', { class: 'dh' }, h('div', { style: 'display:flex;gap:8px;align-items:center' }, taskBadge(t), repoTag(t.repo), h('span', { class: 'label' }, t.source), h('span', { class: 'mono muted' }, t.id), copyBtn(() => t.id), h('span', { class: 'grow' }), h('button', { class: 'btn sm icon', onclick: closeDrawer, 'aria-label': 'Close' }, '✕')), h('div', { class: 'title', style: 'font-size:16px;margin-top:8px' }, t.title), h('div', { style: 'display:flex;gap:8px;margin-top:10px' }, acts), t.phase && t.status === 'running' ? h('div', { class: 'shimmer' }) : null, t.phase ? h('div', { class: 'meta' }, t.phase) : null),
+    h('div', { class: 'dh' }, h('div', { class: 'dtags' }, taskBadge(t), repoTag(t.repo), h('span', { class: 'label' }, t.source), h('span', { class: 'mono muted' }, t.id), copyBtn(() => t.id), h('span', { class: 'grow' }), h('button', { class: 'btn sm icon', onclick: closeDrawer, 'aria-label': 'Close' }, '✕')), h('div', { class: 'title', style: 'font-size:16px;margin-top:8px' }, t.title), h('div', { class: 'dact' }, acts), t.phase && t.status === 'running' ? h('div', { class: 'shimmer' }) : null, t.phase ? h('div', { class: 'meta' }, t.phase) : null),
     h('div', { class: 'db' },
-      t.note ? h('div', { class: t.status === 'blocked' ? 's-blocked' : 'muted' }, t.note) : null,
-      t.evidence?.length ? [h('h3', null, 'Screenshot'), t.evidence.map((f) => h('a', { href: `/evidence/${f}`, target: '_blank' }, h('img', { class: 'shot', src: `/evidence/${f}`, alt: 'Result screenshot' })))] : null,
+      t.note ? h('div', { class: (t.status === 'blocked' ? 's-blocked' : 'muted') + ' dnote' }, t.note) : null,
+      t.evidence?.length ? [h('h3', null, 'Screenshot'), t.evidence.map((f) => h('a', { href: `evidence/${f}`, target: '_blank' }, h('img', { class: 'shot', src: `evidence/${f}`, alt: 'Result screenshot' })))] : null,
       t.merged ? h('div', { class: 's-delivered' }, `Merged to ${t.merged.branch} · ${t.merged.commit.slice(0, 7)} · `, when(t.merged.at)) : null,
       t.deploy ? deploySection(t.deploy) : null,
-      h('h3', null, 'Request'), h('div', { class: 'prompt' }, t.prompt),
-      t.attempts.length ? [h('h3', null, 'Attempts'), h('div', { class: 'tl' }, tl)] : null,
+      h('h3', null, 'Request'), t.prompt ? h('div', { class: 'prompt' }, t.prompt) : h('div', { class: 'muted dempty' }, 'No request text was saved for this task.'),
+      t.attempts.length ? [h('h3', null, 'Attempts'), h('div', { class: 'tl' }, tl)] : [h('h3', null, 'Attempts'), h('div', { class: 'muted dempty' }, 'No attempts yet. Progress shows up here once work starts.')],
       h('h3', null, 'Live output', copyBtn(() => logEl?.plain() || '')), logEl),
   );
 }
@@ -1315,7 +1566,7 @@ function showConnHelp() {
 
 // ───────── shell ─────────
 const view ={ name: 'home' };
-const TABS = [['home', 'Overview'], ['tasks', 'Tasks'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['computers', 'Computers'], ['activity', 'Activity'], ['settings', 'Settings']];
+const TABS = [['home', 'Overview'], ['tasks', 'Tasks'], ['projects', 'Projects'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['computers', 'Computers'], ['activity', 'Activity'], ['settings', 'Settings']];
 // Themes. 'system' follows the OS; 'dark'/'light' are built in; the rest are custom (CSS in app.css).
 const THEMES = [
   { id: 'system', name: 'Match my computer', note: 'Light or dark, whichever your system uses' },
@@ -1354,6 +1605,7 @@ function settingsView() {
 const TAB_ICONS = {
   home: '<path d="M2 7.5 8 2.5l6 5V14H10v-3.5H6V14H2z"/>',
   tasks: '<rect x="2" y="2" width="12" height="12" rx="2"/><path d="m5 8.3 2 2 4-4.3"/>',
+  projects: '<path d="M2 4.5c0-.8.7-1.5 1.5-1.5h3l1.5 1.5h4.5c.8 0 1.5.7 1.5 1.5v6c0 .8-.7 1.5-1.5 1.5h-9c-.8 0-1.5-.7-1.5-1.5z"/><path d="M5.5 8.5h5M5.5 10.8h3"/>',
   ideas: '<path d="M6 12.5h4M6.5 14.5h3M8 1.8a4.2 4.2 0 0 0-2.6 7.5c.5.4.6.9.6 1.4h4c0-.5.1-1 .6-1.4A4.2 4.2 0 0 0 8 1.8z"/>',
   providers: '<path d="M6 2v3M10 2v3M4 5h8v2.5a4 4 0 0 1-8 0zM8 11.5V14"/>',
   computers: '<rect x="2" y="2.5" width="12" height="8.5" rx="1.5"/><path d="M6 14h4M8 11v3"/>',
@@ -1367,7 +1619,7 @@ const tabIcon = (k) => {
   s.innerHTML = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${TAB_ICONS[k]}</svg>`;
   return s;
 };
-const VIEWS = { home: homeView, tasks: tasksView, ideas: ideasView, providers: providersView, computers: computersView, activity: activityView, settings: settingsView };
+const VIEWS = { home: homeView, tasks: tasksView, projects: projectsView, ideas: ideasView, providers: providersView, computers: computersView, activity: activityView, settings: settingsView };
 let lastSig = '';
 let cmdBuilt = false;
 
@@ -1409,35 +1661,45 @@ function render(force) {
   const open = S.tasks.filter(isOpen).length;
   const blocked = S.tasks.filter((t) => t.status === 'blocked').length;
   const okP = S.providers.filter((p) => p.health.status === 'ok').length;
-  const counts = { tasks: open, ideas: S.ideas.length, providers: `${okP}/${S.providers.filter((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled').length}`, computers: S.computers.filter((c) => c.online).length, home: blocked || '' };
+  const counts = { tasks: open, projects: (S.repos || []).length, ideas: S.ideas.length, providers: `${okP}/${S.providers.filter((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled').length}`, computers: S.computers.filter((c) => c.online).length, home: blocked || '' };
   $('#nav').replaceChildren(...TABS.map(([k, label]) => h('a', { href: `#${k}`, 'aria-current': view.name === k ? 'page' : null }, tabIcon(k), label, counts[k] || counts[k] === 0 ? h('span', { class: `cnt${k === 'home' && blocked ? ' attn' : ''}` }, counts[k]) : null)));
   const pause = $('#pause');
   pause.textContent = S.computer.paused ? 'Resume' : 'Pause';
   pause.className = `btn sm${S.computer.paused ? ' primary' : ''}`;
-  const stalled = Date.now() - S.computer.tickAt > 30000 && S.computer.tickAt > 0;
+  const stalled = S.hosted ? Date.now() - (S.pushedAt ?? 0) > HOSTED_STALE_MS : Date.now() - S.computer.tickAt > 30000 && S.computer.tickAt > 0;
+  pause.style.display = S.hosted ? 'none' : ''; // the hosted copy cannot pause the runner
   const pill = $('#live');
   pill.className = `pill ${!live ? 'bad' : stalled ? 'warn' : 'ok'}`;
-  pill.textContent = !live ? 'reconnecting…' : stalled ? 'runner loop stalled' : S.computer.paused ? 'paused' : S.computer.running.length ? `${S.computer.running.length} running` : 'idle';
+  pill.textContent = !live ? 'Reconnecting…' : S.hosted ? (stalled ? 'Copy is out of date' : 'Read-only copy') : stalled ? 'Runner stalled' : S.computer.paused ? 'Paused' : S.computer.running.length ? `${S.computer.running.length} running` : 'Idle';
   const running = live && !stalled && !S.computer.paused && S.computer.running.length > 0;
   pill.onclick = !live ? showConnHelp : running ? () => showTasks('running') : () => (location.hash = '#activity');
   pill.onkeydown = (e) => e.key === 'Enter' && pill.onclick();
   pill.setAttribute('role', 'button');
   pill.tabIndex = 0;
-  pill.title = !live ? 'Connection lost: click for causes and how to fix' : running ? 'Show the running tasks' : 'Show recent activity';
+  pill.title = !live ? 'Connection lost: click for causes and how to fix' : running ? 'Show the running tasks' : S.computer.paused && live ? 'Work is paused. Press Resume in the header to continue.' : 'Show recent activity';
   const b = [];
   if (!live) {
     const since = lostAt ?? pageStart;
     b.push(h('div', { class: 'bn' }, lastOkAt ? 'Lost connection to the runner ' : 'Cannot reach the runner (no connection since this page opened ', when(since), lastOkAt ? '. ' : '). ', 'Retrying automatically… ', h('button', { class: 'btn sm', type: 'button', onclick: showConnHelp, title: 'Possible causes and how to fix them' }, 'ⓘ Why? How to fix')));
   }
+  else if (S.hosted) b.push(h('div', { class: `bn${stalled ? ' warn' : ''}` }, 'Read-only copy of ', h('b', null, S.computer.name), ', updated ', when(S.pushedAt), '. ', stalled ? 'Autobots on that computer may be off or not publishing. ' : '', 'Make changes from the dashboard on that computer.'));
   else if (stalled) b.push(h('div', { class: 'bn' }, 'The runner loop has not ticked for over 30 s. It may be stuck: check the terminal running autobots.'));
   if (live && !S.providers.some((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled') && !S.engines.some((e) => e.ready)) b.push(h('div', { class: 'bn warn' }, 'No engine or AI provider is ready, so nothing can run. See the Providers tab.'));
-  else if (S.computer.paused) b.push(h('div', { class: 'bn warn' }, 'All work is paused.'));
+  else if (S.computer.paused) b.push(h('div', { class: 'bn warn' }, 'All work is paused. Press Resume in the header to continue.'));
   $('#banner').replaceChildren(...b);
-  if (!changed) return;
+  if (!changed || dragging) return; // a drag in progress re-renders when it ends
   const root = $('#view');
   const y = scrollY;
+  // Keep keyboard focus on the same control across a rebuild, so ↑ ↓ on a project keep working.
+  const fe = document.activeElement?.closest?.('.proj-row') && document.activeElement;
+  const keep = fe && { name: fe.closest('.proj-row').dataset.name, title: fe.classList.contains('grip') ? null : fe.title };
   root.replaceChildren(VIEWS[view.name]());
   scrollTo(0, y);
+  if (keep) {
+    const btn = keep.title && $(`.proj-row[data-name="${CSS.escape(keep.name)}"] [title="${CSS.escape(keep.title)}"]`);
+    if (btn && !btn.disabled) btn.focus({ preventScroll: true });
+    else refocus(keep.name);
+  }
   if (drawerId) renderDrawer();
 }
 
@@ -1488,74 +1750,224 @@ function boot() {
   });
   const apply = (s) => { S = s; render(); };
   $('#view').replaceChildren(h('div', { class: 'box' }, h('div', { class: 'empty loading' }, 'Loading…')));
-  api('/api/state').then((s) => { S = s; route(); }).catch((e) => {
+  const failed = (e) => {
     // 401 swaps in the login form (no #view), so only show the error when the page is still there.
     if ($('#view') && !S) $('#view').replaceChildren(h('div', { class: 'box' }, h('div', { class: 'empty err' }, `Could not load the runner state (${e.message}). Retrying as the connection comes back…`)));
-  });
-  const es = new EventSource('/api/events');
-  es.addEventListener('state', (e) => { live = true; lostAt = null; lastOkAt = Date.now(); apply(JSON.parse(e.data)); });
-  es.onerror = () => { live = false; lostAt ??= Date.now(); if (S) render(true); };
+  };
+  const listen = () => {
+    // The hosted copy has no live stream: it reloads the last pushed state every 30 s instead.
+    if (hosted) {
+      live = !!S;
+      setInterval(() => api('/api/state').then((s) => { live = true; lostAt = null; lastOkAt = Date.now(); apply(s); }, (e) => { live = false; lostAt ??= Date.now(); if (S) render(true); else failed(e); }), HOSTED_POLL_MS);
+      return;
+    }
+    const es = new EventSource('api/events');
+    es.addEventListener('state', (e) => { live = true; lostAt = null; lastOkAt = Date.now(); apply(JSON.parse(e.data)); });
+    es.onerror = () => { live = false; lostAt ??= Date.now(); if (S) render(true); };
+  };
+  api('/api/state').then((s) => { S = s; if (hosted) { live = true; lastOkAt = Date.now(); } route(); listen(); }, (e) => { failed(e); listen(); });
 }
 // ───────── global context menu (self-contained) ─────────
+// Items: { label, icon, run, hint, danger, checked, current, sub: [items] } or { sep: true }.
+// Submenus open on hover, click, Enter, Space or →, and close on ← or Escape. Every item is reachable by keyboard.
 (() => {
-  let menu = null;
+  const MENU_ICONS = {
+    copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.5A1.5 1.5 0 0 0 9 1.5H3A1.5 1.5 0 0 0 1.5 3v6A1.5 1.5 0 0 0 3 10.5h.5"/>',
+    external: '<path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3"/>',
+    link: '<path d="M6.8 9.2a3 3 0 0 0 4.2 0l2-2a3 3 0 0 0-4.2-4.2l-.9.9M9.2 6.8a3 3 0 0 0-4.2 0l-2 2a3 3 0 0 0 4.2 4.2l.9-.9"/>',
+    open: '<rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M9.5 2.5v11M11.3 6h1.4M11.3 8.5h1.4"/>',
+    approve: '<circle cx="8" cy="8" r="6"/><path d="M5.2 8.3l2 2 3.7-4"/>',
+    retry: '<path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M12.5 1.8v2.7H9.8"/>',
+    cancel: '<circle cx="8" cy="8" r="6"/><path d="M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6"/>',
+    pr: '<circle cx="4" cy="3.5" r="1.6"/><circle cx="4" cy="12.5" r="1.6"/><circle cx="12" cy="12.5" r="1.6"/><path d="M4 5.1v5.8M12 10.9V6.5a2 2 0 0 0-2-2H7.5M9 3l-1.5 1.5L9 6"/>',
+    hash: '<path d="M6 2 4.5 14M11.5 2 10 14M2.5 5.5h11M2 10.5h11"/>',
+    text: '<path d="M2.5 4h11M2.5 8h11M2.5 12h7"/>',
+    key: '<circle cx="5" cy="11" r="3"/><path d="M7.2 8.8 13.5 2.5M11 5l2 2M12.5 3.5l1.5 1.5"/>',
+    test: '<path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z"/>',
+    tag: '<path d="M2 2.5h5.5l6.5 6.5-5 5-6.5-6.5z"/><circle cx="5" cy="5.5" r="1" fill="currentColor"/>',
+    plus: '<path d="M8 3v10M3 8h10"/>',
+    pause: '<path d="M5.5 3.5v9M10.5 3.5v9"/>',
+    play: '<path d="M4.5 2.8v10.4L13 8z"/>',
+    goto: '<circle cx="8" cy="8" r="6"/><path d="m10.6 5.4-1.5 3.7-3.7 1.5 1.5-3.7z"/>',
+    theme: '<circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/>',
+    contrast: '<circle cx="8" cy="8" r="2.6"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1"/>',
+    swatch: '<rect x="2.5" y="2.5" width="11" height="11" rx="3" fill="currentColor"/>',
+    reload: '<path d="M2.5 8a5.5 5.5 0 0 1 9.4-3.9l1.6 1.6M13.5 2.5v3.2h-3.2M13.5 8a5.5 5.5 0 0 1-9.4 3.9l-1.6-1.6M2.5 13.5v-3.2h3.2"/>',
+    check: '<path d="M3 8.5l3.2 3L13 4.5"/>',
+    more: '<path d="M6 3.5 10.5 8 6 12.5"/>',
+    ...TAB_ICONS,
+  };
+  const svg = (k, cls) => {
+    const s = document.createElement('span');
+    s.className = cls;
+    s.setAttribute('aria-hidden', 'true');
+    // Static, trusted strings only.
+    if (MENU_ICONS[k]) s.innerHTML = `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${MENU_ICONS[k]}</svg>`;
+    return s;
+  };
+  // One entry per open panel: the root menu, then each open submenu.
+  let stack = [];
+  let returnFocus = null;
+  let hoverTimer = 0;
   const copy = (text, msg = 'Copied') => navigator.clipboard.writeText(text).then(() => toast(msg), () => toast('Copy failed', true));
-  function closeMenu() {
-    if (!menu) return;
-    menu.remove();
-    menu = null;
+  const newTab = (url) => window.open(url, '_blank', 'noopener,noreferrer');
+  const isOpen = () => stack.length > 0;
+  function closeMenu(restore = false) {
+    clearTimeout(hoverTimer);
+    if (!stack.length) return;
+    for (const p of stack) p.el.remove();
+    stack = [];
+    if (restore && returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
+    returnFocus = null;
   }
+  // Close every panel deeper than `level`, and mark its trigger closed.
+  function closeFrom(level) {
+    while (stack.length > level + 1) {
+      const p = stack.pop();
+      p.el.remove();
+      p.owner?.setAttribute('aria-expanded', 'false');
+    }
+  }
+  const levelOf = (el) => stack.findIndex((p) => p.el.contains(el));
+  const itemsIn = (level) => [...stack[level].el.querySelectorAll(':scope > .ctx-item')];
+
   function itemsFor(target) {
     const items = [];
     const sel = String(getSelection() || '').trim();
-    if (sel) items.push({ label: 'Copy', run: () => copy(sel) });
+    if (sel) items.push({ label: 'Copy', icon: 'copy', run: () => copy(sel) });
     const a = target.closest('a[href]');
     if (a && !sel) {
-      items.push({ label: 'Open link in new tab', run: () => window.open(a.href, '_blank', 'noopener,noreferrer') });
-      items.push({ label: 'Copy link address', run: () => copy(a.href) });
+      items.push({ label: 'Open link in new tab', icon: 'external', run: () => newTab(a.href) });
+      items.push({ label: 'Copy link address', icon: 'link', run: () => copy(a.href) });
     }
     const tEl = target.closest('[data-task]');
     const t = tEl && S && task(tEl.dataset.task);
     if (t) {
-      items.push({ label: 'Open task', run: () => openTask(t.id) });
-      items.push({ label: 'Copy task id', run: () => copy(t.id) });
-      if (t.status === 'inbox') items.push({ label: 'Approve', run: () => act(`/api/tasks/${t.id}/approve`, {}, 'Approved') });
-      if (t.status === 'blocked' || t.status === 'cancelled') items.push({ label: 'Retry', run: () => act(`/api/tasks/${t.id}/retry`, {}, 'Queued again') });
-      if (['inbox', 'queued', 'running', 'blocked'].includes(t.status)) items.push({ label: 'Cancel task', run: () => act(`/api/tasks/${t.id}/cancel`, {}, 'Cancelled') });
+      if (items.length) items.push({ sep: true });
+      const pr = t.attempts?.findLast?.((x) => x.prUrl)?.prUrl;
+      items.push({ label: 'Open task', icon: 'open', run: () => openTask(t.id) });
+      if (pr) items.push({ label: 'Open pull request', icon: 'pr', run: () => newTab(pr) });
+      if (t.status === 'inbox') items.push({ label: 'Approve', icon: 'approve', run: () => act(`/api/tasks/${t.id}/approve`, {}, 'Approved') });
+      if (t.status === 'blocked' || t.status === 'cancelled') items.push({ label: 'Retry', icon: 'retry', run: () => act(`/api/tasks/${t.id}/retry`, {}, 'Queued again') });
+      items.push({
+        label: 'Copy',
+        icon: 'copy',
+        sub: [
+          { label: 'Task id', icon: 'hash', run: () => copy(t.id, 'Task id copied') },
+          { label: 'Task title', icon: 'text', run: () => copy(t.title, 'Title copied') },
+          { label: 'Link to this task', icon: 'link', run: () => copy(`${location.origin}${location.pathname}#tasks/${encodeURIComponent(t.id)}`, 'Link copied') },
+          pr ? { label: 'Pull request link', icon: 'pr', run: () => copy(pr, 'Pull request link copied') } : null,
+        ].filter(Boolean),
+      });
+      if (['inbox', 'queued', 'running', 'blocked'].includes(t.status)) items.push({ sep: true }, { label: 'Cancel task', icon: 'cancel', danger: true, run: () => act(`/api/tasks/${t.id}/cancel`, {}, 'Cancelled') });
     }
     const pEl = target.closest('[data-provider]');
     if (pEl) {
+      if (items.length) items.push({ sep: true });
       const p = S && S.providers.find((x) => x.id === pEl.dataset.provider);
-      items.push({ label: 'Copy provider name', run: () => copy(pEl.dataset.pname || pEl.dataset.provider) });
-      if (pEl.dataset.signup && p && p.missing.length) items.push({ label: 'Open API key page', run: () => window.open(pEl.dataset.signup, '_blank', 'noopener,noreferrer') });
-      if (p && p.health.status !== 'no-key' && p.health.status !== 'disabled') items.push({ label: 'Test now', run: () => (pEl.querySelector('.test-now') ? pEl.querySelector('.test-now').click() : testProvider(p).catch((e) => toast(e.message, true))) });
+      if (p && p.health.status !== 'no-key' && p.health.status !== 'disabled') items.push({ label: 'Test now', icon: 'test', run: () => (pEl.querySelector('.test-now') ? pEl.querySelector('.test-now').click() : testProvider(p).catch((e) => toast(e.message, true))) });
+      if (pEl.dataset.signup && p && p.missing.length) items.push({ label: 'Open API key page', icon: 'key', run: () => newTab(pEl.dataset.signup) });
+      items.push({ label: 'Copy provider name', icon: 'tag', run: () => copy(pEl.dataset.pname || pEl.dataset.provider) });
     }
     if (!items.length || !sel) {
       if (items.length) items.push({ sep: true });
-      if (S) items.push({ label: 'New task', run: () => newTask() });
-      if (S) items.push({ label: S.computer.paused ? 'Resume work' : 'Pause work', run: () => $('#pause')?.click() });
-      items.push({ label: 'Toggle theme', run: () => $('#theme')?.click() });
-      items.push({ label: 'Reload', run: () => location.reload() });
+      if (S) items.push({ label: 'New task', icon: 'plus', hint: 'C', run: () => newTask() });
+      // The read-only hosted copy hides the header's pause button, so the menu leaves it out too.
+      if (S && !S.hosted) items.push({ label: S.computer.paused ? 'Resume work' : 'Pause work', icon: S.computer.paused ? 'play' : 'pause', run: () => $('#pause')?.click() });
+      items.push({ label: 'Go to', icon: 'goto', sub: TABS.map(([k, label]) => ({ label, icon: k, current: view.name === k, run: () => (location.hash = `#${k}`) })) });
+      const cur = currentTheme();
+      items.push({
+        label: 'Theme',
+        icon: 'theme',
+        sub: [
+          { label: 'Switch light / dark', icon: 'contrast', run: () => $('#theme')?.click() },
+          { sep: true },
+          ...THEMES.map((th) => ({ label: th.name, icon: th.colors ? 'swatch' : 'computers', swatch: th.colors?.[1], checked: cur === th.id, run: () => applyTheme(th.id) })),
+        ],
+      });
+      items.push({ sep: true }, { label: 'Reload', icon: 'reload', run: () => location.reload() });
     }
     return items;
   }
+
+  function buildPanel(items, label) {
+    const el = h('div', { class: 'ctxmenu', role: 'menu', 'aria-label': label, 'aria-orientation': 'vertical' });
+    for (const it of items) {
+      if (it.sep) { el.append(h('div', { class: 'ctx-sep', role: 'separator' })); continue; }
+      const radio = typeof it.checked === 'boolean';
+      const b = h('button', {
+        class: `ctx-item${it.danger ? ' danger' : ''}${it.current || it.checked ? ' on' : ''}`,
+        role: radio ? 'menuitemradio' : 'menuitem',
+        type: 'button',
+        tabindex: '-1',
+        'aria-checked': radio ? String(it.checked) : null,
+        'aria-current': it.current ? 'page' : null,
+        'aria-haspopup': it.sub ? 'menu' : null,
+        'aria-expanded': it.sub ? 'false' : null,
+      });
+      const ic = svg(it.icon, 'ctx-ico');
+      if (it.swatch) ic.style.color = it.swatch;
+      b.append(ic, h('span', { class: 'ctx-label' }, it.label));
+      if (it.sub) b.append(svg('more', 'ctx-end'));
+      else if (it.checked || it.current) b.append(svg('check', 'ctx-end'));
+      else if (it.hint) b.append(h('kbd', { class: 'ctx-end ctx-kbd', 'aria-hidden': 'true' }, it.hint));
+      b._item = it;
+      b.addEventListener('click', () => {
+        if (it.sub) return openSub(b, true);
+        closeMenu(true);
+        it.run();
+      });
+      b.addEventListener('mouseenter', () => {
+        const level = levelOf(b);
+        b.focus({ preventScroll: true });
+        clearTimeout(hoverTimer);
+        // A short delay lets the pointer cross other items on its way into an open submenu.
+        if (it.sub) hoverTimer = setTimeout(() => openSub(b, false), 120);
+        else if (stack.length > level + 1) hoverTimer = setTimeout(() => closeFrom(level), 220);
+      });
+      el.append(b);
+    }
+    // Reaching a submenu cancels the pending close that crossing its siblings scheduled.
+    el.addEventListener('mouseenter', () => { if (levelOf(el) > 0) clearTimeout(hoverTimer); });
+    return el;
+  }
+
+  function place(el, x, y, flipX) {
+    el.style.visibility = 'hidden';
+    document.body.append(el);
+    // offsetWidth/Height ignore the open animation's scale, so the clamp uses the settled size.
+    const r = { width: el.offsetWidth, height: el.offsetHeight };
+    const left = x + r.width > innerWidth - 4 && flipX != null ? flipX - r.width : x;
+    el.style.left = Math.max(4, Math.min(left, innerWidth - r.width - 4)) + 'px';
+    el.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + 'px';
+    el.style.visibility = '';
+  }
+
+  function openSub(owner, focusFirst) {
+    const level = levelOf(owner);
+    if (level < 0) return;
+    const already = stack[level + 1]?.owner === owner;
+    if (!already) {
+      closeFrom(level);
+      const el = buildPanel(owner._item.sub, owner._item.label);
+      el.classList.add('sub');
+      const r = owner.getBoundingClientRect();
+      place(el, r.right + 2, r.top - 5, r.left - 2);
+      owner.setAttribute('aria-expanded', 'true');
+      stack.push({ el, owner });
+    }
+    if (focusFirst) stack[level + 1].el.querySelector('.ctx-item')?.focus({ preventScroll: true });
+  }
+
   function openMenu(x, y, items) {
     closeMenu();
-    menu = h('div', { class: 'ctxmenu', role: 'menu', 'aria-label': 'Context menu' });
-    for (const it of items) {
-      if (it.sep) { menu.append(h('div', { class: 'ctx-sep', role: 'separator' })); continue; }
-      const b = h('button', { class: 'ctx-item', role: 'menuitem', type: 'button', tabindex: '-1' }, it.label);
-      b.addEventListener('click', () => { closeMenu(); it.run(); });
-      menu.append(b);
-    }
-    menu.style.visibility = 'hidden';
-    document.body.append(menu);
-    const r = menu.getBoundingClientRect();
-    menu.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + 'px';
-    menu.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + 'px';
-    menu.style.visibility = '';
-    menu.querySelector('.ctx-item')?.focus();
+    returnFocus = document.activeElement;
+    const el = buildPanel(items, 'Context menu');
+    stack.push({ el, owner: null });
+    place(el, x, y);
+    el.querySelector('.ctx-item')?.focus({ preventScroll: true });
   }
+
   document.addEventListener('contextmenu', (e) => {
     const t = e.target instanceof Element ? e.target : e.target?.parentElement;
     if (!t || t.closest('input,textarea,select,[contenteditable]')) return closeMenu();
@@ -1565,22 +1977,36 @@ function boot() {
     openMenu(e.clientX, e.clientY, itemsFor(t));
   });
   document.addEventListener('keydown', (e) => {
-    if (!menu) return;
-    const els = [...menu.querySelectorAll('.ctx-item')];
+    if (!isOpen()) return;
+    let level = levelOf(document.activeElement);
+    if (level < 0) level = stack.length - 1;
+    const els = itemsIn(level);
     const i = els.indexOf(document.activeElement);
-    const go = (n) => (e.preventDefault(), e.stopPropagation(), els[(n + els.length) % els.length]?.focus());
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu(); }
+    const cur = els[i];
+    const stop = () => (e.preventDefault(), e.stopPropagation());
+    const go = (n) => (stop(), els[(n + els.length) % els.length]?.focus({ preventScroll: true }));
+    const back = () => { stop(); const owner = stack[level].owner; closeFrom(level - 1); owner.focus({ preventScroll: true }); };
+    if (e.key === 'Escape') level > 0 ? back() : (stop(), closeMenu(true));
     else if (e.key === 'ArrowDown') go(i + 1);
     else if (e.key === 'ArrowUp') go(i < 0 ? -1 : i - 1);
     else if (e.key === 'Home') go(0);
     else if (e.key === 'End') go(-1);
+    else if (e.key === 'ArrowRight') { stop(); if (cur?._item.sub) openSub(cur, true); }
+    else if (e.key === 'ArrowLeft') { stop(); if (level > 0) back(); }
     else if (e.key === 'Tab') closeMenu();
-    else if (e.key === 'Enter' || e.key === ' ') { if (i >= 0) { e.preventDefault(); e.stopPropagation(); els[i].click(); } }
+    else if (e.key === 'Enter' || e.key === ' ') { if (cur) (stop(), cur.click()); }
+    else if (e.key.length === 1 && /\S/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      // Type a letter to jump to the next item that starts with it.
+      stop();
+      const k = e.key.toLowerCase();
+      const order = [...els.slice(i + 1), ...els.slice(0, i + 1)];
+      order.find((b) => b._item.label.toLowerCase().startsWith(k))?.focus({ preventScroll: true });
+    }
   }, true);
-  document.addEventListener('mousedown', (e) => { if (menu && !menu.contains(e.target)) closeMenu(); }, true);
-  addEventListener('scroll', closeMenu, true);
-  addEventListener('resize', closeMenu);
-  addEventListener('blur', closeMenu);
+  document.addEventListener('mousedown', (e) => { if (isOpen() && !e.target.closest?.('.ctxmenu')) closeMenu(); }, true);
+  addEventListener('scroll', () => closeMenu(), true);
+  addEventListener('resize', () => closeMenu());
+  addEventListener('blur', () => closeMenu());
 })();
 
 boot();

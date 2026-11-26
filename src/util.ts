@@ -151,3 +151,15 @@ export function replyText(content: unknown): string {
       .join('');
   return content == null ? '' : String(content);
 }
+
+/** A project's place in the manual priority order (0 = top), or after every placed project when it has none. */
+export function repoRank(order: readonly string[] | undefined, name: string): number {
+  const i = order ? order.indexOf(name) : -1;
+  return i < 0 ? Number.MAX_SAFE_INTEGER : i;
+}
+
+/** Projects in manual priority order. Projects without a place keep their current (A to Z) order, after the placed ones. */
+export function sortByOrder<T extends { name: string }>(items: readonly T[], order: readonly string[] | undefined): T[] {
+  if (!order?.length) return [...items];
+  return [...items].sort((a, b) => repoRank(order, a.name) - repoRank(order, b.name));
+}

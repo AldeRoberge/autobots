@@ -1,7 +1,7 @@
 import { gitRaw } from './git.ts';
 import type { Runner } from './runner.ts';
 import type { Goal, Idea, Opinion, Repo } from './types.ts';
-import { newId, now, oneLine, replyText, tail } from './util.ts';
+import { newId, now, oneLine, repoRank, replyText, tail } from './util.ts';
 
 export { replyText };
 
@@ -297,7 +297,8 @@ export class Council {
     const open = (name: string) => r.store.state.tasks.some((t) => t.repo === name && ['queued', 'running', 'inbox'].includes(t.status) && t.source === 'scout');
     const candidates = r.repos
       .filter((x) => r.cfg.repos[x.name]?.scout !== false && !open(x.name) && now() - (r.store.state.scoutedAt[x.name] ?? 0) > sc.repoHours * 3_600_000)
-      .sort((a, b) => (r.store.state.scoutedAt[a.name] ?? 0) - (r.store.state.scoutedAt[b.name] ?? 0));
+      // Your order first (higher projects get scouted first), then the one scouted longest ago.
+      .sort((a, b) => repoRank(r.store.state.repoOrder, a.name) - repoRank(r.store.state.repoOrder, b.name) || (r.store.state.scoutedAt[a.name] ?? 0) - (r.store.state.scoutedAt[b.name] ?? 0));
     const repo = candidates[0];
     if (!repo) return;
     this.busy = true;
