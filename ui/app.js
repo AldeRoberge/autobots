@@ -351,17 +351,17 @@ function taskRow(t, onClick = true) {
   if (t.status === 'running' && a) meta.push(h('span', null, `attempt ${a.n} · `, when(a.startedAt, 'elapsed')));
   else if (t.attempts.length) meta.push(h('span', null, `${t.attempts.length} attempt${t.attempts.length > 1 ? 's' : ''}`));
   const gone = S?.repos && ['inbox', 'queued', 'blocked'].includes(t.status) && !S.repos.some((r) => r.name === t.repo);
-  const line = gone ? 'This project is no longer on disk (or is ignored); it will be cancelled' : t.status === 'running' ? t.phase : t.note || t.phase || a?.reason;
+  const line = gone ? 'Project not found on disk or ignored. This task will be cancelled.' : t.status === 'running' ? t.phase : t.note || t.phase || a?.reason;
   return h(
     'div',
     { class: `row${onClick ? ' click' : ''}`, 'data-task': t.id, onclick: onClick ? () => openTask(t.id) : null },
-    h('span', { class: `s-${t.status}`, style: 'margin-top:2px' }, ico(t.status, t.status === 'running' ? 'spin' : '')),
+    h('span', { class: `row-ico s-${t.status}`, 'aria-hidden': 'true' }, ico(t.status, t.status === 'running' ? 'spin' : '')),
     h(
       'div',
       { class: 'grow' },
       h('div', { class: 'title' }, repoTag(t.repo), ' ', t.title, ' ', t.priority === 1 ? h('span', { class: 'label p1' }, 'p1') : null, ' ', t.source !== 'manual' ? h('span', { class: 'label' }, t.source) : null),
       h('div', { class: 'meta' }, ...meta),
-      line ? h('div', { class: `meta ${t.status === 'blocked' ? 's-blocked' : ''}` }, line) : null,
+      line ? h('div', { class: `meta row-note ${t.status === 'blocked' ? 's-blocked' : ''}`, title: String(line) }, line) : null,
       t.status === 'running' ? h('div', { class: 'shimmer' }) : null,
     ),
     h('div', { class: 'row-acts' }, rowActions(t), taskBadge(t)),
@@ -458,7 +458,7 @@ function homeView() {
   frag.append(h('h2', null, 'Goals', h('span', { class: 'cnt' }, S.goals.length)));
   frag.append(S.goals.length ? h('div', { class: 'stack' }, S.goals.map(goalCard)) : h('div', { class: 'box' }, h('div', { class: 'empty' }, 'Nothing yet. Type a request in the box above and the bots will plan it across every repo.')));
   frag.append(h('h2', null, ico('delivered', 's-delivered'), 'Delivered', h('span', { class: 'muted sm' }, 'what changed while you were away')));
-  if (!delivered.length) frag.append(h('div', { class: 'box' }, h('div', { class: 'empty' }, 'No delivered changes yet.')));
+  if (!delivered.length) frag.append(h('div', { class: 'box' }, h('div', { class: 'empty' }, 'Nothing delivered yet. Finished changes appear here, with screenshots when there are any.')));
   if (shots.length)
     frag.append(
       h(
@@ -471,6 +471,14 @@ function homeView() {
   return frag;
 }
 
+// Empty-state text per filter: say what the list is for and what to do next.
+const EMPTY_HINT = {
+  open: 'Nothing open right now. Describe a change above or click "New task".',
+  running: 'Nothing is running right now. Queued tasks start on their own.',
+  queued: 'The queue is empty. New tasks wait here until a bot picks them up.',
+  blocked: 'Nothing needs you. Blocked tasks appear here with the reason.',
+  done: 'No finished tasks yet. Delivered and cancelled tasks show up here.',
+};
 function tasksView() {
   const f = view.filter || 'open';
   const q = (view.q || '').toLowerCase();
@@ -482,7 +490,7 @@ function tasksView() {
     'div',
     null,
     h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center' }, seg('open', 'Open'), seg('running', 'Running'), seg('queued', 'Queued'), seg('blocked', 'Blocked'), seg('done', 'Done'), seg('all', 'All'), repoPicker(S.tasks.filter(sets[f])), h('input', { id: 'tq', placeholder: 'Filter tasks… (press / to focus)',value: view.q || '', style: 'flex:1;min-width:140px;width:auto', oninput: (e) => ((view.q = e.target.value), render(true), $('#tq')?.focus(), $('#tq')?.setSelectionRange(99, 99)) }), S.tasks.some((t) => t.status === 'inbox') ? h('button', { class: 'btn', title: 'Queue every task waiting for approval', onclick: () => act('/api/inbox/approve', {}, 'Approved all') }, 'Approve all') : null, h('button', { class: 'btn primary', onclick: () => newTask(view.repo || undefined) }, 'New task')),
-    h('div', { class: 'box' }, list.length ? list.map((t) => taskRow(t)) : h('div', { class: 'empty' }, S.tasks.length ? (view.repo ? `No ${f === 'all' ? '' : f + ' '}tasks for ${view.repo}.` : 'No tasks match this filter.') : 'No tasks yet. Click "New task" above to queue one.')),
+    h('div', { class: 'box' }, list.length ? list.map((t) => taskRow(t)) : h('div', { class: 'empty' }, S.tasks.length ? (view.repo ? `No ${f === 'all' ? '' : f + ' '}tasks for ${view.repo}.` : (view.q ? `No tasks match "${view.q}".` : EMPTY_HINT[f] || 'No tasks match this filter.')) : 'No tasks yet. Click "New task" above to queue one.')),
   );
 }
 
@@ -773,7 +781,7 @@ function engineRow(e) {
       h('div', { class: 'eng-h' }, h('b', null, info.name), h('span', { class: 'muted sm' }, info.what), h('span', { class: 'label mono eng-id', title: 'Engine id, as used in config and when retrying on another engine' }, e.name)),
       reason
         ? h('div', { class: 'meta' }, h('span', null, reason, e.holdUntil ? [' · back ', when(e.holdUntil, 'in')] : null))
-        : h('div', { class: 'meta' }, h('span', null, 'Ready', detail ? [' · ', detail] : null)),
+        : h('div', { class: 'meta' }, h('span', { class: e.ready ? 's-ok' : 's-failed', style: 'font-weight:600' }, e.ready ? 'Ready' : 'Not available', detail ? [' · ', detail] : null)),
     ),
     e.fails ? h('span', { class: 'label' }, `${e.fails} recent failure${e.fails === 1 ? '' : 's'}`) : null,
   );
@@ -876,7 +884,7 @@ function computersView() {
     return h('div', { class: 'box', style: 'padding:12px 16px' },
       h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('span', { class: `dot ${c.online ? 'ok' : 'error'}`, style: 'margin:0' }), h('b', { class: 'grow' }, c.name, c.self ? ' (this computer)' : ''), c.url ? h('a', { href: c.url, target: '_blank', rel: 'noreferrer', class: 'sm' }, 'open') : null, c.self ? null : h('button', { class: 'btn sm', title: 'Stop showing this computer', onclick: () => confirm(`Remove ${c.name}?`) && act('/api/peers/remove', { name: c.name }, `Removed ${c.name}`) }, 'Remove')),
       c.online && d
-        ? [h('div', { class: 'meta' }, d.paused ? 'paused' : 'running', ' · loop ', when(d.tickAt), ' · up ', when(d.startedAt, 'elapsed')),
+        ? [h('div', { class: 'meta' }, h('span', { class: d.paused ? 's-running' : 's-ok', style: 'font-weight:600' }, d.paused ? 'Paused' : 'Running'), ' · loop ', when(d.tickAt), ' · up ', when(d.startedAt, 'elapsed')),
            h('div', { class: 'meta' }, ...(c.self
              ? [`${d.repos} repos · `,h('a', { href: '#tasks', onclick: () => ((view.filter = 'queued'), (view.q = '')) }, `${d.queued} queued`), ' · ', h('a', { href: '#tasks', onclick: () => ((view.filter = 'blocked'), (view.q = '')) }, `${d.blocked} blocked`), ' · ', h('a', { href: '#tasks', onclick: () => ((view.filter = 'done'), (view.q = '')) }, `${d.delivered24h} delivered in 24h`)]
              : [`${d.repos} repos · ${d.queued} queued · ${d.blocked} blocked · ${d.delivered24h} delivered in 24h`])),
@@ -1244,14 +1252,14 @@ function renderDrawer() {
     a.detail ? h('div', null, copyBtn(() => a.detail), h('pre', { class: 'log mono', style: 'max-height:160px;margin-top:6px' }, a.detail)) : null,
   ));
   el.replaceChildren(
-    h('div', { class: 'dh' }, h('div', { style: 'display:flex;gap:8px;align-items:center' }, taskBadge(t), repoTag(t.repo), h('span', { class: 'label' }, t.source), h('span', { class: 'mono muted' }, t.id), copyBtn(() => t.id), h('span', { class: 'grow' }), h('button', { class: 'btn sm icon', onclick: closeDrawer, 'aria-label': 'Close' }, '✕')), h('div', { class: 'title', style: 'font-size:16px;margin-top:8px' }, t.title), h('div', { style: 'display:flex;gap:8px;margin-top:10px' }, acts), t.phase && t.status === 'running' ? h('div', { class: 'shimmer' }) : null, t.phase ? h('div', { class: 'meta' }, t.phase) : null),
+    h('div', { class: 'dh' }, h('div', { class: 'dtags' }, taskBadge(t), repoTag(t.repo), h('span', { class: 'label' }, t.source), h('span', { class: 'mono muted' }, t.id), copyBtn(() => t.id), h('span', { class: 'grow' }), h('button', { class: 'btn sm icon', onclick: closeDrawer, 'aria-label': 'Close' }, '✕')), h('div', { class: 'title', style: 'font-size:16px;margin-top:8px' }, t.title), h('div', { class: 'dact' }, acts), t.phase && t.status === 'running' ? h('div', { class: 'shimmer' }) : null, t.phase ? h('div', { class: 'meta' }, t.phase) : null),
     h('div', { class: 'db' },
-      t.note ? h('div', { class: t.status === 'blocked' ? 's-blocked' : 'muted' }, t.note) : null,
+      t.note ? h('div', { class: (t.status === 'blocked' ? 's-blocked' : 'muted') + ' dnote' }, t.note) : null,
       t.evidence?.length ? [h('h3', null, 'Screenshot'), t.evidence.map((f) => h('a', { href: `/evidence/${f}`, target: '_blank' }, h('img', { class: 'shot', src: `/evidence/${f}`, alt: 'Result screenshot' })))] : null,
       t.merged ? h('div', { class: 's-delivered' }, `Merged to ${t.merged.branch} · ${t.merged.commit.slice(0, 7)} · `, when(t.merged.at)) : null,
       t.deploy ? deploySection(t.deploy) : null,
-      h('h3', null, 'Request'), h('div', { class: 'prompt' }, t.prompt),
-      t.attempts.length ? [h('h3', null, 'Attempts'), h('div', { class: 'tl' }, tl)] : null,
+      h('h3', null, 'Request'), t.prompt ? h('div', { class: 'prompt' }, t.prompt) : h('div', { class: 'muted dempty' }, 'No request text was saved for this task.'),
+      t.attempts.length ? [h('h3', null, 'Attempts'), h('div', { class: 'tl' }, tl)] : [h('h3', null, 'Attempts'), h('div', { class: 'muted dempty' }, 'No attempts yet. Progress shows up here once work starts.')],
       h('h3', null, 'Live output', copyBtn(() => logEl?.plain() || '')), logEl),
   );
 }
@@ -1417,13 +1425,13 @@ function render(force) {
   const stalled = Date.now() - S.computer.tickAt > 30000 && S.computer.tickAt > 0;
   const pill = $('#live');
   pill.className = `pill ${!live ? 'bad' : stalled ? 'warn' : 'ok'}`;
-  pill.textContent = !live ? 'reconnecting…' : stalled ? 'runner loop stalled' : S.computer.paused ? 'paused' : S.computer.running.length ? `${S.computer.running.length} running` : 'idle';
+  pill.textContent = !live ? 'Reconnecting…' : stalled ? 'Runner stalled' : S.computer.paused ? 'Paused' : S.computer.running.length ? `${S.computer.running.length} running` : 'Idle';
   const running = live && !stalled && !S.computer.paused && S.computer.running.length > 0;
   pill.onclick = !live ? showConnHelp : running ? () => showTasks('running') : () => (location.hash = '#activity');
   pill.onkeydown = (e) => e.key === 'Enter' && pill.onclick();
   pill.setAttribute('role', 'button');
   pill.tabIndex = 0;
-  pill.title = !live ? 'Connection lost: click for causes and how to fix' : running ? 'Show the running tasks' : 'Show recent activity';
+  pill.title = !live ? 'Connection lost: click for causes and how to fix' : running ? 'Show the running tasks' : S.computer.paused && live ? 'Work is paused. Press Resume in the header to continue.' : 'Show recent activity';
   const b = [];
   if (!live) {
     const since = lostAt ?? pageStart;
@@ -1431,7 +1439,7 @@ function render(force) {
   }
   else if (stalled) b.push(h('div', { class: 'bn' }, 'The runner loop has not ticked for over 30 s. It may be stuck: check the terminal running autobots.'));
   if (live && !S.providers.some((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled') && !S.engines.some((e) => e.ready)) b.push(h('div', { class: 'bn warn' }, 'No engine or AI provider is ready, so nothing can run. See the Providers tab.'));
-  else if (S.computer.paused) b.push(h('div', { class: 'bn warn' }, 'All work is paused.'));
+  else if (S.computer.paused) b.push(h('div', { class: 'bn warn' }, 'All work is paused. Press Resume in the header to continue.'));
   $('#banner').replaceChildren(...b);
   if (!changed) return;
   const root = $('#view');
