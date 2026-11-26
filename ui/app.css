@@ -348,6 +348,33 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
 .model-line { display: flex; flex-direction: column; gap: 2px; }
 .model-select { width: 100%; max-width: 100%; padding: 4px 6px; background: var(--subtle); color: inherit; border: 1px solid var(--border); border-radius: 6px; }
 
+/* projects: priority order */
+.proj-head { display: flex; gap: 16px; align-items: flex-end; margin-bottom: 12px; }
+.proj-head h2 { margin: 0 0 4px; }
+.proj-head h2 .label { font-weight: 500; }
+.proj-list { position: relative; overflow: visible; }
+.proj-row { display: flex; gap: 10px; align-items: center; padding: 8px 12px 8px 6px; background: var(--bg); position: relative; transition: transform .16s ease, box-shadow .16s ease; }
+.proj-row:first-child { border-radius: 6px 6px 0 0; } .proj-row:last-child { border-radius: 0 0 6px 6px; } .proj-row:only-child { border-radius: 6px; }
+.proj-row:hover { background: var(--subtle); }
+.proj-list.sorting .proj-row:hover { background: var(--bg); }
+.proj-row.dragging { transition: box-shadow .16s ease; z-index: 3; background: var(--subtle); box-shadow: var(--shadow), 0 0 0 1px var(--accent); border-radius: 6px; cursor: grabbing; }
+.proj-row.settling { z-index: 3; }
+.proj-list.sorting { cursor: grabbing; user-select: none; -webkit-user-select: none; }
+.grip { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 36px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: grab; touch-action: none; }
+.grip:hover { color: var(--fg); background: var(--btn-h); }
+.grip:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; color: var(--fg); }
+.proj-row.dragging .grip { cursor: grabbing; color: var(--accent); }
+.rank { flex: none; min-width: 26px; text-align: right; font: 600 13px/1 var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.proj-row:first-child .rank { color: var(--fg); }
+.proj-acts { display: flex; gap: 4px; flex: none; }
+.proj-acts .btn { padding: 4px 6px; }
+@media (max-width: 640px) {
+  .proj-head { flex-direction: column; align-items: flex-start; gap: 10px; }
+  .proj-acts .btn:first-child, .proj-row .meta .deliver { display: none; }
+  .proj-row { gap: 6px; }
+}
+@media (prefers-reduced-motion: reduce) { .proj-row { transition: none; } }
+
 /* polish: task details drawer */
 .drawer .dtags { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; min-width: 0; }
 .drawer .dtags .grow { min-width: 0; }
