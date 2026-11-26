@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { oneLine } from '../util.ts';
 import { builtin } from './builtin.ts';
-import { chat, listModels, ping } from './client.ts';
+import { chat, listModels, ping, type QuotaWindow } from './client.ts';
 import type { ProviderStat } from '../types.ts';
 import { ProviderError, type ChatMessage, type ErrorKind, type ProviderPlugin, type Resolved } from './types.ts';
 
@@ -17,8 +17,10 @@ export interface Health {
   /** Last failed call/probe, and when the current unbroken run of failures began (cleared on success). */
   lastFailAt?: number;
   failingSince?: number;
-  lastError?: { kind: ErrorKind; message: string; at: number };
+  lastError?: { kind: ErrorKind; message: string; at: number; status?: number; raw?: string; link?: string };
   holdUntil?: number;
+  /** Rate-limit windows from the last successful response's headers, or exhausted after a quota error. */
+  quota?: { windows: QuotaWindow[]; at: number; exhausted?: boolean };
 }
 
 export interface ProviderView {
@@ -236,7 +238,8 @@ export class Registry {
         h.lastFailAt = Date.now();
         h.failingSince ??= h.lastFailAt;
       }
-      h.lastError = { kind: err.kind, message: err.message, at: Date.now() };
+      h.lastError = { kind: err.kind, message: err.message, at: Date.now(), ...(err.status ? { status: err.status } : {}), ...(err.raw ? { raw: err.raw } : {}), ...(err.link ? { link: err.link } : {}) };
+      if (err.kind === 'quota') h.quota = { windows: h.quota?.windows ?? [], at: Date.now(), exhausted: true };
       if (err.kind !== 'aborted') h.holdUntil = Date.now() + err.holdMs;
     });
   }
@@ -254,7 +257,7 @@ export class Registry {
       const t0 = Date.now();
       this.record(p.id, (h) => h.calls++);
       try {
-        const usage: { tokensIn?: number; tokensOut?: number } = {};
+        const usage: { tokensIn?: number; tokensOut?: number; quota?: QuotaWindow[] } = {};
         let message: ChatMessage | undefined;
         const models = [p.model, ...(p.fallbackModels ?? [])];
         for (let i = 0; i < models.length; i++) {
@@ -273,13 +276,16 @@ export class Registry {
           }
         }
         if (!message) throw new ProviderError('unknown', p.id, 'no model answered');
-        this.onStat?.(p.id, { t: t0, outcome: 'success', latencyMs: Date.now() - t0, ...usage });
+        const { quota, ...tokens } = usage;
+        this.onStat?.(p.id, { t: t0, outcome: 'success', latencyMs: Date.now() - t0, ...tokens });
         this.record(p.id, (h) => {
           h.status = 'ok';
           h.lastOkAt = Date.now();
           h.latencyMs = Date.now() - t0;
           delete h.failingSince;
           delete h.holdUntil;
+          if (quota) h.quota = { windows: quota, at: Date.now() };
+          else if (h.quota?.exhausted) delete h.quota;
         });
         return { message, provider: p.id };
       } catch (e) {

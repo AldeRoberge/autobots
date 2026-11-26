@@ -232,6 +232,7 @@ Optional. Every field has a default; bad values fall back to the default. `data/
 | `codeIndex` | `true` | index all repos and give every engine the code search tools |
 | `mcpServers` | `{}` | extra MCP servers for `claude` and `codex`: `{ "name": { "command", "args", "env"? } }` |
 | `disabledProviders` | `[]` | provider ids to leave alone |
+| `publish` | `{ "url": "", "token": "", "minGapSeconds": 120 }` (or env `AUTOBOTS_PUBLISH_URL`, `AUTOBOTS_PUBLISH_TOKEN`) | push a read-only copy of the dashboard to the hosted Worker; see [Hosted copy](#hosted-copy-alderobergecomautobots) |
 | `engines` | `{ "order": ["claude","codex","bionic","api"], "custom": {} }` | engine order and custom engines; `bionic` runs only on the local model, `api` fails over across all providers |
 | `scout.repoHours` | `6` | minimum hours between scout passes on one repo |
 | `scout.gapMin` | `10` | minimum minutes between any two scout passes |
@@ -317,6 +318,30 @@ Each computer runs its own autobots. To see them together:
 Peers are polled every 5 seconds through `GET /api/summary`, using the peer's token as a bearer token (set `token` on the peer entry if it differs). Their summaries appear in the dashboard. Their tasks are not copied.
 
 There is no sign-in flow. A browser gives the token once by posting it to `POST /api/login`, which sets an HttpOnly `ab_token` cookie that lasts a year.
+
+## Hosted copy: alderoberge.com/autobots
+
+A read-only copy of the dashboard is served at **https://alderoberge.com/autobots**, the same way management's dashboard is served at `/management`: a Cloudflare Worker (`worker/`) on the route `alderoberge.com/autobots*`, while the rest of the domain stays on Firebase Hosting.
+
+- **What it shows.** The runner on your computer pushes its `/api/state` to `PUT /autobots/ingest` with a bearer token (`src/publish.ts`), on changes and at least every 5 minutes, never more often than every 2 minutes (Workers KV allows 1,000 writes a day on the free plan). Other computers' LAN addresses are removed first. The Worker keeps the last push in KV and the page reloads it every 30 seconds. The banner says how old the copy is.
+- **What it cannot do.** Every write (new task, pause, retry, chat) answers 403, and task logs and screenshots stay on your computer. Make changes from the local dashboard.
+- **Who can open it.** Google sign-in, only accounts in `ALLOWED_EMAILS` (code copied from management, cookie `autobots_session`, 7 days), with Cloudflare Access in front as a second lock. The UI files themselves are only served after sign-in.
+- **The UI is the same files** (`ui/`), served as Worker static assets. They use relative paths, so they work at `/` locally and under `/autobots/` hosted.
+
+Deploy or update (Windows PowerShell, from the repo root; resumable, skips what is done):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\deploy-worker.ps1
+```
+
+It signs in to Cloudflare if needed, creates the `SNAPSHOT` KV namespace (writes its id into `worker/wrangler.toml`; commit it), deploys, sets the secrets (`INGEST_TOKEN` and `SESSION_SECRET` generated; Google client id and secret read from your downloaded `client_secret*.json` or typed; `ALLOWED_EMAILS` typed), and saves `publish.url` and `publish.token` in `data/config.json`. Restart autobots afterwards so it starts pushing. `-DryRun` changes nothing, `-Rotate` sets the secrets again.
+
+Once, by hand:
+
+1. Google console, the OAuth client (management's client is fine): add the redirect URI `https://alderoberge.com/autobots/auth/callback`.
+2. Cloudflare Zero Trust, Access: a self-hosted application for `alderoberge.com/autobots` and `/autobots/*` that allows only you, plus a **Bypass** policy for `/autobots/ingest` (the Worker still requires `INGEST_TOKEN` there).
+
+After a UI change, run the script again (or `npx wrangler deploy` in `worker/`) to update the hosted files.
 
 ## Running 24/7 on Windows
 

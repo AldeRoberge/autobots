@@ -417,3 +417,20 @@ describe('scanDiff', () => {
     assert.match(r ?? '', /secret/);
   });
 });
+
+test('readError turns a provider JSON error into a message, code and link', async () => {
+  const { readError } = await import('../src/providers/client.ts');
+  const e = readError('{"error":{"balance_units":0,"billing_portal_url":"https://cloud.sambanova.ai/plans/billing","code":"PAYMENT_METHOD_REQUIRED","message":"A payment method is required to use this model."}}');
+  assert.equal(e.message, 'A payment method is required to use this model.');
+  assert.equal(e.code, 'PAYMENT_METHOD_REQUIRED');
+  assert.equal(e.link, 'https://cloud.sambanova.ai/plans/billing');
+  assert.equal(readError('plain text').message, 'plain text');
+});
+
+test('readQuota reads x-ratelimit headers', async () => {
+  const { readQuota } = await import('../src/providers/client.ts');
+  const q = readQuota(new Headers({ 'x-ratelimit-limit-requests': '30', 'x-ratelimit-remaining-requests': '12', 'x-ratelimit-reset-requests': '1m30s', 'x-ratelimit-limit-tokens': '6000', 'x-ratelimit-remaining-tokens': '5000' }), 1000);
+  assert.equal(q.length, 2);
+  assert.deepEqual(q[0], { label: 'requests per minute', remaining: 12, limit: 30, resetAt: 91000 });
+  assert.equal(readQuota(new Headers({})).length, 0);
+});
