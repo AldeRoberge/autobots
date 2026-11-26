@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
 import { request } from 'node:http';
-import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { Ops, RECENT_CAP } from '../src/ops.ts';
 import { startServer } from '../src/server.ts';
-import { DEMO_FILES, cleanup, git, harness, makeRepo, sandbox, type Harness, type Sandbox, type TestRepo } from './kit.ts';
+import { DEMO_FILES, cleanup, harness, makeRepo, sandbox, type Harness, type Sandbox } from './kit.ts';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 async function until(what: string, ok: () => boolean, ms = 20_000) {
@@ -129,11 +127,10 @@ function getJson(port: number, path: string): Promise<any> {
 
 describe('ops: what the runner reports while it works', () => {
   let sb: Sandbox;
-  let repo: TestRepo;
   let h: Harness;
   before(async () => {
     sb = sandbox();
-    repo = makeRepo(sb, 'demo', DEMO_FILES, { nodeModules: true });
+    const repo = makeRepo(sb, 'demo', DEMO_FILES, { nodeModules: true });
     h = await harness(sb, [repo.origin]);
   });
   after(async () => {
@@ -150,7 +147,36 @@ describe('ops: what the runner reports while it works', () => {
     assert.equal(scan.parent, boot.id, 'the scan at start-up is part of starting the runner');
   });
 
-  it('lists a running task with its project, task, step and start time, live over the API and the event stream', async () => {
+  it('lists a running task with its project, task, step and start time, then moves it to "Just finished"', async () => {
+    // Snapshot the live list each time it changes: the fake engine is quick, so this sees every step it takes.
+    const seen: ReturnType<typeof h.runner.ops.list> = [];
+    const snap = () => {
+      const o = h.runner.ops.list().find((x) => x.kind === 'task' && x.step.startsWith('running '));
+      if (o && !seen.length) seen.push(o);
+    };
+    h.runner.ops.on('change', snap);
+    try {
+      const t = h.runner.add({ repo: 'demo', prompt: 'Add a file FILE=done.txt' })!;
+      await h.runner.drain();
+      const [op] = seen;
+      assert.ok(op, 'the task was listed while its engine ran');
+      assert.equal(op.project, 'demo');
+      assert.equal(op.task, t.id);
+      assert.equal(op.title, t.title);
+      assert.equal(op.detail, 'attempt 1 · fake');
+      assert.equal(op.depth, 0);
+      assert.ok(op.startedAt <= op.stepAt);
+
+      assert.ok(!h.runner.ops.list().some((o) => o.id === op.id), 'gone from the live list');
+      const done = h.runner.ops.recent().find((o) => o.id === op.id)!;
+      assert.equal(done.outcome, 'ok', done.note);
+      assert.match(done.note ?? '', /^delivered/);
+    } finally {
+      h.runner.ops.off('change', snap);
+    }
+  });
+
+  it('serves the live list over the API and pushes it to the page as operations start and finish', async () => {
     const s = await startServer(Object.assign(h.runner, { cfg: Object.assign(h.runner.cfg, { port: 0 }) }));
     const frames: string[] = [];
     const sse = request({ host: '127.0.0.1', port: s.port, path: '/api/events' }, (res) => {
@@ -159,40 +185,24 @@ describe('ops: what the runner reports while it works', () => {
     });
     sse.on('error', () => {});
     sse.end();
+    const lastFrame = () => frames.join('').split('event: state').at(-1) ?? '';
+    const liveIn = (frame: string, id: string) => (frame.split('"opsDone"')[0] ?? '').includes(`"id":"${id}"`);
     try {
-      const t = h.runner.add({ repo: 'demo', prompt: 'Add a file WAITFOR=go.txt FILE=done.txt' })!;
-      void h.runner.tick();
-      await until('the task op to reach the engine', () => h.runner.ops.list().some((o) => o.kind === 'task' && o.step.startsWith('running ')));
-      const op = h.runner.ops.list().find((o) => o.kind === 'task')!;
-      assert.equal(op.project, 'demo');
-      assert.equal(op.task, t.id);
-      assert.equal(op.title, t.title);
-      assert.equal(op.detail, 'attempt 1 · fake');
-      assert.equal(op.depth, 0);
-      assert.ok(op.startedAt <= Date.now());
-
+      const op = h.runner.ops.start({ kind: 'ci', title: 'Check CI on GitHub', project: 'demo', step: 'reading the latest workflow runs', root: true });
       const api = await getJson(s.port, '/api/ops');
-      assert.ok(api.ops.some((o: { id: string }) => o.id === op.id), 'GET /api/ops lists it');
+      const listed = api.ops.find((o: { id: string }) => o.id === op.id);
+      assert.equal(listed?.project, 'demo');
+      assert.equal(listed?.step, 'reading the latest workflow runs');
       const state = await getJson(s.port, '/api/state');
-      assert.ok(state.ops.some((o: { id: string; step: string }) => o.id === op.id && o.step.startsWith('running ')), 'the dashboard state lists it');
-      await until('a pushed frame with the task op', () => frames.join('').includes(`"id":"${op.id}"`), 5000);
+      assert.ok(state.ops.some((o: { id: string }) => o.id === op.id), 'the dashboard state lists it');
+      await until('a pushed frame with the op', () => liveIn(lastFrame(), op.id), 5000);
 
-      // Let the engine finish: the op moves from the live list to "Just finished".
-      const seed = join(sb.root, 'release');
-      git(sb.root, 'clone', '-q', repo.origin, seed);
-      writeFileSync(join(seed, 'go.txt'), 'go\n');
-      git(seed, 'add', 'go.txt');
-      git(seed, 'commit', '-q', '-m', 'release the engine');
-      git(seed, 'push', '-q', 'origin', 'main');
-      await h.runner.drain();
-      assert.ok(!h.runner.ops.list().some((o) => o.id === op.id), 'gone from the live list');
-      const done = h.runner.ops.recent().find((o) => o.id === op.id)!;
-      assert.equal(done.outcome, 'ok', done.note);
-      assert.match(done.note ?? '', /^delivered/);
-      await until('a pushed frame without it', () => {
-        const last = frames.join('').split('event: state').at(-1) ?? '';
-        return last.includes('"opsDone"') && !(last.split('"opsDone"')[0] ?? '').includes(`"id":"${op.id}"`);
-      }, 5000);
+      op.step('fetching the failed log of "test"');
+      await until('a pushed frame with the new step', () => lastFrame().includes('fetching the failed log'), 5000);
+
+      op.end('ok');
+      await until('a pushed frame without it', () => lastFrame().includes('"opsDone"') && !liveIn(lastFrame(), op.id), 5000);
+      assert.ok((await getJson(s.port, '/api/ops')).recent.some((o: { id: string }) => o.id === op.id), 'listed as just finished');
     } finally {
       sse.destroy();
       await s.close();
