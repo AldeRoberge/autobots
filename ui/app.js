@@ -893,9 +893,11 @@ function drawChat() {
   ta.addEventListener('keydown', (e) => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), send()));
   const quick = [['Why did this fail?', OPENER], ['Suggest a better request', 'Rewrite the request so it is clearer and more likely to succeed, and offer it as an action.']].map(([l, q]) => h('button', { type: 'button', class: 'chip', disabled: c.busy || null, onclick: () => chatSend(id, q) }, l));
   chatEl.classList.toggle('min', !c.open);
+  // replaceChildren() does not flatten arrays (they would become "[object HTMLDivElement],..." text) or ignore null
+  // (it would become the text "null"), so spread the body children explicitly.
   chatEl.replaceChildren(
     h('div', { class: 'chat-h', onclick: () => ((c.open = !c.open), drawChat()) }, h('b', null, 'Ask AI'), h('span', { class: 'muted sm grow' }, t ? t.title : ''), h('span', { class: 'sm' }, c.open ? '▾' : '▴')),
-    c.open ? [msgs, h('div', { class: 'chips' }, quick), h('form', { class: 'chat-f', onsubmit: (e) => (e.preventDefault(), send()) }, ta, h('button', { class: 'btn primary sm', type: 'submit', disabled: c.busy || null }, 'Send'))] : null,
+    ...(c.open ? [msgs, h('div', { class: 'chips' }, quick), h('form', { class: 'chat-f', onsubmit: (e) => (e.preventDefault(), send()) }, ta, h('button', { class: 'btn primary sm', type: 'submit', disabled: c.busy || null }, 'Send'))] : []),
   );
   if (c.open) {
     msgs.scrollTop = msgs.scrollHeight;

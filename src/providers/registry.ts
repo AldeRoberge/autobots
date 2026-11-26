@@ -1,9 +1,9 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { oneLine } from '../util.ts';
 import { builtin } from './builtin.ts';
-import { chat, ping } from './client.ts';
+import { chat, listModels, ping } from './client.ts';
 import type { ProviderStat } from '../types.ts';
 import { ProviderError, type ChatMessage, type ErrorKind, type ProviderPlugin, type Resolved } from './types.ts';
 
@@ -28,6 +28,10 @@ export interface ProviderView {
   priority: number;
   limits?: string;
   signup?: string;
+  /** The user picked this model (env var or keys.json) instead of the default. */
+  modelOverridden?: boolean;
+  /** The model is detected from the local server unless overridden. */
+  autoModel?: boolean;
   source: 'builtin' | 'plugin';
   health: Health;
   /** Which env/keys vars are missing, when status is no-key. */
@@ -50,7 +54,7 @@ export class Registry {
   private entries = new Map<string, Entry>();
   /** Plugins that failed to load, shown in the UI instead of crashing the app. */
   readonly loadErrors: { file: string; message: string }[] = [];
-  private keys: Record<string, { vars?: Record<string, string> }> = {};
+  private keys: Record<string, { vars?: Record<string, string>; model?: string }> = {};
 
   /** Sink for per-request stats (wired to Store.recordStat at boot). Never throws into the call path. */
   onStat?: (id: string, stat: ProviderStat) => void;
@@ -95,6 +99,41 @@ export class Registry {
     }
   }
 
+  /** A model the user picked: env var first, then keys.json (set from the UI). Empty means use the plugin default. */
+  private modelOverride(p: ProviderPlugin): string {
+    return (p.modelVar && this.varOf(p.id, p.modelVar)) || this.keys[p.id]?.model || '';
+  }
+
+  /** Persist (or clear, with '') the chosen model for a provider in keys.json, keeping everything else in the file. */
+  setModel(id: string, model: string): void {
+    if (!this.entries.has(id)) throw new Error(`no provider called "${id}"`);
+    const m = model.trim();
+    if (m.length > 200 || [...m].some((c) => c < ' ')) throw new Error('that is not a valid model id');
+    let file: Record<string, { vars?: Record<string, string>; model?: string }> = {};
+    try {
+      file = JSON.parse(readFileSync(join(this.home, 'keys.json'), 'utf8'));
+    } catch {
+      // no keys.json yet
+    }
+    const entry = (file[id] ??= {});
+    if (m) entry.model = m;
+    else delete entry.model;
+    mkdirSync(this.home, { recursive: true });
+    const tmp = join(this.home, 'keys.json.tmp');
+    writeFileSync(tmp, JSON.stringify(file, null, 2) + '\n');
+    renameSync(tmp, join(this.home, 'keys.json'));
+    this.readKeys();
+  }
+
+  /** Models the provider's server lists, for the picker. */
+  async models(id: string): Promise<{ models: string[]; current: string; auto: boolean; overridden: boolean }> {
+    const e = this.entries.get(id);
+    const { r } = e ? this.resolve(e) : {};
+    if (!e || !r) throw new ProviderError('auth', id, e ? "add this provider's key first" : `no provider called "${id}"`);
+    const models = await listModels(r, AbortSignal.timeout(10_000));
+    return { models, current: r.model, auto: !!r.autoModel, overridden: !!this.modelOverride(e.plugin) };
+  }
+
   private varOf(id: string, name: string): string | undefined {
     return process.env[name] || this.keys[id]?.vars?.[name] || undefined;
   }
@@ -110,7 +149,7 @@ export class Registry {
     }
     if (missing.length && !p.keyless) return { missing };
     const baseUrl = ((p.urlVar && this.varOf(p.id, p.urlVar)) || p.baseUrl).replace(/\{(\w+)\}/g, (_, k: string) => vals[k] ?? '');
-    const modelOverride = p.modelVar ? this.varOf(p.id, p.modelVar) : '';
+    const modelOverride = this.modelOverride(p);
     const r: Resolved = {
       id: p.id,
       name: p.name,
@@ -142,7 +181,9 @@ export class Registry {
         return {
           id: e.plugin.id,
           name: e.plugin.name,
-          model: e.plugin.model,
+          model: this.modelOverride(e.plugin) || e.plugin.model,
+          ...(this.modelOverride(e.plugin) ? { modelOverridden: true } : {}),
+          ...(e.plugin.autoModel ? { autoModel: true } : {}),
           priority: e.plugin.priority ?? 50,
           ...(e.plugin.limits ? { limits: e.plugin.limits } : {}),
           ...(e.plugin.signup ? { signup: e.plugin.signup } : {}),

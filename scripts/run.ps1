@@ -110,10 +110,20 @@ function Test-Port([int]$p) {
   } catch { return $false } finally { $client.Close() }
 }
 
+# Returns the runner's summary, or $null with the reason in $script:liveError.
+$script:liveError = ''
 function Get-Live {
   $headers = @{ 'x-autobots' = '1' }
   if ($token) { $headers['Authorization'] = 'Bearer ' + $token }
-  try { return Invoke-RestMethod -Uri ($dashboard + 'api/summary') -Headers $headers -TimeoutSec 4 } catch { return $null }
+  $script:liveError = 'no answer'
+  foreach ($attempt in 1..2) {
+    try {
+      $reply = Invoke-RestMethod -Uri ($dashboard + 'api/summary') -Headers $headers -TimeoutSec 5
+      if ($null -ne $reply) { $script:liveError = ''; return $reply }
+      $script:liveError = 'empty reply'
+    } catch { $script:liveError = $_.Exception.Message }
+  }
+  return $null
 }
 
 function Get-Advice($s) {
@@ -144,7 +154,7 @@ function Get-StatusLines($s) {
   return , $lines
 }
 
-function Count-Repos {
+function Count-GitFolders {
   $count = 0; $ignored = 0
   foreach ($root in @(Get-Cfg 'roots' @())) {
     if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
@@ -184,9 +194,9 @@ if ($null -eq $cfg) { Warn 'data\config.json not found or unreadable' 'autobots 
 else { Ok 'config' ("port $port, $slots slots") }
 if ($token) { Ok 'access token' 'set; the dashboard asks for it' } else { Skip 'access token' 'not set; the dashboard is local-only and needs none' }
 
-$repos = Count-Repos
-if ($repos.Count -gt 0) { Ok 'repos' ("$($repos.Count) found under your roots, $($repos.Ignored) ignored") }
-else { Warn 'repos' 'no git repos found under your roots. Check "roots" in data\config.json.' }
+$folders = Count-GitFolders
+if ($folders.Count -gt 0) { Ok 'git folders' ("$($folders.Count) under your roots, $($folders.Ignored) marked ignored in config") }
+else { Warn 'git folders' 'none found under your roots. Check "roots" in data\config.json.' }
 
 if ($Command -eq 'doctor') {
   Step 'Environment report'
@@ -198,7 +208,7 @@ Step 'Checking the port'
 if (Test-Port $port) {
   $live = Get-Live
   if ($null -eq $live) {
-    Stop-Run "Port $port is in use, but it is not autobots." "Set ""port"" in data\config.json to another number, then run run.bat again."
+    Stop-Run "Port $port is in use, but autobots did not answer its status page ($script:liveError)." 'If autobots is not running, set "port" in data\config.json to another number. Otherwise run run.bat again in a moment.'
   }
   Ok "autobots is already running on port $port"
   Show-Panel 'Live now' (Get-StatusLines $live) 'Green'
@@ -235,8 +245,7 @@ if ($proc.HasExited) { Stop-Run "autobots stopped while starting (exit code $($p
 $live = Get-Live
 $lines = @("Dashboard   $dashboard")
 if ($null -ne $live) { $lines += (Get-StatusLines $live) }
-elseif ($token) { $lines += "Live status is not available yet ($script:liveError). Reload the dashboard in a moment." }
-else { $lines += "Live status is not available yet ($script:liveError). Open the dashboard; it keeps retrying." }
+else { $lines += "Live status is not available yet ($script:liveError). The dashboard keeps retrying." }
 $lines += ''
 $lines += 'Press Ctrl+C here to stop autobots.'
 Show-Panel 'Running' $lines 'Green'

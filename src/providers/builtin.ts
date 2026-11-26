@@ -9,6 +9,8 @@ export const builtin: ProviderPlugin[] = [
     keyless: true,
     baseUrl: 'http://localhost:1235/v1',
     urlVar: 'BIONIC_BASE_URL',
+    modelVar: 'BIONIC_MODEL',
+    autoModel: true,
     model: 'prism-ml/bonsai-27b@q1_0',
     priority: 10,
     limits: 'none (your hardware)',

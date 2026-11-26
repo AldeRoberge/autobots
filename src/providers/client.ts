@@ -47,8 +47,43 @@ async function fail(p: Resolved, r: Response): Promise<never> {
   });
 }
 
+/** Every model id the server lists (GET /models). Throws ProviderError. */
+export async function listModels(p: Resolved, signal: AbortSignal): Promise<string[]> {
+  const r = await call(p, root(p) + '/models', { headers: headers(p) }, signal, 8_000);
+  if (!r.ok) await fail(p, r);
+  try {
+    const j = (await r.json()) as { data?: { id?: unknown }[] };
+    return (j.data ?? []).map((m) => m.id).filter((x): x is string => typeof x === 'string').sort();
+  } catch {
+    throw new ProviderError('server', p.id, 'model list was not JSON');
+  }
+}
+
+const detected = new Map<string, { id: string; at: number }>();
+
+/** The model a local server has loaded: first non-embedding id from GET /models, cached 30 s. Falls back to the configured model. */
+export async function detectModel(p: Resolved, signal: AbortSignal): Promise<string> {
+  const hit = detected.get(root(p));
+  if (hit && Date.now() - hit.at < 30_000) return hit.id;
+  try {
+    const r = await call(p, root(p) + '/models', { headers: headers(p) }, signal, 5_000);
+    if (r.ok) {
+      const j = (await r.json()) as { data?: { id?: unknown }[] };
+      const id = j.data?.map((m) => m.id).find((x): x is string => typeof x === 'string' && !/embed/i.test(x));
+      if (id) {
+        detected.set(root(p), { id, at: Date.now() });
+        return id;
+      }
+    }
+  } catch {
+    // fall through to the configured model
+  }
+  return p.model;
+}
+
 /** One chat completion. Throws ProviderError only. */
 export async function chat(p: Resolved, messages: ChatMessage[], tools: unknown[], signal: AbortSignal, usage?: { tokensIn?: number; tokensOut?: number }): Promise<ChatMessage> {
+  if (p.autoModel) p = { ...p, model: await detectModel(p, signal) };
   const r = await call(
     p,
     root(p) + '/chat/completions',

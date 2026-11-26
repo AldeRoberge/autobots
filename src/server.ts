@@ -243,6 +243,14 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     if (req.method === 'GET') {
       if (path === '/api/state') return json(res, 200, view());
       if (path === '/api/summary') return json(res, 200, summary());
+      const pm = /^\/api\/providers\/([\w-]+)\/models$/.exec(path);
+      if (pm) {
+        try {
+          return json(res, 200, await r.registry.models(pm[1]!));
+        } catch (e) {
+          throw new HttpError(502, 'models_unavailable', `could not list models: ${(e as Error).message}`);
+        }
+      }
       const ps = /^\/api\/providers\/([\w-]+)\/stats$/.exec(path);
       if (ps) {
         const log = store.state.providerStats?.[ps[1]!] ?? [];
@@ -376,6 +384,17 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         peerCfg.splice(i, 1);
         peers.delete(name);
         savePeers();
+        push();
+        return json(res, 200, { ok: true });
+      }
+      m = /^\/api\/providers\/([\w-]+)\/model$/.exec(path);
+      if (m) {
+        if (typeof b.model !== 'string') throw new HttpError(400, 'bad_model', 'send {"model": "id"}, or an empty string to go back to the default');
+        try {
+          r.registry.setModel(m[1]!, b.model);
+        } catch (e) {
+          throw new HttpError(400, 'bad_model', (e as Error).message);
+        }
         push();
         return json(res, 200, { ok: true });
       }

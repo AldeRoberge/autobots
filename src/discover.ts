@@ -1,7 +1,7 @@
 import { readdirSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { Config } from './config.ts';
-import { defaultBranch, gitRaw, hasOrigin } from './git.ts';
+import { defaultBranch, gitRaw } from './git.ts';
 import type { Repo } from './types.ts';
 
 const SKIP = new Set(['node_modules', '.git', 'dist', 'build', 'target', 'vendor']);
@@ -47,12 +47,14 @@ export async function discoverRepos(cfg: Config): Promise<Repo[]> {
       const rc = cfg.repos[name] ?? cfg.repos[base] ?? {};
       if (rc.ignore) return null;
       if (!(await gitRaw(path, ['rev-parse', '--verify', '-q', 'HEAD'])).stdout.trim()) return null; // no commits yet: nothing to branch from
-      const origin = await hasOrigin(path);
-      const url = origin ? (await gitRaw(path, ['remote', 'get-url', 'origin'])).stdout.trim() : '';
+      // One call answers both "has origin?" and "what is its URL?" (was two git processes per repo).
+      const [remote, branch] = await Promise.all([gitRaw(path, ['remote', 'get-url', 'origin']), defaultBranch(path)]);
+      const origin = remote.code === 0;
+      const url = origin ? remote.stdout.trim() : '';
       return {
         name,
         path,
-        defaultBranch: await defaultBranch(path),
+        defaultBranch: branch,
         hasOrigin: origin,
         github: /github\.com/.test(url),
         deliver: rc.deliver ?? cfg.deliver,
@@ -77,8 +79,11 @@ const FILES = ['TASKS.md', 'docs/TASKS.md', 'TODO.md'];
 export async function readTaskFiles(repo: Repo): Promise<FileTask[]> {
   const ref = repo.hasOrigin ? `origin/${repo.defaultBranch}` : repo.defaultBranch;
   const out: FileTask[] = [];
-  for (const f of FILES) {
-    const r = await gitRaw(repo.path, ['show', `${ref}:${f}`]);
+  // One cheap listing says which task files exist (most repos have none), then only those are read.
+  const listed = await gitRaw(repo.path, ['ls-tree', '--name-only', ref, '--', ...FILES]);
+  const present = new Set(listed.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
+  const shown = await Promise.all(FILES.filter((f) => present.has(f)).map((f) => gitRaw(repo.path, ['show', `${ref}:${f}`])));
+  for (const r of shown) {
     if (r.code !== 0) continue;
     const lines = r.stdout.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {

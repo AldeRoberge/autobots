@@ -107,10 +107,16 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
       // A previous attempt of this task may have left its worktree behind (Windows file locks): clear it first.
       // The node_modules link is removed before anything else so neither git nor rm can follow it into the user's checkout.
       unlinkModules(wt);
-      await gitRaw(repo.path, ['worktree', 'remove', '--force', wt]);
-      rmSync(wt, { recursive: true, force: true });
-      await git(repo.path, ['worktree', 'prune']);
-      await git(repo.path, ['worktree', 'add', '--force', '--no-track', '-B', branch, wt, base]);
+      // Nothing to clear on a clean start, so skip those git processes; prune only if the first add is refused.
+      if (existsSync(wt)) {
+        await gitRaw(repo.path, ['worktree', 'remove', '--force', wt]);
+        rmSync(wt, { recursive: true, force: true });
+      }
+      const add = ['worktree', 'add', '--force', '--no-track', '-B', branch, wt, base];
+      if ((await gitRaw(repo.path, add)).code !== 0) {
+        await git(repo.path, ['worktree', 'prune']);
+        await git(repo.path, add);
+      }
     });
     // Reuse the user's installed dependencies instead of a fresh `npm ci` for every attempt (the slowest step by far).
     linkModules(repo.path, wt);
@@ -135,7 +141,7 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
     if (bad) return { outcome: 'verify-failed', reason: bad, files };
 
     const msg = `${task.title}\n\nAutobots task ${task.id} (${task.source}).`;
-    await git(wt, await commitArgs(wt, msg));
+    await git(wt, await commitArgs(repo.path, wt, msg));
     await git(wt, ['reset', '-q', '--hard', 'HEAD']);
 
     const phantom = missingClaims(er.out, (p) => existsSync(join(wt, p)));
@@ -238,19 +244,25 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
     return stopped() ?? { outcome: 'engine-error', infra: true, reason: 'unexpected error while preparing or delivering', detail: tail(String((e as Error).message ?? e), 1500) };
   } finally {
     unlinkModules(wt);
-    await gitRaw(repo.path, ['worktree', 'remove', '--force', wt]);
+    const had = existsSync(wt);
+    const removed = had ? (await gitRaw(repo.path, ['worktree', 'remove', '--force', wt])).code === 0 : false;
     try {
       rmSync(wt, { recursive: true, force: true });
     } catch {
       /* next boot prunes it */
     }
-    await gitRaw(repo.path, ['worktree', 'prune']);
+    // `worktree remove` already drops the registration; prune only when it did not run or failed.
+    if (!removed) await gitRaw(repo.path, ['worktree', 'prune']);
     if (!keepBranch) await gitRaw(repo.path, ['branch', '-D', branch]);
   }
 }
 
 /** Commit args that work on machines with no git identity. */
-async function commitArgs(wt: string, msg: string): Promise<string[]> {
-  const has = (await gitRaw(wt, ['config', 'user.email'])).stdout.trim();
+const identity = new Map<string, Promise<string>>();
+async function commitArgs(repoPath: string, wt: string, msg: string): Promise<string[]> {
+  // The identity is repo/user config, so ask once per repo instead of once per attempt.
+  let q = identity.get(repoPath);
+  if (!q) identity.set(repoPath, (q = gitRaw(wt, ['config', 'user.email']).then((r) => r.stdout.trim())));
+  const has = await q;
   return [...(has ? [] : ['-c', 'user.name=autobots', '-c', 'user.email=autobots@localhost']), 'commit', '-q', '--no-verify', '-m', msg];
 }

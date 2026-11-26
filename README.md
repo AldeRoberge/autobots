@@ -75,7 +75,7 @@ Each persona proposes up to two changes. Then every persona scores each proposal
 
 Providers are OpenAI-compatible chat endpoints. The registry tries usable providers in priority order (lower runs first), and fails over on any error. A provider that fails is held for a time chosen by its error kind. `bionic` at priority 10 is the local model; hosted free tiers follow.
 
-Built-in providers: `bionic` (keyless, `http://localhost:1235/v1` by default; override with the `BIONIC_BASE_URL` env var or `vars.BIONIC_BASE_URL` for `bionic` in `data/keys.json`), `groq`, `cerebras`, `nvidia`, `gemini`, `mistral`, `zai`, `openrouter`, `cloudflare`, `deepseek`, `sambanova`, `vercel`, `llm7`.
+Built-in providers: `bionic` (keyless, `http://localhost:1235/v1` by default; override with the `BIONIC_BASE_URL` env var or `vars.BIONIC_BASE_URL` for `bionic` in `data/keys.json`; it uses whichever model the local server has loaded, or the one you name with `BIONIC_MODEL`), `groq`, `cerebras`, `nvidia`, `gemini`, `mistral`, `zai`, `openrouter`, `cloudflare`, `deepseek`, `sambanova`, `vercel`, `llm7`.
 
 ### Giving a provider its key
 
@@ -143,6 +143,28 @@ Plugins are declarative: they do not implement the request themselves. The share
 
 A `Retry-After` header overrides the hold, up to 6 hours.
 
+## Local code search and MCP tools
+
+autobots keeps a local search index of the code in every repo under your roots (`<home>/index.db`, SQLite full-text search; no network, no embeddings). It is built when the runner starts and refreshed every 10 minutes; only changed files are re-read, and uncommitted edits are included. `.env`, key files, lockfiles, binaries and `node_modules` are never indexed and cannot be read through the tools.
+
+Every engine gets the same tools:
+
+| tool | what it does |
+| --- | --- |
+| `search_code` | ranked snippets for a query (identifiers, error text, file names, plain words), across all repos or one |
+| `list_repos` | the indexed repos and their file counts |
+| `find_files` | files whose path contains some text |
+| `read_repo_file` | a file or line range from any indexed repo, as it is in your checkout |
+| `reindex_code` | refresh the index now |
+
+The `claude` and `codex` engines reach them through an MCP server that autobots starts for them (`node src/cli.ts mcp`, stdio). The `api` engine has them built in. Add your own MCP servers with `mcpServers` in the config; they are handed to `claude` and `codex` as well. Turn all of this off with `"codeIndex": false`.
+
+```json
+"mcpServers": { "docs": { "command": "npx", "args": ["-y", "some-mcp-server"], "env": { "KEY": "value" } } }
+```
+
+Search from a terminal with `node src/cli.ts search "retry backoff" [--repo <name>]`. The first index of many large repos can take a few minutes; narrow `roots` if that is too slow.
+
 ## Engines
 
 An engine runs a task in a worktree. Order is `engines.order` (default `claude`, `codex`, `api`), overridable per repo with `repos.<name>.engines`. The first engine that is installed, not paused and has a key or tool runs the task.
@@ -181,6 +203,8 @@ Optional. Every field has a default; bad values fall back to the default. `data/
 | `host` | `"127.0.0.1"` | bind address; anything else requires a token |
 | `token` | `""` (or env `AUTOBOTS_TOKEN`) | shared secret for non-loopback access and peers |
 | `peers` | `[]` | other computers: `{ "name", "url", "token"? }` |
+| `codeIndex` | `true` | index all repos and give every engine the code search tools |
+| `mcpServers` | `{}` | extra MCP servers for `claude` and `codex`: `{ "name": { "command", "args", "env"? } }` |
 | `disabledProviders` | `[]` | provider ids to leave alone |
 | `engines` | `{ "order": ["claude","codex","bionic","api"], "custom": {} }` | engine order and custom engines; `bionic` runs only on the local model, `api` fails over across all providers |
 | `scout.repoHours` | `6` | minimum hours between scout passes on one repo |
@@ -260,6 +284,8 @@ Run from the project root, using `node src/cli.ts` (or the npm scripts where one
 | `node src/cli.ts add <repo> "<task>"` | queue a task in a repo (the runner must be up) |
 | `node src/cli.ts goal "<text>"` | plan a goal across all repos |
 | `node src/cli.ts tasks [--all]` | list open tasks, or all of them |
+| `node src/cli.ts search "<query>" [--repo <name>]` | search the local code index (indexes first if needed) |
+| `node src/cli.ts mcp [--home <dir>]` | serve the code search tools over MCP on stdio (engines start this themselves) |
 
 ## HTTP API
 

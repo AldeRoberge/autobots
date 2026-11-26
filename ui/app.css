@@ -255,9 +255,9 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
 .spark { color: var(--accent, currentColor); display: block; }
 .provider-stats { margin-top: 10px; }
 .pstats-h { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 0 0 6px; }
-.pstats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.pstats { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 8px; }
 .pstat { border: 1px solid var(--border-m); border-radius: 8px; background: var(--subtle); overflow: hidden; }
-.pstat:has(.pstat-b[aria-expanded="true"]) { border-color: var(--accent); }
+.pstat:has(.pstat-b[aria-expanded="true"]) { border-color: var(--accent); grid-column: 1 / -1; }
 .pstat-b { all: unset; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 10px 12px; cursor: pointer; }
 .pstat-b:hover { background: var(--accent-bg); }
 .pstat-b:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
