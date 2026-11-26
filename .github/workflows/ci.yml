@@ -8,12 +8,9 @@ on:
 
 jobs:
   check:
-    name: typecheck and test (${{ matrix.os }})
-    runs-on: [self-hosted, Windows]
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest]
+    name: typecheck and test
+    # The self-hosted runner on the dev PC, set up by start-runner.bat.
+    runs-on: [self-hosted, windows, autobots]
     steps:
       - uses: actions/checkout@v4
 
@@ -32,7 +29,7 @@ jobs:
 
   worker:
     name: hosted dashboard Worker bundles
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, windows, autobots]
     steps:
       - uses: actions/checkout@v4
 
