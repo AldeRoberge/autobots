@@ -48,7 +48,7 @@ async function fail(p: Resolved, r: Response): Promise<never> {
 }
 
 /** One chat completion. Throws ProviderError only. */
-export async function chat(p: Resolved, messages: ChatMessage[], tools: unknown[], signal: AbortSignal): Promise<ChatMessage> {
+export async function chat(p: Resolved, messages: ChatMessage[], tools: unknown[], signal: AbortSignal, usage?: { tokensIn?: number; tokensOut?: number }): Promise<ChatMessage> {
   const r = await call(
     p,
     root(p) + '/chat/completions',
@@ -57,7 +57,7 @@ export async function chat(p: Resolved, messages: ChatMessage[], tools: unknown[
     120_000,
   );
   if (!r.ok) await fail(p, r);
-  let j: { choices?: { message?: ChatMessage }[] };
+  let j: { choices?: { message?: ChatMessage }[]; usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } };
   try {
     j = (await r.json()) as typeof j;
   } catch {
@@ -65,11 +65,15 @@ export async function chat(p: Resolved, messages: ChatMessage[], tools: unknown[
   }
   const m = j.choices?.[0]?.message;
   if (!m) throw new ProviderError('server', p.id, 'response had no choices');
+  if (usage) {
+    if (typeof j.usage?.prompt_tokens === 'number') usage.tokensIn = j.usage.prompt_tokens;
+    if (typeof j.usage?.completion_tokens === 'number') usage.tokensOut = j.usage.completion_tokens;
+  }
   return m;
 }
 
 /** Liveness: GET /models. Free of cost on every provider that has the endpoint. */
 export async function ping(p: Resolved, signal: AbortSignal): Promise<void> {
-  const r = await call(p, root(p) + '/models', { headers: headers(p) }, signal, 15_000);
+  const r = await call(p, root(p) + (p.pingPath ?? '/models'), { headers: headers(p) }, signal, 15_000);
   if (!r.ok) await fail(p, r);
 }

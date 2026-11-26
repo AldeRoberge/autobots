@@ -3,7 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="Autobots: a local dashboard for watching and directing your AI coding bots across projects.">
   <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <title>Autobots</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/app.css">
@@ -20,11 +23,12 @@
       </div>
     </div>
   </header>
+  <noscript><div class="wrap" role="alert" style="padding:24px;font:15px/1.5 system-ui,sans-serif">Autobots needs JavaScript to run. Please enable JavaScript in your browser and reload this page.</div></noscript>
   <div id="banner"></div>
   <main id="app" class="wrap"></main>
   <aside id="drawer" class="drawer" aria-hidden="true"></aside>
   <div id="scrim" class="scrim"></div>
-  <dialog id="newtask"></dialog>
+  <dialog id="newtask" aria-label="New task"></dialog>
   <div id="toasts" class="toasts" aria-live="polite"></div>
   <script src="/app.js" type="module"></script>
 </body>

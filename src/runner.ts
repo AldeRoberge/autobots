@@ -117,9 +117,6 @@ export class Runner {
     this.repos = await discoverRepos(this.cfg);
     this.lastScanAt = now();
     for (const repo of this.repos) {
-      if (repo.hasOrigin) continue;
-    }
-    for (const repo of this.repos) {
       for (const ft of await readTaskFiles(repo)) {
         this.add({ repo: repo.name, prompt: ft.prompt, priority: ft.priority, source: 'file', key: `file:${repo.name}:${hash(ft.title)}`, status: this.cfg.autoqueue ? 'queued' : 'inbox' });
       }
@@ -341,7 +338,8 @@ export class Runner {
     const prev = task.attempts.slice(task.epoch ?? 0).filter((a) => a.outcome && a.outcome !== 'interrupted').at(-1);
     return [
       `You are working autonomously in a fresh git worktree of the repo "${repo.name}" (branch cut from ${repo.defaultBranch}).`,
-      'Make the change below. Keep it minimal and correct. Run the repo\'s checks if you can. Do not commit, push, or edit TASKS.md/TODO.md.',
+      'Make the change below. Keep it minimal and correct. Run the repo\'s checks if you can. Do not edit TASKS.md/TODO.md.',
+      'Just leave your edits and new files in the working tree. Autobots itself stages, commits, verifies and delivers them afterwards, so never run git add/commit/push and never report staging or committing as a step left for the user.',
       '',
       `TASK: ${task.prompt}`,
       ...(prev ? ['', `A previous attempt failed: ${prev.reason}.`, prev.detail ? `Details:\n${prev.detail}` : '', 'Fix that this time.'] : []),

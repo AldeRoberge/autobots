@@ -85,6 +85,23 @@ function toast(msg, err = false) {
 }
 const act = (p, body, okMsg) => api(p, body ?? {}).then(() => okMsg && toast(okMsg)).catch((e) => toast(e.message, true));
 
+// ───────── clipboard ─────────
+// getText is a function so the copied text is read at click time (e.g. the live log, which keeps changing).
+function copyBtn(getText) {
+  const b = h('button', { class: 'btn sm copy', type: 'button', title: 'Copy to clipboard' }, 'Copy');
+  b.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(getText());
+      b.textContent = 'Copied!';
+    } catch {
+      b.textContent = 'Copy failed';
+    }
+    setTimeout(() => (b.textContent = 'Copy'), 1500);
+  });
+  return b;
+}
+
 // ───────── state ─────────
 let S = null;
 let live = false;
@@ -111,7 +128,7 @@ function taskRow(t, onClick = true) {
   const line = t.status === 'running' ? t.phase : t.note || t.phase || a?.reason;
   return h(
     'div',
-    { class: `row${onClick ? ' click' : ''}`, onclick: onClick ? () => openTask(t.id) : null },
+    { class: `row${onClick ? ' click' : ''}`, 'data-task': t.id, onclick: onClick ? () => openTask(t.id) : null },
     h('span', { class: `s-${t.status}`, style: 'margin-top:2px' }, ico(t.status, t.status === 'running' ? 'spin' : '')),
     h(
       'div',
@@ -159,8 +176,21 @@ function goalCard(g) {
   return d;
 }
 
-function kpi(label, value, cls = '') {
-  return h('div', { class: 'kpi' }, h('b', { class: cls }, String(value)), h('span', null, label));
+// Jump to the Tasks tab with a filter applied. Every count in the UI should lead somewhere through this.
+function showTasks(filter) {
+  view.filter = filter;
+  view.q = '';
+  if (location.hash === '#tasks') render(true);
+  else location.hash = '#tasks';
+}
+
+function kpi(label, value, cls = '', onclick = null) {
+  const el = h('div', { class: onclick ? 'kpi click' : 'kpi', ...(onclick ? { role: 'button', tabindex: '0', title: `Show ${label}` } : {}) }, h('b', { class: cls }, String(value)), h('span', null, label));
+  if (onclick) {
+    el.onclick = onclick;
+    el.onkeydown = (e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onclick());
+  }
+  return el;
 }
 
 // ───────── views ─────────
@@ -177,10 +207,10 @@ function homeView() {
     h(
       'div',
       { class: 'kpis' },
-      kpi('delivered in 24h', S.stats.delivered24h, 's-delivered'),
-      kpi('running now', run.length, run.length ? 's-running' : ''),
-      kpi('queued', queued.length),
-      kpi('need you', blocked.length, blocked.length ? 's-blocked' : ''),
+      kpi('delivered in 24h', S.stats.delivered24h, 's-delivered', () => showTasks('done')),
+      kpi('running now', run.length, run.length ? 's-running' : '', () => showTasks('running')),
+      kpi('queued', queued.length, '', () => showTasks('queued')),
+      kpi('need you', blocked.length, blocked.length ? 's-blocked' : '', () => showTasks('blocked')),
       h('div', { class: 'kpi' }, h('div', { class: 'bars', title: 'Delivered per day, last 14 days' }, S.stats.days.map((n) => h('i', { class: n ? '' : 'z', style: `height:${Math.max(6, (n / max) * 100)}%` }))), h('span', null, `${S.stats.delivered7d} delivered in 7 days`)),
     ),
   );
@@ -196,7 +226,7 @@ function homeView() {
       h(
         'div',
         { class: 'shots' },
-        shots.map((t) => h('div', { class: 'card', onclick: () => openTask(t.id) }, h('img', { src: `/evidence/${t.evidence.at(-1)}`, alt: `Screenshot for ${t.title}`, loading: 'lazy' }), h('div', { class: 'cb' }, h('div', { class: 'title' }, t.title), h('div', { class: 'meta' }, h('span', { class: 'label' }, t.repo), ' ', when(t.updated), ' · ', t.note || '')))),
+        shots.map((t) => h('div', { class: 'card', 'data-task': t.id, onclick: () => openTask(t.id) }, h('img', { src: `/evidence/${t.evidence.at(-1)}`, alt: `Screenshot for ${t.title}`, loading: 'lazy' }), h('div', { class: 'cb' }, h('div', { class: 'title' }, t.title), h('div', { class: 'meta' }, h('span', { class: 'label' }, t.repo), ' ', when(t.updated), ' · ', t.note || '')))),
       ),
     );
   if (rest.length) frag.append(h('div', { class: 'box', style: shots.length ? 'margin-top:12px' : '' }, rest.map((t) => taskRow(t))));
@@ -206,14 +236,14 @@ function homeView() {
 function tasksView() {
   const f = view.filter || 'open';
   const q = (view.q || '').toLowerCase();
-  const sets = { open: (t) => isOpen(t), blocked: (t) => t.status === 'blocked', done: (t) => t.status === 'delivered' || t.status === 'cancelled', all: () => true };
+  const sets = { open: (t) => isOpen(t), running: (t) => t.status === 'running', queued: (t) => t.status === 'queued' || t.status === 'inbox', blocked: (t) => t.status === 'blocked', done: (t) => t.status === 'delivered' || t.status === 'cancelled', all: () => true };
   const list = S.tasks.filter(sets[f]).filter((t) => !q || `${t.title} ${t.repo} ${t.id} ${t.source}`.toLowerCase().includes(q)).sort((a, b) => (isOpen(b) - isOpen(a)) || a.priority - b.priority || byNew(a, b));
   const seg = (k, label) => h('button', { class: `btn sm${f === k ? ' primary' : ''}`, onclick: () => ((view.filter = k), render(true)) }, label, ' ', h('span', { class: 'cnt' }, S.tasks.filter(sets[k]).length));
   return h(
     'div',
     null,
-    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center' }, seg('open', 'Open'), seg('blocked', 'Blocked'), seg('done', 'Done'), seg('all', 'All'), h('input', { id: 'tq', placeholder: 'Filter tasks…', value: view.q || '', style: 'flex:1;min-width:140px;width:auto', oninput: (e) => ((view.q = e.target.value), render(true), $('#tq')?.focus(), $('#tq')?.setSelectionRange(99, 99)) }), h('button', { class: 'btn primary', onclick: () => newTask() }, 'New task')),
-    h('div', { class: 'box' }, list.length ? list.map((t) => taskRow(t)) : h('div', { class: 'empty' }, 'No tasks here.')),
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center' }, seg('open', 'Open'), seg('running', 'Running'), seg('queued', 'Queued'), seg('blocked', 'Blocked'), seg('done', 'Done'), seg('all', 'All'), h('input', { id: 'tq', placeholder: 'Filter tasks… (press / to focus)',value: view.q || '', style: 'flex:1;min-width:140px;width:auto', oninput: (e) => ((view.q = e.target.value), render(true), $('#tq')?.focus(), $('#tq')?.setSelectionRange(99, 99)) }), h('button', { class: 'btn primary', onclick: () => newTask() }, 'New task')),
+    h('div', { class: 'box' }, list.length ? list.map((t) => taskRow(t)) : h('div', { class: 'empty' }, S.tasks.length ? 'No tasks match this filter.' : 'No tasks yet. Click "New task" above to queue one.')),
   );
 }
 
@@ -238,6 +268,75 @@ function ideasView() {
   );
 }
 
+const PROVIDER_ICONS = { bionic: '🖥️', groq: '⚡', cerebras: '🧠', nvidia: '🟩', gemini: '✨', mistral: '🌬️', zai: '🔷',openrouter: '🔀', cloudflare: '☁️', deepseek: '🐋', github: '🐙' };
+
+/** Tiny inline-SVG line chart. `vals` may hold nulls (gaps). Built with DOM calls only. */
+function sparkline(vals, title, opts = {}) {
+  const W = 80, H = 22, P = 2;
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.setAttribute('width', W);
+  svg.setAttribute('height', H);
+  svg.setAttribute('class', 'spark');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', title);
+  const t = document.createElementNS(NS, 'title');
+  t.textContent = title;
+  svg.append(t);
+  const nums = vals.filter((v) => v != null);
+  if (nums.length) {
+    const lo = opts.min ?? Math.min(...nums), hi = opts.max ?? Math.max(...nums);
+    const x = (i) => P + (i * (W - 2 * P)) / Math.max(1, vals.length - 1);
+    const y = (v) => H - P - (hi === lo ? 0.5 : (v - lo) / (hi - lo)) * (H - 2 * P) * (hi === lo ? 1 : 1);
+    let d = '', pen = false;
+    vals.forEach((v, i) => { if (v == null) { pen = false; return; } d += `${pen ? 'L' : 'M'}${x(i).toFixed(1)} ${y(v).toFixed(1)}`; pen = true; });
+    const p = document.createElementNS(NS, 'path');
+    p.setAttribute('d', d);
+    p.setAttribute('fill', 'none');
+    p.setAttribute('stroke', 'currentColor');
+    p.setAttribute('stroke-width', '1.5');
+    p.setAttribute('stroke-linejoin', 'round');
+    svg.append(p);
+    const last = vals.map((v, i) => [v, i]).filter(([v]) => v != null).pop();
+    const c = document.createElementNS(NS, 'circle');
+    c.setAttribute('cx', x(last[1]).toFixed(1));
+    c.setAttribute('cy', y(last[0]).toFixed(1));
+    c.setAttribute('r', '1.8');
+    c.setAttribute('fill', 'currentColor');
+    svg.append(c);
+  }
+  return svg;
+}
+
+/** Sparkline row + summary line for a provider's request log (last 24h, hourly buckets). */
+function providerStatsView(st) {
+  if (!st || !st.total) return null;
+  const b = st.buckets;
+  const rate = b.map((x) => (x.n ? (100 * x.ok) / x.n : null));
+  const tok = b.map((x) => x.tokensIn + x.tokensOut);
+  const pct = st.successRate == null ? '-' : `${Math.round(st.successRate * 100)}%`;
+  const fmt = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n));
+  const cell = (label, svg) => h('div', { class: 'spark-cell' }, svg, h('div', { class: 'meta sm' }, label));
+  return h('div', { class: 'provider-stats' },
+    h('div', { class: 'spark-row' },
+      cell('requests', sparkline(b.map((x) => x.n), `Requests per hour, last 24h: ${st.total} logged`, { min: 0 })),
+      cell('success', sparkline(rate, `Success rate per hour: ${pct} overall (${st.errors} errors, ${st.timeouts} timeouts)`, { min: 0, max: 100 })),
+      cell('latency', sparkline(b.map((x) => x.avgLatencyMs), `Average latency of successful requests per hour: ${st.avgLatencyMs ?? '-'} ms overall`, { min: 0 })),
+      cell('tokens', sparkline(tok, `Tokens (in + out) per hour: ${st.tokensIn} in, ${st.tokensOut} out in total`, { min: 0 })),
+    ),
+    h('div', { class: 'meta' }, `${st.total} req · ${pct} ok · ${st.avgLatencyMs ?? '-'} ms avg`, st.tokensIn || st.tokensOut ? ` · ${fmt(st.tokensIn)} in / ${fmt(st.tokensOut)} out tokens` : ''),
+  );
+}
+
+/** 'last worked 3m ago' / 'failing since 1h' / 'never used' */
+function providerBadge(hl) {
+  if (hl.status === 'no-key' || hl.status === 'disabled') return null;
+  const failing = hl.failingSince && (!hl.lastOkAt || hl.failingSince > hl.lastOkAt);
+  if (failing) return h('div', { class: 'meta s-failed', 'data-health': 'failing' }, 'failing since ', when(hl.failingSince, 'elapsed'), hl.lastOkAt ? [' · last worked ', when(hl.lastOkAt)] : '');
+  if (hl.lastOkAt) return h('div', { class: 'meta', 'data-health': 'ok' }, 'last worked ', when(hl.lastOkAt));
+  return h('div', { class: 'meta', 'data-health': 'never' }, 'never used');
+}
+
 function providersView() {
   const frag = h('div', null);
   for (const e of S.pluginErrors) frag.append(h('div', { class: 'bn', style: 'border-radius:6px;margin-bottom:8px' }, `Plugin ${e.file} failed to load: ${e.message}`));
@@ -248,14 +347,17 @@ function providersView() {
     h('div', { class: 'grid' }, S.providers.map((p) => {
       const hl = p.health;
       const state = hl.status === 'ok' ? 'Working' : hl.status === 'error' ? 'Failing' : hl.status === 'no-key' ? 'No key' : hl.status === 'disabled' ? 'Disabled' : 'Not checked yet';
-      return h('div', { class: 'box', style: 'padding:12px 16px' },
-        h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('span', { class: `dot ${hl.status}`, style: 'margin:0' }), h('b', { class: 'grow' }, p.name), p.source === 'plugin' ? h('span', { class: 'label' }, 'plugin') : null),
+      return h('div', { class: 'box', 'data-provider': p.id, 'data-pname': p.name, 'data-signup': p.signup || null, style: 'padding:12px 16px' },
+        h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('span', { class: `dot ${hl.status}`, style: 'margin:0' }), h('span', { 'aria-hidden': 'true' }, PROVIDER_ICONS[p.id] || '🔌'), h('b', { class: 'grow' }, p.name), p.source === 'plugin' ? h('span', { class: 'label' }, 'plugin') : null),
         h('div', { class: 'meta' }, state, hl.latencyMs ? ` · ${hl.latencyMs} ms` : '', hl.checkedAt ? [' · checked ', when(hl.checkedAt)] : ''),
         h('div', { class: 'meta mono' }, p.model),
+        providerBadge(hl),
         hl.lastError ? h('div', { class: 'meta s-failed' }, `${hl.lastError.kind}: ${hl.lastError.message}`, hl.holdUntil && hl.holdUntil > Date.now() ? [' · paused, back ', when(hl.holdUntil)] : '') : null,
-        p.missing.length ? h('div', { class: 'meta' }, `needs ${p.missing.join(', ')} in data/keys.json or env`, p.signup ? [' · ', h('a', { href: p.signup, target: '_blank', rel: 'noreferrer' }, 'get a key')] : null) : null,
+        p.missing.length ? h('div', { class: 'meta' }, `needs ${p.missing.join(', ')} in data/keys.json or env`) : null,
+        p.missing.length && p.signup ? h('div', { style: 'margin-top:6px' }, h('a', { class: 'btn sm', href: p.signup, target: '_blank', rel: 'noopener noreferrer' }, '🔑 Open API key page')) : null,
         p.limits ? h('div', { class: 'meta' }, p.limits) : null,
         hl.calls ? h('div', { class: 'meta' }, `${hl.calls} calls, ${hl.failures} failed`) : null,
+        providerStatsView(p.stats),
         h('div', { style: 'margin-top:8px' }, h('button', { class: 'btn sm', disabled: hl.status === 'no-key' || hl.status === 'disabled', onclick: async (e) => { e.target.disabled = true; await act(`/api/providers/${p.id}/probe`, {}, `Checked ${p.name}`); } }, 'Test now')),
       );
     })),
@@ -264,23 +366,203 @@ function providersView() {
 }
 
 function computersView() {
+  const addr = h('input', { type: 'text', placeholder: 'Address, e.g. 192.168.1.20', 'aria-label': 'Address of the other computer', style: 'flex:1;min-width:0' });
+  const tok = h('input', { type: 'password', placeholder: 'Token (only if different)', 'aria-label': 'Token', style: 'display:none;width:100%;margin-top:8px' });
+  const go = h('button', { class: 'btn primary', type: 'submit' }, 'Add');
+  const form = h('form', { class: 'box', style: 'padding:12px 16px', onsubmit: async (e) => {
+    e.preventDefault();
+    if (!addr.value.trim()) return addr.focus();
+    go.disabled = true;
+    go.textContent = 'Connecting…';
+    try {
+      const r = await api('/api/peers', { url: addr.value, token: tok.value });
+      toast(`Added ${r.name}`);
+      addr.value = tok.value = '';
+    } catch (err) {
+      toast(err.message, true);
+    }
+    go.disabled = false;
+    go.textContent = 'Add';
+  } },
+    h('b', null, 'Add a computer'),
+    h('div', { class: 'meta', style: 'margin:4px 0 8px' }, 'Run autobots on the other computer, then type its address. Its name and status fill in by themselves.'),
+    h('div', { style: 'display:flex;gap:8px' }, addr, go),
+    tok,
+    h('a', { href: '#', class: 'sm', style: 'display:inline-block;margin-top:6px', onclick: (e) => { e.preventDefault(); tok.style.display = 'block'; e.target.remove(); } }, 'It uses a different token'),
+  );
   return h('div', { class: 'grid' }, S.computers.map((c) => {
     const d = c.data;
     return h('div', { class: 'box', style: 'padding:12px 16px' },
-      h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('span', { class: `dot ${c.online ? 'ok' : 'error'}`, style: 'margin:0' }), h('b', { class: 'grow' }, c.name, c.self ? ' (this computer)' : ''), c.url ? h('a', { href: c.url, target: '_blank', rel: 'noreferrer', class: 'sm' }, 'open') : null),
+      h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('span', { class: `dot ${c.online ? 'ok' : 'error'}`, style: 'margin:0' }), h('b', { class: 'grow' }, c.name, c.self ? ' (this computer)' : ''), c.url ? h('a', { href: c.url, target: '_blank', rel: 'noreferrer', class: 'sm' }, 'open') : null, c.self ? null : h('button', { class: 'btn sm', title: 'Stop showing this computer', onclick: () => confirm(`Remove ${c.name}?`) && act('/api/peers/remove', { name: c.name }, `Removed ${c.name}`) }, 'Remove')),
       c.online && d
         ? [h('div', { class: 'meta' }, d.paused ? 'paused' : 'running', ' · loop ', when(d.tickAt), ' · up ', when(d.startedAt, 'elapsed')),
-           h('div', { class: 'meta' }, `${d.repos} repos · ${d.queued} queued · ${d.blocked} blocked · ${d.delivered24h} delivered in 24h`),
+           h('div', { class: 'meta' }, ...(c.self
+             ? [`${d.repos} repos · `,h('a', { href: '#tasks', onclick: () => ((view.filter = 'queued'), (view.q = '')) }, `${d.queued} queued`), ' · ', h('a', { href: '#tasks', onclick: () => ((view.filter = 'blocked'), (view.q = '')) }, `${d.blocked} blocked`), ' · ', h('a', { href: '#tasks', onclick: () => ((view.filter = 'done'), (view.q = '')) }, `${d.delivered24h} delivered in 24h`)]
+             : [`${d.repos} repos · ${d.queued} queued · ${d.blocked} blocked · ${d.delivered24h} delivered in 24h`])),
            d.running.length ? h('div', { class: 'stack', style: 'margin-top:8px' }, d.running.map((r) => h('div', null, ico('running', 'spin s-running', 12), ' ', h('b', null, r.repo), ' ', r.title, r.phase ? h('div', { class: 'meta' }, r.phase) : null))) : h('div', { class: 'meta' }, 'idle')]
         : h('div', { class: 'meta s-failed' }, c.error || 'offline', c.seenAt ? [' · last seen ', when(c.seenAt)] : ''),
     );
-  }).concat(S.computers.length === 1 ? [h('div', { class: 'box empty' }, 'Add other computers under "peers" in data/config.json to see them here, with the same shared token.')] : []));
+  }).concat([form]));
+}
+
+function activityStats() {
+  const HR = 3600e3;
+  const end = Math.ceil(Date.now() / HR) * HR;
+  const hours = Array.from({ length: 24 }, (_, i) => ({ t: end - (24 - i) * HR, ok: 0, warn: 0, err: 0, info: 0 }));
+  const tot = { ok: 0, warn: 0, err: 0, info: 0 };
+  let last = 0;
+  for (const a of S.activity) {
+    const lv = tot[a.level] != null ? a.level : 'info';
+    last = Math.max(last, a.t);
+    const i = Math.floor((a.t - hours[0].t) / HR);
+    if (i >= 0 && i < 24) { hours[i][lv]++; tot[lv]++; }
+  }
+  return { hours, tot, last, n: tot.ok + tot.warn + tot.err + tot.info };
 }
 
 function activityView() {
-  const ev = [...S.activity].reverse();
+  const f = view.level || 'all';
+  const st = activityStats();
+  const all = [...S.activity].reverse();
+  const ev = f === 'all' ? all : all.filter((a) => (a.level || 'info') === f);
+  const done = st.tot.ok + st.tot.err;
+  const rate = done ? Math.round((st.tot.ok / done) * 100) : null;
+  const max = Math.max(1, ...st.hours.map((x) => x.ok + x.warn + x.err + x.info));
+  const fmt = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric' });
+  const chart = h(
+    'div',
+    { class: 'kpi wide' },
+    h('div', { class: 'hbars', role: 'img', 'aria-label': 'Events per hour, last 24 hours' }, st.hours.map((x) => {
+      const n = x.ok + x.warn + x.err + x.info;
+      return h('div', { class: 'hb', title: `${fmt(x.t)}: ${n} event${n === 1 ? '' : 's'} (${x.ok} ok, ${x.warn} warn, ${x.err} error)`, style: `height:${n ? Math.max(8, (n / max) * 100) : 2}%` },
+        ['err', 'warn', 'ok', 'info'].map((k) => (x[k] ? h('i', { class: `l-${k}`, style: `flex:${x[k]}` }) : null)));
+    })),
+    h('div', { class: 'haxis' }, h('span', null, '24h ago'), h('span', null, `${st.n} events · last 24h`), h('span', null, 'now')),
+  );
+  const seg = (k, label, n) => h('button', { class: `btn sm${f === k ? ' primary' : ''}`, onclick: () => ((view.level = k), render(true)) }, label, ' ', h('span', { class: 'cnt' }, n));
   const cls = { ok: 's-ok', warn: 's-active', err: 's-failed', info: 'muted' };
+  return h('div', null,
+    h('div', { class: 'kpis' },
+      kpi('events in 24h', st.n),
+      kpi('success rate', rate == null ? '–' : `${rate}%`, rate == null ? '' : rate >= 80 ? 's-delivered' : rate >= 50 ? 's-active' : 's-failed'),
+      kpi('errors', st.tot.err, st.tot.err ? 's-failed' : ''),
+      kpi('attempts in 24h', S.stats.attempts24h),
+      chart),
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center' },
+      seg('all', 'All', S.activity.length), seg('err', 'Errors', all.filter((a) => a.level === 'err').length), seg('warn', 'Warnings', all.filter((a) => a.level === 'warn').length), seg('ok', 'Success', all.filter((a) => a.level === 'ok').length), seg('info', 'Info', all.filter((a) => (a.level || 'info') === 'info').length),
+      h('span', { class: 'grow' }), st.last ? h('span', { class: 'muted sm' }, 'last event ', when(st.last)) : null),
+    activityList(ev, cls));
+}
+
+function activityList(ev, cls) {
   return h('div', { class: 'box' }, ev.length ? ev.map((a) => h('div', { class: 'row click', onclick: a.task && task(a.task) ? () => openTask(a.task) : null }, h('span', { class: cls[a.level] || '', style: 'margin-top:2px' }, ico(a.level === 'ok' ? 'check' : a.level === 'err' ? 'error' : a.level === 'warn' ? 'attention' : 'skipped', '', 14)), h('div', { class: 'grow' }, a.msg), h('span', { class: 'muted sm' }, when(a.t)))) : h('div', { class: 'empty' }, 'No activity yet.'));
+}
+
+// ───────── console (live output) ─────────
+const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+const STAMP = /^\x01(\d+)\x02/;
+function classify(s) {
+  if (/^\s*→/.test(s)) return 'tool';
+  if (/\b(error|failed|fatal|exception|traceback|panic|denied|cannot|ENOENT|EACCES)\b/i.test(s)) return 'err';
+  if (/\b(warn(ing)?|deprecated|timed? ?out|retry|skipped)\b/i.test(s)) return 'warn';
+  if (/\b(passed|success|ok|done|delivered|merged|created)\b/i.test(s)) return 'ok';
+  if (/^\s*\[.*\]\s*$/.test(s)) return 'sys';
+  return 'info';
+}
+function parseLog(text) {
+  const lines = [];
+  let prev = 0;
+  for (const raw of text.split('\n')) {
+    const m = STAMP.exec(raw);
+    const body = (m ? raw.slice(m[0].length) : raw.replace(/^\d*\x02/, '')).replace(/\x01\d+\x02/g, '').replace(ANSI, '').replace(/\r/g, '');
+    if (!body.trim() && !m) { if (lines.length) lines.at(-1).gap = true; continue; }
+    const t = m ? +m[1] : 0;
+    lines.push({ n: lines.length + 1, t, dt: t && prev ? t - prev : 0, body, lv: classify(body) });
+    if (t) prev = t;
+  }
+  return lines;
+}
+const clock = (t) => new Date(t).toLocaleTimeString([], { hour12: false }) + '.' + String(t % 1000).padStart(3, '0');
+const short = (ms) => (ms < 1000 ? `+${ms}ms` : ms < 60000 ? `+${(ms / 1000).toFixed(1)}s` : `+${Math.round(ms / 60000)}m`);
+
+function makeConsole() {
+  const st = { text: '', q: '', lv: new Set(), ts: 'rel', wrap: true, follow: true, err: '' };
+  try { Object.assign(st, JSON.parse(localStorage.getItem('ab-console') || '{}'), { lv: new Set(), q: '', follow: true }); } catch { /* defaults */ }
+  const save = () => { try { localStorage.setItem('ab-console', JSON.stringify({ ts: st.ts, wrap: st.wrap })); } catch { /* ignore */ } };
+  const out = h('div', { class: 'con-out mono', tabindex: '0', role: 'log', 'aria-live': 'off' });
+  const count = h('span', { class: 'muted sm' });
+  const counts = { err: 0, warn: 0, ok: 0, tool: 0, info: 0, sys: 0 };
+  let lines = [];
+  let lastKey = '';
+
+  const matches = (l) => (!st.lv.size || st.lv.has(l.lv)) && (!st.q || l.body.toLowerCase().includes(st.q.toLowerCase()));
+  const hi = (body) => {
+    if (!st.q) return body;
+    const i = body.toLowerCase().indexOf(st.q.toLowerCase());
+    if (i < 0) return body;
+    const frag = document.createDocumentFragment();
+    let pos = 0;
+    const lo = body.toLowerCase(), q = st.q.toLowerCase();
+    for (let j = lo.indexOf(q); j >= 0; j = lo.indexOf(q, pos)) {
+      frag.append(body.slice(pos, j), h('mark', null, body.slice(j, j + q.length)));
+      pos = j + q.length;
+    }
+    frag.append(body.slice(pos));
+    return frag;
+  };
+  const stamp = (l) => (!l.t ? h('span', { class: 'c-ts' }) : st.ts === 'off' ? null : st.ts === 'abs' ? h('span', { class: 'c-ts', title: new Date(l.t).toLocaleString() }, clock(l.t)) : h('span', { class: 'c-ts', title: `${clock(l.t)} (${new Date(l.t).toLocaleDateString()})` }, l.dt ? short(l.dt) : clock(l.t)));
+
+  function draw(force) {
+    const shown = lines.filter(matches);
+    const key = `${st.text.length}|${st.q}|${[...st.lv]}|${st.ts}|${st.wrap}|${st.err}`;
+    if (!force && key === lastKey) return;
+    lastKey = key;
+    const stick = st.follow && true;
+    out.classList.toggle('nowrap', !st.wrap);
+    count.textContent = st.q || st.lv.size ? `${shown.length} of ${lines.length} lines` : `${lines.length} line${lines.length === 1 ? '' : 's'}`;
+    const kids = shown.map((l) => h('div', { class: `cl l-${l.lv}${l.gap ? ' gap' : ''}` }, h('span', { class: 'c-n' }, String(l.n)), stamp(l), h('span', { class: 'c-b' }, hi(l.body) )));
+    if (st.err) kids.push(h('div', { class: 'cl l-err' }, st.err));
+    if (!kids.length) kids.push(h('div', { class: 'con-empty' }, lines.length ? 'No lines match.' : 'No output yet.'));
+    out.replaceChildren(...kids);
+    if (stick) out.scrollTop = out.scrollHeight;
+  }
+  const chip = (k, label) => {
+    const b = h('button', { class: `btn sm chip c-${k}`, type: 'button', 'aria-pressed': 'false', onclick: () => { st.lv.has(k) ? st.lv.delete(k) : st.lv.add(k); b.setAttribute('aria-pressed', String(st.lv.has(k))); b.classList.toggle('on', st.lv.has(k)); draw(true); } }, label, ' ', h('span', { class: 'cnt' }, '0'));
+    b.upd = () => (b.lastChild.textContent = String(counts[k]));
+    return b;
+  };
+  const chips = [chip('err', 'Errors'), chip('warn', 'Warnings'), chip('ok', 'Success'), chip('tool', 'Tools'), chip('info', 'Other')];
+  const search = h('input', { type: 'search', placeholder: 'Search output…', class: 'con-q', 'aria-label': 'Search output', oninput: (e) => { st.q = e.target.value.trim(); draw(true); } });
+  const tsBtn = h('button', { class: 'btn sm', type: 'button', title: 'Cycle timestamp style', onclick: () => { st.ts = { rel: 'abs', abs: 'off', off: 'rel' }[st.ts] || 'rel'; save(); tsBtn.textContent = tsLabel(); draw(true); } });
+  const tsLabel = () => ({ rel: 'Time: relative', abs: 'Time: clock', off: 'Time: off' }[st.ts] || 'Time: relative');
+  tsBtn.textContent = tsLabel();
+  const wrapBtn = h('button', { class: 'btn sm', type: 'button', onclick: () => { st.wrap = !st.wrap; save(); wrapBtn.textContent = st.wrap ? 'Wrap' : 'No wrap'; draw(true); } }, st.wrap ? 'Wrap' : 'No wrap');
+  const follow = h('button', { class: `btn sm${st.follow ? ' primary' : ''}`, type: 'button', title: 'Keep scrolled to the newest line', onclick: () => { st.follow = !st.follow; follow.classList.toggle('primary', st.follow); if (st.follow) out.scrollTop = out.scrollHeight; } }, 'Follow');
+  out.addEventListener('scroll', () => {
+    const atEnd = out.scrollTop + out.clientHeight >= out.scrollHeight - 24;
+    if (atEnd !== st.follow) { st.follow = atEnd; follow.classList.toggle('primary', atEnd); }
+  });
+  const dl = h('button', { class: 'btn sm', type: 'button', onclick: () => { const a = h('a', { href: URL.createObjectURL(new Blob([plain()], { type: 'text/plain' })), download: `${drawerId || 'output'}.log` }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); } }, 'Save');
+  const plain = () => lines.filter(matches).map((l) => `${l.t ? clock(l.t) + ' ' : ''}${l.body}`).join('\n');
+
+  const root = h('div', { class: 'console' },
+    h('div', { class: 'con-bar' }, search, ...chips),
+    h('div', { class: 'con-bar' }, tsBtn, wrapBtn, follow, dl, h('span', { class: 'grow' }), count),
+    out);
+  root.setText = (text) => {
+    st.err = '';
+    if (text === st.text && lines.length) return;
+    st.text = text;
+    lines = parseLog(text);
+    for (const k of Object.keys(counts)) counts[k] = 0;
+    for (const l of lines) counts[l.lv]++;
+    chips.forEach((c) => c.upd());
+    draw(true);
+  };
+  root.setError = (m) => { st.err = m; draw(true); };
+  root.plain = plain;
+  draw(true);
+  return root;
 }
 
 // ───────── drawer ─────────
@@ -296,7 +578,7 @@ function closeDrawer() {
 }
 function openTask(id) {
   drawerId = id;
-  logEl = h('pre', { class: 'log mono' }, 'loading…');
+  logEl = makeConsole();
   $('#drawer').classList.add('on');
   $('#scrim').classList.add('on');
   $('#drawer').setAttribute('aria-hidden', 'false');
@@ -305,10 +587,10 @@ function openTask(id) {
     if (!drawerId) return;
     try {
       const r = await api(`/api/tasks/${drawerId}/log`);
-      const stick = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 30;
-      logEl.textContent = r.text || '(no output yet)';
-      if (stick) logEl.scrollTop = logEl.scrollHeight;
-    } catch {}
+      logEl.setText(r.text || '');
+    } catch (e) {
+      logEl.setError(`Could not load output (${e.message}). Retrying…`);
+    }
   };
   clearInterval(logTimer);
   void poll();
@@ -328,17 +610,17 @@ function renderDrawer() {
     a.reason ? h('div', { class: 'meta' }, a.reason) : null,
     a.verified != null ? h('div', { class: 'meta' }, a.verified ? 'Checks passed' : 'Checks failed') : a.outcome === 'delivered' ? h('div', { class: 'meta' }, 'Not verified: this repo has no checks') : null,
     a.files ? h('div', { class: 'meta' }, `${a.files} file${a.files > 1 ? 's' : ''} changed`, a.commit ? ` · ${a.commit.slice(0, 7)}` : '', a.delivered ? ` · ${a.delivered}` : '') : null,
-    a.prUrl ? h('div', { class: 'meta' }, h('a', { href: a.prUrl, target: '_blank', rel: 'noreferrer' }, a.prUrl)) : null,
-    a.detail ? h('pre', { class: 'log mono', style: 'max-height:160px;margin-top:6px' }, a.detail) : null,
+    a.prUrl ? h('div', { class: 'meta' }, h('a', { href: a.prUrl, target: '_blank', rel: 'noreferrer' }, a.prUrl), copyBtn(() => a.prUrl)) : null,
+    a.detail ? h('div', null, copyBtn(() => a.detail), h('pre', { class: 'log mono', style: 'max-height:160px;margin-top:6px' }, a.detail)) : null,
   ));
   el.replaceChildren(
-    h('div', { class: 'dh' }, h('div', { style: 'display:flex;gap:8px;align-items:center' }, badge(t.status), h('span', { class: 'label' }, t.repo), h('span', { class: 'label' }, t.source), h('span', { class: 'mono muted' }, t.id), h('span', { class: 'grow' }), h('button', { class: 'btn sm icon', onclick: closeDrawer, 'aria-label': 'Close' }, '✕')), h('div', { class: 'title', style: 'font-size:16px;margin-top:8px' }, t.title), h('div', { style: 'display:flex;gap:8px;margin-top:10px' }, acts), t.phase && t.status === 'running' ? h('div', { class: 'shimmer' }) : null, t.phase ? h('div', { class: 'meta' }, t.phase) : null),
+    h('div', { class: 'dh' }, h('div', { style: 'display:flex;gap:8px;align-items:center' }, badge(t.status), h('span', { class: 'label' }, t.repo), h('span', { class: 'label' }, t.source), h('span', { class: 'mono muted' }, t.id), copyBtn(() => t.id), h('span', { class: 'grow' }), h('button', { class: 'btn sm icon', onclick: closeDrawer, 'aria-label': 'Close' }, '✕')), h('div', { class: 'title', style: 'font-size:16px;margin-top:8px' }, t.title), h('div', { style: 'display:flex;gap:8px;margin-top:10px' }, acts), t.phase && t.status === 'running' ? h('div', { class: 'shimmer' }) : null, t.phase ? h('div', { class: 'meta' }, t.phase) : null),
     h('div', { class: 'db' },
       t.note ? h('div', { class: t.status === 'blocked' ? 's-blocked' : 'muted' }, t.note) : null,
       t.evidence?.length ? [h('h3', null, 'Screenshot'), t.evidence.map((f) => h('a', { href: `/evidence/${f}`, target: '_blank' }, h('img', { class: 'shot', src: `/evidence/${f}`, alt: 'Result screenshot' })))] : null,
       h('h3', null, 'Request'), h('div', { class: 'prompt' }, t.prompt),
       t.attempts.length ? [h('h3', null, 'Attempts'), h('div', { class: 'tl' }, tl)] : null,
-      h('h3', null, 'Live output'), logEl),
+      h('h3', null, 'Live output', copyBtn(() => logEl?.plain() || '')), logEl),
   );
 }
 
@@ -418,6 +700,12 @@ function render(force) {
   const pill = $('#live');
   pill.className = `pill ${!live ? 'bad' : stalled ? 'warn' : 'ok'}`;
   pill.textContent = !live ? 'reconnecting…' : stalled ? 'runner loop stalled' : S.computer.paused ? 'paused' : S.computer.running.length ? `${S.computer.running.length} running` : 'idle';
+  const running = live && !stalled && !S.computer.paused && S.computer.running.length > 0;
+  pill.onclick = running ? () => showTasks('running') : () => (location.hash = '#activity');
+  pill.onkeydown = (e) => e.key === 'Enter' && pill.onclick();
+  pill.setAttribute('role', 'button');
+  pill.tabIndex = 0;
+  pill.title = running ? 'Show the running tasks' : 'Show recent activity';
   const b = [];
   if (!live) b.push(h('div', { class: 'bn' }, 'Lost connection to the runner. Retrying…'));
   else if (stalled) b.push(h('div', { class: 'bn' }, 'The runner loop has not ticked for over 30 s. It may be stuck: check the terminal running autobots.'));
@@ -461,15 +749,115 @@ function boot() {
   try { const t = localStorage.getItem('theme'); if (t) document.documentElement.dataset.theme = t; } catch {}
   addEventListener('hashchange', route);
   addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') return $('#newtask').open ? $('#newtask').close() : closeDrawer();
+    if (e.key === 'Escape') {
+      if ($('#newtask').open) $('#newtask').close();
+      closeDrawer();
+      return;
+    }
     if (e.target.matches('input,textarea,select') || e.metaKey || e.ctrlKey) return;
+    if (e.key === '/') {
+      const q = $('#tq');
+      if (q && !$('#newtask').open) (e.preventDefault(), q.focus(), q.select());
+      return;
+    }
     if (e.key === 'c' && S) (e.preventDefault(), newTask());
     if (e.key === 'g') { location.hash = '#home'; setTimeout(() => $('#goal')?.focus(), 0); e.preventDefault(); }
   });
   const apply = (s) => { S = s; render(); };
-  api('/api/state').then((s) => { S = s; route(); }).catch(() => {});
+  $('#view').replaceChildren(h('div', { class: 'box' }, h('div', { class: 'empty loading' }, 'Loading…')));
+  api('/api/state').then((s) => { S = s; route(); }).catch((e) => {
+    // 401 swaps in the login form (no #view), so only show the error when the page is still there.
+    if ($('#view') && !S) $('#view').replaceChildren(h('div', { class: 'box' }, h('div', { class: 'empty err' }, `Could not load the runner state (${e.message}). Retrying as the connection comes back…`)));
+  });
   const es = new EventSource('/api/events');
   es.addEventListener('state', (e) => { live = true; apply(JSON.parse(e.data)); });
   es.onerror = () => { live = false; render(true); };
 }
+// ───────── global context menu (self-contained) ─────────
+(() => {
+  let menu = null;
+  const copy = (text, msg = 'Copied') => navigator.clipboard.writeText(text).then(() => toast(msg), () => toast('Copy failed', true));
+  function closeMenu() {
+    if (!menu) return;
+    menu.remove();
+    menu = null;
+  }
+  function itemsFor(target) {
+    const items = [];
+    const sel = String(getSelection() || '').trim();
+    if (sel) items.push({ label: 'Copy', run: () => copy(sel) });
+    const a = target.closest('a[href]');
+    if (a && !sel) {
+      items.push({ label: 'Open link in new tab', run: () => window.open(a.href, '_blank', 'noopener,noreferrer') });
+      items.push({ label: 'Copy link address', run: () => copy(a.href) });
+    }
+    const tEl = target.closest('[data-task]');
+    const t = tEl && S && task(tEl.dataset.task);
+    if (t) {
+      items.push({ label: 'Open task', run: () => openTask(t.id) });
+      items.push({ label: 'Copy task id', run: () => copy(t.id) });
+      if (t.status === 'inbox') items.push({ label: 'Approve', run: () => act(`/api/tasks/${t.id}/approve`, {}, 'Approved') });
+      if (t.status === 'blocked' || t.status === 'cancelled') items.push({ label: 'Retry', run: () => act(`/api/tasks/${t.id}/retry`, {}, 'Queued again') });
+      if (['inbox', 'queued', 'running', 'blocked'].includes(t.status)) items.push({ label: 'Cancel task', run: () => act(`/api/tasks/${t.id}/cancel`, {}, 'Cancelled') });
+    }
+    const pEl = target.closest('[data-provider]');
+    if (pEl) {
+      const p = S && S.providers.find((x) => x.id === pEl.dataset.provider);
+      items.push({ label: 'Copy provider name', run: () => copy(pEl.dataset.pname || pEl.dataset.provider) });
+      if (pEl.dataset.signup) items.push({ label: 'Open API key page', run: () => window.open(pEl.dataset.signup, '_blank', 'noopener,noreferrer') });
+      if (p && p.health.status !== 'no-key' && p.health.status !== 'disabled') items.push({ label: 'Test now', run: () => act(`/api/providers/${p.id}/probe`, {}, `Checked ${p.name}`) });
+    }
+    if (!items.length || !sel) {
+      if (items.length) items.push({ sep: true });
+      if (S) items.push({ label: 'New task', run: () => newTask() });
+      if (S) items.push({ label: S.computer.paused ? 'Resume work' : 'Pause work', run: () => $('#pause')?.click() });
+      items.push({ label: 'Toggle theme', run: () => $('#theme')?.click() });
+      items.push({ label: 'Reload', run: () => location.reload() });
+    }
+    return items;
+  }
+  function openMenu(x, y, items) {
+    closeMenu();
+    menu = h('div', { class: 'ctxmenu', role: 'menu', 'aria-label': 'Context menu' });
+    for (const it of items) {
+      if (it.sep) { menu.append(h('div', { class: 'ctx-sep', role: 'separator' })); continue; }
+      const b = h('button', { class: 'ctx-item', role: 'menuitem', type: 'button', tabindex: '-1' }, it.label);
+      b.addEventListener('click', () => { closeMenu(); it.run(); });
+      menu.append(b);
+    }
+    menu.style.visibility = 'hidden';
+    document.body.append(menu);
+    const r = menu.getBoundingClientRect();
+    menu.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + 'px';
+    menu.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + 'px';
+    menu.style.visibility = '';
+    menu.querySelector('.ctx-item')?.focus();
+  }
+  document.addEventListener('contextmenu', (e) => {
+    const t = e.target instanceof Element ? e.target : e.target?.parentElement;
+    if (!t || t.closest('input,textarea,select,[contenteditable]')) return closeMenu();
+    if (t.closest('a[href]') && String(getSelection() || '').trim()) return closeMenu();
+    if (t.closest('.ctxmenu')) return e.preventDefault();
+    e.preventDefault();
+    openMenu(e.clientX, e.clientY, itemsFor(t));
+  });
+  document.addEventListener('keydown', (e) => {
+    if (!menu) return;
+    const els = [...menu.querySelectorAll('.ctx-item')];
+    const i = els.indexOf(document.activeElement);
+    const go = (n) => (e.preventDefault(), e.stopPropagation(), els[(n + els.length) % els.length]?.focus());
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu(); }
+    else if (e.key === 'ArrowDown') go(i + 1);
+    else if (e.key === 'ArrowUp') go(i < 0 ? -1 : i - 1);
+    else if (e.key === 'Home') go(0);
+    else if (e.key === 'End') go(-1);
+    else if (e.key === 'Tab') closeMenu();
+    else if (e.key === 'Enter' || e.key === ' ') { if (i >= 0) { e.preventDefault(); e.stopPropagation(); els[i].click(); } }
+  }, true);
+  document.addEventListener('mousedown', (e) => { if (menu && !menu.contains(e.target)) closeMenu(); }, true);
+  addEventListener('scroll', closeMenu, true);
+  addEventListener('resize', closeMenu);
+  addEventListener('blur', closeMenu);
+})();
+
 boot();

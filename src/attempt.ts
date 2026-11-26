@@ -31,7 +31,16 @@ export type AttemptResult = Pick<Attempt, 'reason' | 'detail' | 'branch' | 'comm
   infra?: boolean;
 };
 
-const EXCLUDE = [':!node_modules', ':!TASKS.md', ':!TODO.md', ':!docs/TASKS.md'];
+// node_modules is deliberately not a pathspec here: git refuses to `add` a pathspec that names a
+// path the repo's .gitignore covers ("The following paths are ignored..."), and the worktree's
+// node_modules link is exactly that. It is unstaged by name after the add instead.
+const EXCLUDE = [':!TASKS.md', ':!TODO.md', ':!docs/TASKS.md'];
+
+/** Stage the engine's work, never the node_modules link or the task files. */
+export async function stageChanges(wt: string) {
+  await git(wt, ['add', '-A', '--', '.', ...EXCLUDE]);
+  await gitRaw(wt, ['rm', '-r', '--cached', '-q', '--ignore-unmatch', '--', 'node_modules']);
+}
 const SECRET = /AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{36,}|sk-[A-Za-z0-9]{32,}|gsk_[A-Za-z0-9]{40,}|nvapi-[A-Za-z0-9_-]{40,}|sk_live_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[A-Za-z0-9-]{10,}/;
 const MARKER = /^(<{7}|>{7})( |$)/;
 
@@ -53,9 +62,17 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
   const { cfg, repo, task, signal } = c;
   const branch = `autobots/${task.id}`;
   const wt = join(cfg.home, 'wt', `${repo.name.replace(/[^\w.-]/g, '_')}-${task.id}`);
+  // Each line is prefixed with an invisible \x01<epoch ms>\x02 stamp; the UI turns it into a timestamp.
+  let atStart = true;
   const log = (s: string) => {
     try {
-      appendFileSync(c.logFile, s);
+      let out = '';
+      for (const part of s.split(/(?<=\n)/)) {
+        if (atStart && part !== '\n') out += `\x01${Date.now()}\x02`;
+        out += part;
+        atStart = part.endsWith('\n');
+      }
+      appendFileSync(c.logFile, out);
     } catch {
       /* log is best effort */
     }
@@ -85,7 +102,7 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
     if (!er.ok) return { outcome: 'engine-error', reason: er.timedOut ? `${c.engine.name} timed out` : `${c.engine.name} failed`, detail: tail(er.out, 2500) };
 
     c.phase('checking the change');
-    await git(wt, ['add', '-A', '--', '.', ...EXCLUDE]);
+    await stageChanges(wt);
     const numstat = await git(wt, ['diff', '--cached', '--ignore-all-space', '--numstat']);
     if (!numstat) return { outcome: 'no-change', reason: 'the engine finished without changing any code', detail: tail(er.out, 1500) };
     const files = numstat.split('\n').length;

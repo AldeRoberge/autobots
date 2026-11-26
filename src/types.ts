@@ -106,6 +106,16 @@ export interface State {
   seen: Record<string, number>;
   engineHold: Record<string, { until: number; reason: string }>;
   engineFails: Record<string, number>;
+  /** Per-provider request log, newest last, capped per provider (see Store.recordStat). */
+  providerStats?: Record<string, ProviderStat[]>;
+}
+
+export interface ProviderStat {
+  t: number;
+  outcome: 'success' | 'error' | 'timeout';
+  latencyMs: number;
+  tokensIn?: number;
+  tokensOut?: number;
 }
 
 export interface Activity {

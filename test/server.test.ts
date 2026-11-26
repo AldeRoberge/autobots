@@ -415,7 +415,7 @@ describe('peers', () => {
       assert.equal(good.data.name, 'bee');
       assert.ok(bad, 'peer c is listed');
       assert.equal(bad.online, false);
-      assert.match(bad.error, /wrong or missing token/);
+      assert.match(bad.error, /(wrong or missing|different) token/);
     } finally {
       await teardown(a);
       await teardown(b);

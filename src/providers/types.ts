@@ -11,13 +11,19 @@ export interface ProviderPlugin {
   keyless?: boolean;
   /** OpenAI-compatible base URL. `{VAR}` placeholders are filled from vars. */
   baseUrl: string;
+  /** Optional env / keys.json var that overrides `baseUrl` when set (e.g. a custom host or port). */
+  urlVar?: string;
   /** Model used for coding tasks. */
   model: string;
+  /** Same-provider models tried in order when `model` is overloaded (5xx), rate limited or slow, before failing over to another provider. */
+  fallbackModels?: string[];
   /** Lower runs first. Local = 10, free hosted = 50. */
   priority?: number;
   /** Human-readable limits, shown in the UI. */
   limits?: string;
   signup?: string;
+  /** Liveness-check path relative to baseUrl (default "/models"), for providers whose /models rejects GET. */
+  pingPath?: string;
   /** Extra JSON merged into every chat request body (e.g. provider routing hints). */
   extraBody?: Record<string, unknown>;
   /** Extra headers. */
@@ -29,10 +35,12 @@ export interface Resolved {
   name: string;
   baseUrl: string;
   model: string;
+  fallbackModels?: string[];
   key: string;
   priority: number;
   limits?: string;
   signup?: string;
+  pingPath?: string;
   extraBody?: Record<string, unknown>;
   headers?: Record<string, string>;
 }

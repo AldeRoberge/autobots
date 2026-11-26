@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { oneLine } from '../util.ts';
 import { builtin } from './builtin.ts';
 import { chat, ping } from './client.ts';
+import type { ProviderStat } from '../types.ts';
 import { ProviderError, type ChatMessage, type ErrorKind, type ProviderPlugin, type Resolved } from './types.ts';
 
 export interface Health {
@@ -13,6 +14,9 @@ export interface Health {
   calls: number;
   failures: number;
   lastOkAt?: number;
+  /** Last failed call/probe, and when the current unbroken run of failures began (cleared on success). */
+  lastFailAt?: number;
+  failingSince?: number;
   lastError?: { kind: ErrorKind; message: string; at: number };
   holdUntil?: number;
 }
@@ -48,6 +52,8 @@ export class Registry {
   readonly loadErrors: { file: string; message: string }[] = [];
   private keys: Record<string, { vars?: Record<string, string> }> = {};
 
+  /** Sink for per-request stats (wired to Store.recordStat at boot). Never throws into the call path. */
+  onStat?: (id: string, stat: ProviderStat) => void;
   private home: string;
   private disabled: string[];
   constructor(home: string, disabled: string[] = []) {
@@ -103,16 +109,18 @@ export class Registry {
       else missing.push(v);
     }
     if (missing.length && !p.keyless) return { missing };
-    const baseUrl = p.baseUrl.replace(/\{(\w+)\}/g, (_, k: string) => vals[k] ?? '');
+    const baseUrl = ((p.urlVar && this.varOf(p.id, p.urlVar)) || p.baseUrl).replace(/\{(\w+)\}/g, (_, k: string) => vals[k] ?? '');
     const r: Resolved = {
       id: p.id,
       name: p.name,
       baseUrl,
       model: p.model,
+      ...(p.fallbackModels?.length ? { fallbackModels: p.fallbackModels } : {}),
       key: p.vars[0] ? (vals[p.vars[0]] ?? '') : '',
       priority: p.priority ?? 50,
       ...(p.limits ? { limits: p.limits } : {}),
       ...(p.signup ? { signup: p.signup } : {}),
+      ...(p.pingPath ? { pingPath: p.pingPath } : {}),
       ...(p.extraBody ? { extraBody: p.extraBody } : {}),
       ...(p.headers ? { headers: p.headers } : {}),
     };
@@ -170,6 +178,10 @@ export class Registry {
     this.record(id, (h) => {
       h.failures++;
       h.status = 'error';
+      if (err.kind !== 'aborted') {
+        h.lastFailAt = Date.now();
+        h.failingSince ??= h.lastFailAt;
+      }
       h.lastError = { kind: err.kind, message: err.message, at: Date.now() };
       if (err.kind !== 'aborted') h.holdUntil = Date.now() + err.holdMs;
     });
@@ -188,17 +200,38 @@ export class Registry {
       const t0 = Date.now();
       this.record(p.id, (h) => h.calls++);
       try {
-        const message = await chat(p, messages, tools, signal);
+        const usage: { tokensIn?: number; tokensOut?: number } = {};
+        let message: ChatMessage | undefined;
+        const models = [p.model, ...(p.fallbackModels ?? [])];
+        for (let i = 0; i < models.length; i++) {
+          try {
+            message = await chat(i ? { ...p, model: models[i]! } : p, messages, tools, signal, usage);
+            if (i) onNote(`${p.id}: ${models[0]} unavailable; answered by ${models[i]}`);
+            break;
+          } catch (me) {
+            // Overloaded / rate limited / slow on this model: try the provider's next model before leaving the provider.
+            const k = me instanceof ProviderError ? me.kind : '';
+            if (i < models.length - 1 && (k === 'server' || k === 'rate_limit' || k === 'timeout')) {
+              onNote(`${p.id}: ${models[i]} ${k}; switching to ${models[i + 1]}`);
+              continue;
+            }
+            throw me;
+          }
+        }
+        if (!message) throw new ProviderError('unknown', p.id, 'no model answered');
+        this.onStat?.(p.id, { t: t0, outcome: 'success', latencyMs: Date.now() - t0, ...usage });
         this.record(p.id, (h) => {
           h.status = 'ok';
           h.lastOkAt = Date.now();
           h.latencyMs = Date.now() - t0;
+          delete h.failingSince;
           delete h.holdUntil;
         });
         return { message, provider: p.id };
       } catch (e) {
         const err = e instanceof ProviderError ? e : new ProviderError('unknown', p.id, String((e as Error)?.message ?? e));
         if (err.kind === 'aborted') throw err;
+        this.onStat?.(p.id, { t: t0, outcome: err.kind === 'timeout' ? 'timeout' : 'error', latencyMs: Date.now() - t0 });
         this.fail(p.id, err);
         onNote(`${p.id}: ${err.kind} — ${oneLine(err.message, 100)}; trying next`);
         last = err;
@@ -222,6 +255,7 @@ export class Registry {
             h.checkedAt = Date.now();
             h.latencyMs = h.checkedAt - t0;
             h.lastOkAt = h.checkedAt;
+            delete h.failingSince;
             delete h.holdUntil;
           });
         } catch (x) {

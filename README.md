@@ -18,6 +18,18 @@ Then open http://127.0.0.1:4790.
 
 `npm run doctor` checks Node, git, gh, each engine, each provider key, plugin load errors, the configured roots and how many repos it found.
 
+## npm scripts
+
+| script | runs | what it does |
+| --- | --- | --- |
+| `npm run up` | `node src/cli.ts up` | start the runner and dashboard |
+| `npm run dev` | `node --watch src/cli.ts up` | same, restarting on source changes |
+| `npm run doctor` | `node src/cli.ts doctor` | check the environment (uses throwaway state, queues nothing) |
+| `npm test` | `node --test "test/*.test.ts"` | run the test suite |
+| `npm run typecheck` | `tsc -p .` | type-check the project |
+
+`package.json` also declares `autobots` as a bin pointing at `src/cli.ts`. There is no `npm run` script for `add`, `goal`, `tasks` or `scripts/import-keys.mjs`; run those with `node` as shown below.
+
 ## How a task flows
 
 1. **Intake.** A task comes from the dashboard or CLI (`manual`), a goal fan-out (`goal`), an unchecked `- [ ]` item in `TASKS.md`, `docs/TASKS.md` or `TODO.md` on the default branch (`file`), a failing GitHub Actions workflow (`ci`), or a scout (`scout`).
@@ -61,9 +73,9 @@ Each persona proposes up to two changes. Then every persona scores each proposal
 
 ## Providers
 
-Providers are OpenAI-compatible chat endpoints. The registry tries usable providers in priority order (lower runs first), and fails over on any error. A provider that fails is held for a time chosen by its error kind. `lmstudio` at priority 10 is the local model; hosted free tiers follow.
+Providers are OpenAI-compatible chat endpoints. The registry tries usable providers in priority order (lower runs first), and fails over on any error. A provider that fails is held for a time chosen by its error kind. `bionic` at priority 10 is the local model; hosted free tiers follow.
 
-Built-in providers: `lmstudio` (keyless, 127.0.0.1:1234), `groq`, `cerebras`, `nvidia`, `gemini`, `mistral`, `zai`, `openrouter`, `cloudflare`, `deepseek`, `github`.
+Built-in providers: `bionic` (keyless, `http://localhost:1235/v1` by default; override with the `BIONIC_BASE_URL` env var or `vars.BIONIC_BASE_URL` for `bionic` in `data/keys.json`), `groq`, `cerebras`, `nvidia`, `gemini`, `mistral`, `zai`, `openrouter`, `cloudflare`, `deepseek`, `github`.
 
 ### Giving a provider its key
 
@@ -75,7 +87,22 @@ Keys are read from, in order: environment variables (including `.env` in the pro
 }
 ```
 
-A provider is usable when all of its `vars` are present (unless it is `keyless`). The first var in `vars` is sent as the bearer token. The import script `scripts/import-keys.mjs` can copy keys from another file in the same format (see its header).
+A provider is usable when all of its `vars` are present (unless it is `keyless`). The first var in `vars` is sent as the bearer token. You can also put the variables in a `.env` file in the project root (`KEY=VALUE` lines; it never overrides a variable already set in the environment).
+
+To set keys in one step, you can use the import script. It reads a JSON file keyed by provider id, where each entry has a `vars` object:
+
+```json
+{
+  "groq": { "vars": { "GROQ_API_KEY": "..." }, "source": "...", "savedAtMs": 123 }
+}
+```
+
+```sh
+node scripts/import-keys.mjs <path-to-inference-keys.json>
+```
+
+It keeps only entries whose id is lowercase (`a-z0-9_-`) and whose variable names are uppercase (`A-Z0-9_`) with non-empty string values, then merges them into `data/keys.json` without removing existing entries for other providers. Key values are never printed; the script only shows provider ids and variable names.
+
 
 ### Writing a plugin
 
@@ -202,14 +229,7 @@ Each computer runs its own autobots. To see them together:
 
 1. On each computer, use the same token. Set it as an environment variable, `AUTOBOTS_TOKEN`, or as `token` in `data/config.json`.
 2. On the computers you want to reach remotely, set `"host": "0.0.0.0"`. This requires the token, and the server refuses to start without one.
-3. On each computer, list the others as `peers`:
-
-```json
-{
-  "host": "0.0.0.0",
-  "peers": [{ "name": "desktop", "url": "http://192.168.1.20:4790" }]
-}
-```
+3. Open the **Computers** tab and type the other computer's address (for example `192.168.1.20`) under "Add a computer". The name is filled in from that computer, the port defaults to 4790, and the shared token is used unless you say it differs. Use "Remove" on a card to drop one. The list is saved to `peers` in `data/config.json`, which you can still edit by hand: `{ "name", "url", "token"? }`.
 
 Peers are polled every 5 seconds through `GET /api/summary`, using the peer's token as a bearer token (set `token` on the peer entry if it differs). Their summaries appear in the dashboard. Their tasks are not copied.
 
@@ -264,6 +284,21 @@ Served on `cfg.host:cfg.port`. Routes marked *token* need the token (bearer head
 | POST | `/api/providers/:id/probe` | | check one provider now (token) |
 
 Errors return `{ "error": { "code", "message" } }`.
+
+## Troubleshooting
+
+- **`autobots is not running on port 4790. Start it with: npm run up`**: `add`, `goal` and `tasks` talk to the running server. Start it first, or check `--port`.
+- **`usage: autobots add <repo> "<what to do>"`** (or `goal`): the CLI needs both arguments. Quote the task text.
+- **`doctor` shows `FIX`**: read the line. Node must be 22 or newer, `git` and `gh` must be on PATH, `gh` must be signed in (`gh auth status`), and each engine line names what is unavailable.
+- **`provider <id>: ... (auth)` or `(quota)`** in `doctor`: the key is invalid, revoked or out of credit. `missing <VAR>` means that variable is not set in the environment, `.env` or `data/keys.json`.
+- **`plugin <file>: ...`**: a file in `data/plugins/` failed to load. Its error is shown here and in `/api/state`.
+- **`roots` or `0 repos found`**: the folders in `roots` do not exist, or contain no git clones two levels deep.
+- **`nothing importable in ...` or `not valid JSON` from `import-keys.mjs`**: each entry needs a `vars` object with string values. If `data/keys.json` itself is invalid, the script stops rather than overwrite it; fix or move that file and run again.
+- **`refusing to listen on <host> without a token`**: binding to anything other than `127.0.0.1` needs `AUTOBOTS_TOKEN` (or `token` in `data/config.json`).
+- **`bad_host` (403)**: the request's Host header is not loopback (`127.0.0.1`, `localhost` or `[::1]`). Open the dashboard at `http://127.0.0.1:<port>`.
+- **`csrf` (403)**: a POST was sent without the `x-autobots: 1` header. The dashboard sends it; custom scripts must add it.
+- **A task is `blocked`**: it hit `maxAttempts`. Check its log (`GET /api/tasks/:id/log`), then retry with `POST /api/tasks/:id/retry`.
+- **Screenshots missing**: a `preview` needs Edge or Chrome installed. A failed screenshot never fails the task.
 
 ## Development
 

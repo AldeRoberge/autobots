@@ -15,6 +15,13 @@ export const oneLine = (s: string, n = 120) => {
 
 /** Resolve an executable on PATH (honours PATHEXT on Windows). */
 export function which(cmd: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (cmd.includes('/') || cmd.includes('\\')) {
+    try {
+      return statSync(cmd).isFile() ? cmd : null;
+    } catch {
+      return null;
+    }
+  }
   const win = process.platform === 'win32';
   const exts = win ? (env.PATHEXT ?? '.EXE;.CMD;.BAT').split(';') : [''];
   for (const dir of (env.PATH ?? '').split(delimiter)) {

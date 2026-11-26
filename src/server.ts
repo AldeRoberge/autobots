@@ -1,10 +1,11 @@
-import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join, normalize, sep } from 'node:path';
 import { createGoal } from './brain.ts';
 import { PROJECT_ROOT } from './config.ts';
 import type { Runner } from './runner.ts';
+import { STATS_CAP, summarizeStats } from './store.ts';
 import type { Goal, Task } from './types.ts';
 import { now, oneLine } from './util.ts';
 
@@ -45,7 +46,8 @@ interface Summary {
 export function startServer(r: Runner): Promise<{ server: Server; port: number; close: () => Promise<void> }> {
   const { cfg, store } = r;
   if (cfg.host !== '127.0.0.1' && cfg.host !== 'localhost' && !cfg.token) return Promise.reject(new Error(`refusing to listen on ${cfg.host} without a token (set AUTOBOTS_TOKEN)`));
-  const peers = new Map<string, PeerInfo>(cfg.peers.map((p) => [p.name, { name: p.name, url: p.url.replace(/\/$/, ''), online: false }]));
+  const peerCfg = cfg.peers.map((p) => ({ ...p }));
+  const peers = new Map<string, PeerInfo>(peerCfg.map((p) => [p.name, { name: p.name, url: p.url.replace(/\/$/, ''), online: false }]));
   const clients = new Set<ServerResponse>();
   const fails = new Map<string, { n: number; at: number }>();
 
@@ -89,7 +91,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       ideas: store.state.ideas.slice(0, 40),
       repos: r.repos.map((x) => ({ name: x.name, defaultBranch: x.defaultBranch, deliver: x.deliver, github: x.github, hasOrigin: x.hasOrigin, preview: !!cfg.repos[x.name]?.preview, open: store.state.tasks.filter((t) => t.repo === x.name && ['inbox', 'queued', 'running'].includes(t.status)).length })),
       engines: r.engineStatus(),
-      providers: r.registry.list(),
+      providers: r.registry.list().map((p) => ({ ...p, stats: summarizeStats(store.state.providerStats?.[p.id], t0) })),
       pluginErrors: r.registry.loadErrors,
       activity: r.log.ring.slice(-120),
       computers: [{ name: cfg.name, self: true, online: true, seenAt: t0, data: summary() }, ...[...peers.values()].map((p) => ({ name: p.name, self: false, url: p.url, online: p.online, seenAt: p.seenAt, error: p.error, data: p.data }))],
@@ -115,14 +117,45 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
   }, 5000);
 
   // ── other computers: poll their /api/summary with the shared token ──
+  const fetchSummary = async (url: string, token?: string) => {
+    const t = token || cfg.token;
+    const res = await fetch(url + '/api/summary', { headers: t ? { authorization: `Bearer ${t}` } : {}, signal: AbortSignal.timeout(4000) });
+    if (res.status === 401) throw new Error('that computer uses a different token');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return (await res.json()) as Summary;
+  };
+  const savePeers = () => {
+    const f = join(cfg.home, 'config.json');
+    let file: Record<string, unknown> = {};
+    try {
+      if (existsSync(f)) file = JSON.parse(readFileSync(f, 'utf8'));
+    } catch {
+      throw new HttpError(500, 'config_unreadable', 'config.json is not valid JSON, so the list of computers could not be saved');
+    }
+    file.peers = peerCfg;
+    writeFileSync(f, JSON.stringify(file, null, 2) + '\n');
+  };
+  /** "192.168.1.20", "desktop:4790" or a full URL → a base URL (port defaults to 4790). */
+  const peerUrl = (raw: string) => {
+    let a = raw.trim();
+    if (!a) throw new HttpError(400, 'bad_peer', "type the other computer's address, e.g. 192.168.1.20");
+    if (!/^https?:\/\//i.test(a)) a = 'http://' + a;
+    let u: URL;
+    try {
+      u = new URL(a);
+    } catch {
+      throw new HttpError(400, 'bad_peer', `"${raw}" doesn't look like an address`);
+    }
+    if (!u.port && u.protocol === 'http:' && !/^http:\/\/[^/]+:\d+/i.test(a)) u.port = '4790';
+    return u.origin;
+  };
   const pollPeers = async () => {
     await Promise.all(
-      cfg.peers.map(async (p) => {
-        const info = peers.get(p.name)!;
+      peerCfg.map(async (p) => {
+        const info = peers.get(p.name);
+        if (!info) return;
         try {
-          const res = await fetch(info.url + '/api/summary', { headers: p.token ? { authorization: `Bearer ${p.token}` } : {}, signal: AbortSignal.timeout(4000) });
-          if (!res.ok) throw new Error(res.status === 401 ? 'wrong or missing token' : `HTTP ${res.status}`);
-          info.data = (await res.json()) as Summary;
+          info.data = await fetchSummary(info.url, p.token);
           info.online = true;
           info.seenAt = now();
           delete info.error;
@@ -134,8 +167,8 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     );
     push();
   };
-  const peerTimer = cfg.peers.length ? setInterval(() => void pollPeers(), 5000) : undefined;
-  if (peerTimer) void pollPeers();
+  const peerTimer = setInterval(() => void pollPeers(), 5000);
+  if (peerCfg.length) void pollPeers();
 
   // ── auth: one shared token, stored once in a long-lived cookie. No sign-in flow, no expiry. ──
   const tokenOk = (given: string) => {
@@ -161,9 +194,11 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       if (s.length > 200_000) throw new HttpError(413, 'too_large', 'request body too large');
     }
     try {
-      return s ? (JSON.parse(s) as Record<string, unknown>) : {};
+      const v: unknown = s ? JSON.parse(s) : {};
+      if (v === null || typeof v !== 'object' || Array.isArray(v)) throw new Error('not an object');
+      return v as Record<string, unknown>;
     } catch {
-      throw new HttpError(400, 'bad_json', 'request body is not valid JSON');
+      throw new HttpError(400, 'bad_json', 'request body must be valid JSON holding an object, e.g. {"repo": "name", "prompt": "..."}');
     }
   };
   const need = (id: string): Task => {
@@ -204,6 +239,11 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     if (req.method === 'GET') {
       if (path === '/api/state') return json(res, 200, view());
       if (path === '/api/summary') return json(res, 200, summary());
+      const ps = /^\/api\/providers\/([\w-]+)\/stats$/.exec(path);
+      if (ps) {
+        const log = store.state.providerStats?.[ps[1]!] ?? [];
+        return json(res, 200, { id: ps[1], cap: STATS_CAP, log, summary: summarizeStats(log, now()) });
+      }
       if (path === '/api/events') {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
         res.write(`retry: 2000\nevent: state\ndata: ${JSON.stringify(view())}\n\n`);
@@ -225,10 +265,10 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         if (!f.startsWith(join(cfg.home, 'evidence') + sep) || !existsSync(f)) throw new HttpError(404, 'not_found', 'no such screenshot');
         return file(res, f, 'public, max-age=86400');
       }
-      if (path.startsWith('/api/')) throw new HttpError(404, 'not_found', 'no such endpoint');
+      if (path.startsWith('/api/')) throw new HttpError(404, 'not_found', `no route for GET ${path}`);
       const rel = path === '/' ? 'index.html' : path.slice(1);
       const f = normalize(join(UI, rel));
-      if (!f.startsWith(UI + sep) || !existsSync(f) || !statSync(f).isFile()) throw new HttpError(404, 'not_found', 'not found');
+      if (!f.startsWith(UI + sep) || !existsSync(f) || !statSync(f).isFile()) throw new HttpError(404, 'not_found', `no route for GET ${path}`);
       return file(res, f);
     }
 
@@ -261,6 +301,35 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         store.mutate((s) => void (s.scouting = !!b.on));
         return json(res, 200, { scouting: store.state.scouting });
       }
+      if (path === '/api/peers') {
+        const url = peerUrl(String(b.url ?? ''));
+        const token = String(b.token ?? '').trim();
+        if ([...peers.values()].some((p) => p.url === url)) throw new HttpError(409, 'dup_peer', 'that computer is already in the list');
+        let data: Summary;
+        try {
+          data = await fetchSummary(url, token);
+        } catch (e) {
+          const why = String((e as Error).cause ?? (e as Error).message);
+          throw new HttpError(400, 'peer_unreachable', /different token/.test(why) ? why : `couldn't reach ${url}. Is autobots running there (listening on the network), and are both computers on the same network?`);
+        }
+        let name = String(b.name ?? '').trim() || data.name || new URL(url).hostname;
+        for (let i = 2; peers.has(name); i++) name = `${data.name || 'computer'} ${i}`;
+        peerCfg.push({ name, url, ...(token ? { token } : {}) });
+        peers.set(name, { name, url, online: true, seenAt: now(), data });
+        savePeers();
+        push();
+        return json(res, 201, { ok: true, name });
+      }
+      if (path === '/api/peers/remove') {
+        const name = String(b.name ?? '');
+        const i = peerCfg.findIndex((p) => p.name === name);
+        if (i < 0) throw new HttpError(404, 'no_such_peer', `no computer called "${name}"`);
+        peerCfg.splice(i, 1);
+        peers.delete(name);
+        savePeers();
+        push();
+        return json(res, 200, { ok: true });
+      }
       m = /^\/api\/providers\/([\w-]+)\/probe$/.exec(path);
       if (m) {
         await r.registry.probe(m[1]);
@@ -268,7 +337,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         return json(res, 200, { ok: true });
       }
     }
-    throw new HttpError(404, 'not_found', 'no such endpoint');
+    throw new HttpError(404, 'not_found', `no route for ${req.method} ${path}`);
   }
 
   const server = createServer((req, res) => {
@@ -291,7 +360,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         close: () =>
           new Promise<void>((done) => {
             clearInterval(beat);
-            if (peerTimer) clearInterval(peerTimer);
+            clearInterval(peerTimer);
             for (const c of clients) c.end();
             server.close(() => done());
             server.closeAllConnections();

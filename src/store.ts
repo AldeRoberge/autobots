@@ -1,7 +1,41 @@
 import { EventEmitter } from 'node:events';
 import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Activity, State, Task } from './types.ts';
+import type { Activity, ProviderStat, State, Task } from './types.ts';
+
+/** Max request-log entries kept per provider. */
+export const STATS_CAP = 500;
+const HOUR = 3_600_000;
+
+/** Compact view of a provider's log: totals plus `buckets` hourly buckets (oldest first) ending at `now`. */
+export function summarizeStats(log: ProviderStat[] = [], now = Date.now(), buckets = 24) {
+  const b = Array.from({ length: buckets }, () => ({ n: 0, ok: 0, latSum: 0, latN: 0, tokensIn: 0, tokensOut: 0 }));
+  let ok = 0, latSum = 0, latN = 0, tokensIn = 0, tokensOut = 0;
+  for (const s of log) {
+    if (s.outcome === 'success') { ok++; latSum += s.latencyMs; latN++; }
+    tokensIn += s.tokensIn ?? 0;
+    tokensOut += s.tokensOut ?? 0;
+    const i = buckets - 1 - Math.floor((now - s.t) / HOUR);
+    const x = b[i];
+    if (!x) continue;
+    x.n++;
+    if (s.outcome === 'success') { x.ok++; x.latSum += s.latencyMs; x.latN++; }
+    x.tokensIn += s.tokensIn ?? 0;
+    x.tokensOut += s.tokensOut ?? 0;
+  }
+  return {
+    total: log.length,
+    ok,
+    errors: log.filter((s) => s.outcome === 'error').length,
+    timeouts: log.filter((s) => s.outcome === 'timeout').length,
+    successRate: log.length ? ok / log.length : null,
+    avgLatencyMs: latN ? Math.round(latSum / latN) : null,
+    tokensIn,
+    tokensOut,
+    bucketMs: HOUR,
+    buckets: b.map((x) => ({ n: x.n, ok: x.ok, avgLatencyMs: x.latN ? Math.round(x.latSum / x.latN) : null, tokensIn: x.tokensIn, tokensOut: x.tokensOut })),
+  };
+}
 
 const empty = (): State => ({ v: 1, tasks: [], goals: [], ideas: [], paused: false, scouting: true, scoutedAt: {}, seen: {}, engineHold: {}, engineFails: {} });
 const KEEP_CLOSED = 300;
@@ -32,6 +66,16 @@ export class Store extends EventEmitter {
     this.prune();
     this.emit('change');
     this.timer ??= setTimeout(() => this.flush(), 150);
+  }
+
+  /** Append one request to a provider's log, dropping the oldest beyond STATS_CAP. */
+  recordStat(provider: string, stat: ProviderStat) {
+    this.mutate((s) => {
+      const all = (s.providerStats ??= {});
+      const log = (all[provider] ??= []);
+      log.push(stat);
+      if (log.length > STATS_CAP) log.splice(0, log.length - STATS_CAP);
+    });
   }
 
   flush() {

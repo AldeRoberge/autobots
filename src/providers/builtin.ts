@@ -3,11 +3,12 @@ import type { ProviderPlugin } from './types.ts';
 /** Built-in provider plugins. All speak the OpenAI chat-completions protocol. */
 export const builtin: ProviderPlugin[] = [
   {
-    id: 'lmstudio',
-    name: 'LM Studio (this computer)',
+    id: 'bionic',
+    name: 'Bionic (this computer)',
     vars: [],
     keyless: true,
-    baseUrl: 'http://127.0.0.1:1234/v1',
+    baseUrl: 'http://localhost:1235/v1',
+    urlVar: 'BIONIC_BASE_URL',
     model: 'local-model',
     priority: 10,
     limits: 'none (your hardware)',
@@ -48,6 +49,7 @@ export const builtin: ProviderPlugin[] = [
     vars: ['GEMINI_API_KEY'],
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     model: 'gemini-3.8-flash',
+    fallbackModels: ['gemini-2.5-flash', 'gemini-2.5-flash-lite'],
     priority: 50,
     limits: 'free tier on selected models',
     signup: 'https://aistudio.google.com/apikey',
@@ -70,6 +72,7 @@ export const builtin: ProviderPlugin[] = [
     model: 'glm-4.7-flash',
     priority: 55,
     limits: 'free flash model',
+    signup: 'https://z.ai/manage-apikey/apikey-list',
   },
   {
     id: 'openrouter',
@@ -90,6 +93,9 @@ export const builtin: ProviderPlugin[] = [
     model: '@cf/qwen/qwen2.5-coder-32b-instruct',
     priority: 65,
     limits: 'free daily neuron allowance',
+    signup: 'https://dash.cloudflare.com/profile/api-tokens',
+    // Workers AI's OpenAI-compat /v1/models rejects GET (405); the native model search is a free GET.
+    pingPath: '/../models/search?per_page=1',
   },
   {
     id: 'deepseek',
@@ -99,6 +105,7 @@ export const builtin: ProviderPlugin[] = [
     model: 'deepseek-chat',
     priority: 70,
     limits: 'paid, cheap',
+    signup: 'https://platform.deepseek.com/api_keys',
   },
   {
     id: 'github',
@@ -108,5 +115,6 @@ export const builtin: ProviderPlugin[] = [
     model: 'openai/gpt-4.1',
     priority: 75,
     limits: 'free tier with a GitHub token',
+    signup: 'https://github.com/settings/personal-access-tokens',
   },
 ];
