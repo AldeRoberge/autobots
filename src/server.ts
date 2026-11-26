@@ -93,6 +93,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       timing: stageAverages(store.state.tasks.flatMap((t) => t.attempts)),
       goals: store.state.goals.slice(0, 30).map(rollup),
       ideas: store.state.ideas.slice(0, 40),
+      scouts: r.council.live(),
       repos: r.repos.map((x) => ({ name: x.name, defaultBranch: x.defaultBranch, deliver: x.deliver, github: x.github, hasOrigin: x.hasOrigin, remote: x.remote, preview: !!cfg.repos[x.name]?.preview, open: store.state.tasks.filter((t) => t.repo === x.name && ['inbox', 'queued', 'running'].includes(t.status)).length })),
       engines: r.engineStatus(),
       providers: r.registry.list().map((p) => ({ ...p, stats: summarizeStats(store.state.providerStats?.[p.id], t0) })),

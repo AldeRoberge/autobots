@@ -476,13 +476,28 @@ function tasksView() {
   );
 }
 
+// What each scout is doing right now (or why none is running), replacing the static explainer.
+const SCOUT_STAGE = { reading: 'Reading', proposing: 'Proposing changes for', reviewing: 'Reviewing proposals for', picking: 'Picking the best idea for' };
+function scoutsNow() {
+  const sc = S.scouts;
+  if (!sc) return h('div', { class: 'grow' });
+  const live = !!sc.repo;
+  return h('div', { class: 'box grow scouts' },
+    h('div', { class: 'box-h' }, live ? spinner(12, 'Scouting') : h('span', { class: 'dot', style: 'margin:0' }), live ? [SCOUT_STAGE[sc.stage] || sc.stage, ' ', repoTag(sc.repo), h('span', { class: 'muted sm', style: 'font-weight:400' }, 'for ', when(sc.since, 'elapsed'))] : h('span', { style: 'font-weight:400' }, sc.waiting || 'Idle'), sc.repo ? null : sc.since ? h('span', { class: 'muted sm', style: 'margin-left:auto;font-weight:400' }, 'last pass ', when(sc.since)) : null),
+    sc.agents.map((a) => h('div', { class: 'row', style: 'align-items:center;padding:6px 16px' },
+      a.state === 'working' ? spinner(12, a.name + ' is working') : h('span', { class: `dot ${a.state === 'failed' ? 'error' : a.state === 'done' ? 'ok' : ''}`, style: 'margin:0' }),
+      h('b', { style: 'min-width:130px' }, a.name),
+      h('span', { class: `grow${a.state === 'failed' ? ' s-failed' : a.state === 'working' ? '' : ' muted'}` }, a.doing),
+      a.provider ? h('span', { class: 'label' }, a.provider) : null,
+      h('span', { class: 'muted sm' }, when(a.since, a.state === 'working' ? 'elapsed' : 'ago')))));
+}
 const IDEA_STATUS = { debating: ['active', 'Under review'], picked: ['delivered', 'Picked'], rejected: ['cancelled', 'Dropped'] };
 function ideasView() {
   const list = S.ideas.filter((i) => !view.repo || i.repo === view.repo);
   return h(
     'div',
     null,
-    h('div', { style: 'display:flex;align-items:center;gap:12px;margin-bottom:12px' }, h('p', { class: 'muted grow', style: 'margin:0' }, 'Scout agents read each repo, propose changes, review each other\'s proposals, and only the best, lowest-risk one becomes a task.'), h('button', { class: 'btn', onclick: () => act('/api/scout', { on: !S.computer.scouting }, S.computer.scouting ? 'Scouts paused' : 'Scouts resumed') }, S.computer.scouting ? 'Pause scouts' : 'Resume scouts')),
+    h('div', { style: 'display:flex;align-items:flex-start;gap:12px;margin-bottom:12px' }, scoutsNow(), h('button', { class: 'btn', onclick: () => act('/api/scout', { on: !S.computer.scouting }, S.computer.scouting ? 'Scouts paused' : 'Scouts resumed') }, S.computer.scouting ? 'Pause scouts' : 'Resume scouts')),
     S.ideas.length ? h('div', { style: 'display:flex;gap:8px;align-items:center;margin-bottom:12px' }, repoPicker(S.ideas)) : null,
     list.length
       ? h('div', { class: 'stack' }, list.map((i) => {
