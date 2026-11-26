@@ -8,6 +8,7 @@ import { PROJECT_ROOT } from './config.ts';
 import type { Runner } from './runner.ts';
 import { STATS_CAP, summarizeStats } from './store.ts';
 import { stageAverages } from './progress.ts';
+import { startPublisher } from './publish.ts';
 import type { Goal, Task } from './types.ts';
 import { now, oneLine } from './util.ts';
 
@@ -116,8 +117,15 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       for (const c of clients) c.write(frame);
     }, 250);
   };
-  store.on('change', push);
-  r.log.on('activity', push);
+  // ── the read-only copy at alderoberge.com/autobots (off unless publish.url and publish.token are set) ──
+  const publisher = startPublisher(cfg.publish, view, (msg) => r.log.add(msg.includes('could not') ? 'warn' : 'info', msg));
+  if (publisher) r.log.add('info', `publishing a read-only copy to ${cfg.publish.url}`);
+  const changed = () => {
+    push();
+    publisher?.poke();
+  };
+  store.on('change', changed);
+  r.log.on('activity', changed);
   const beat = setInterval(() => {
     push();
     for (const c of clients) c.write(': keepalive\n\n');
@@ -467,6 +475,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
           new Promise<void>((done) => {
             clearInterval(beat);
             clearInterval(peerTimer);
+            publisher?.stop();
             for (const c of clients) c.end();
             server.close(() => done());
             server.closeAllConnections();

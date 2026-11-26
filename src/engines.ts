@@ -86,12 +86,25 @@ export function claudeArgs(cfg: Config): string[] {
   return [...base, '--mcp-config', file, '--allowedTools', ...names.map((n) => `mcp__${n}`)];
 }
 
-/** Codex takes MCP servers as `-c` config overrides; JSON strings and arrays are valid TOML here. */
-function codexArgs(cfg: Config): string[] {
+/**
+ * A TOML value for a codex `-c key=value` override. Strings are TOML literal strings ('...') where possible:
+ * no double quotes and no escapes, so Windows paths survive the cmd.exe shim that runs codex.cmd, which strips
+ * double quotes (codex then read `args` as the bare string "[C:\\...,mcp,...]" and refused to start).
+ */
+export function tomlValue(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(tomlValue).join(',')}]`;
+  if (v && typeof v === 'object') return `{${Object.entries(v).map(([k, x]) => `${/^[A-Za-z0-9_-]+$/.test(k) ? k : tomlValue(k)}=${tomlValue(x)}`).join(',')}}`;
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+  const s = String(v ?? '');
+  return /['\r\n]/.test(s) ? JSON.stringify(s) : `'${s}'`;
+}
+
+/** Codex takes MCP servers as `-c` config overrides, written as TOML values. */
+export function codexArgs(cfg: Config): string[] {
   const out: string[] = [];
   for (const [name, s] of Object.entries(mcpServers(cfg))) {
-    out.push('-c', `mcp_servers.${name}.command=${JSON.stringify(s.command)}`, '-c', `mcp_servers.${name}.args=${JSON.stringify(s.args)}`);
-    if (s.env && Object.keys(s.env).length) out.push('-c', `mcp_servers.${name}.env=${JSON.stringify(s.env)}`);
+    out.push('-c', `mcp_servers.${name}.command=${tomlValue(s.command)}`, '-c', `mcp_servers.${name}.args=${tomlValue(s.args ?? [])}`);
+    if (s.env && Object.keys(s.env).length) out.push('-c', `mcp_servers.${name}.env=${tomlValue(s.env)}`);
   }
   return out;
 }

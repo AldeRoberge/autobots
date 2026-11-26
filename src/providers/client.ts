@@ -1,4 +1,4 @@
-import { oneLine } from '../util.ts';
+import { oneLine, replyText } from '../util.ts';
 import { ProviderError, type ChatMessage, type ErrorKind, type Resolved } from './types.ts';
 
 export function classify(status: number, body: string): ErrorKind {
@@ -38,13 +38,67 @@ async function call(p: Resolved, url: string, init: RequestInit, signal: AbortSi
   }
 }
 
+/** A readable message, error code and link from an error body (JSON or text). */
+export function readError(body: string): { message: string; code?: string; link?: string } {
+  let j: unknown;
+  try {
+    j = JSON.parse(body);
+  } catch {
+    const html = /<title>([^<]+)<\/title>/i.exec(body);
+    return { message: oneLine(html ? html[1]! : body, 200) };
+  }
+  const first = Array.isArray(j) ? j[0] : j;
+  const e = first && typeof first === 'object' ? ((first as Record<string, unknown>).error ?? first) : first;
+  const o = e && typeof e === 'object' ? (e as Record<string, unknown>) : {};
+  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+  const message = str(o.message) ?? str(o.detail) ?? str(o.error) ?? str(e) ?? str((first as Record<string, unknown>)?.message) ?? oneLine(body, 200);
+  const code = str(o.code) ?? str(o.type) ?? str(o.status);
+  const link = Object.entries(o).find(([k, v]) => /url|link/i.test(k) && typeof v === 'string' && /^https?:\/\//.test(v))?.[1] as string | undefined
+    ?? /https?:\/\/[^\s"'<>)]+/.exec(message)?.[0];
+  return { message: oneLine(message, 300), ...(code ? { code } : {}), ...(link ? { link } : {}) };
+}
+
 async function fail(p: Resolved, r: Response): Promise<never> {
   const body = await r.text().catch(() => '');
   const ra = retryAfter(r.headers);
-  throw new ProviderError(classify(r.status, body), p.id, `HTTP ${r.status}: ${oneLine(body, 160)}`, {
+  const e = readError(body);
+  throw new ProviderError(classify(r.status, body), p.id, `HTTP ${r.status}${e.code ? ' ' + e.code : ''}: ${e.message}`, {
     status: r.status,
     ...(ra !== undefined ? { retryAfterMs: ra } : {}),
+    ...(body ? { raw: body.slice(0, 2000) } : {}),
+    ...(e.link ? { link: e.link } : {}),
   });
+}
+
+/** One rate-limit window a provider reported in its response headers. */
+export interface QuotaWindow {
+  label: string;
+  remaining: number;
+  limit: number;
+  resetAt?: number;
+}
+// "1m30.5s", "45s", "250ms", plain seconds, or an epoch (s or ms).
+function resetIn(v: string | null, now: number): number | undefined {
+  if (!v) return undefined;
+  const n = Number(v);
+  if (Number.isFinite(n)) return n > 1e12 ? n : n > 1e9 ? n * 1000 : now + n * 1000;
+  let ms = 0;
+  for (const [, x, u] of v.matchAll(/([\d.]+)(ms|h|m|s)/g)) ms += Number(x) * (u === 'h' ? 3_600_000 : u === 'm' ? 60_000 : u === 's' ? 1000 : 1);
+  return ms ? now + ms : undefined;
+}
+/** Remaining/limit pairs from x-ratelimit-* headers (OpenAI, Groq, Cerebras, OpenRouter style). */
+export function readQuota(h: Headers, now = Date.now()): QuotaWindow[] {
+  const out: QuotaWindow[] = [];
+  const pairs: [string, string][] = [['requests', 'requests per minute'], ['tokens', 'tokens per minute'], ['requests-day', 'requests per day'], ['tokens-day', 'tokens per day'], ['', 'requests']];
+  for (const [k, label] of pairs) {
+    const sfx = k ? '-' + k : '';
+    const limit = Number(h.get('x-ratelimit-limit' + sfx));
+    const remaining = Number(h.get('x-ratelimit-remaining' + sfx));
+    if (!h.has('x-ratelimit-limit' + sfx) || !Number.isFinite(limit) || !Number.isFinite(remaining) || limit <= 0) continue;
+    const resetAt = resetIn(h.get('x-ratelimit-reset' + sfx), now);
+    out.push({ label, remaining, limit, ...(resetAt ? { resetAt } : {}) });
+  }
+  return out;
 }
 
 /** Every model id the server lists (GET /models). Throws ProviderError. */
@@ -82,7 +136,7 @@ export async function detectModel(p: Resolved, signal: AbortSignal): Promise<str
 }
 
 /** One chat completion. Throws ProviderError only. */
-export async function chat(p: Resolved, messages: ChatMessage[], tools: unknown[], signal: AbortSignal, usage?: { tokensIn?: number; tokensOut?: number }): Promise<ChatMessage> {
+export async function chat(p: Resolved, messages: ChatMessage[], tools: unknown[], signal: AbortSignal, usage?: { tokensIn?: number; tokensOut?: number; quota?: QuotaWindow[] }): Promise<ChatMessage> {
   if (p.autoModel) p = { ...p, model: await detectModel(p, signal) };
   const r = await call(
     p,
@@ -92,6 +146,10 @@ export async function chat(p: Resolved, messages: ChatMessage[], tools: unknown[
     120_000,
   );
   if (!r.ok) await fail(p, r);
+  if (usage) {
+    const q = readQuota(r.headers);
+    if (q.length) usage.quota = q;
+  }
   let j: { choices?: { message?: ChatMessage }[]; usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } };
   try {
     j = (await r.json()) as typeof j;
@@ -100,6 +158,8 @@ export async function chat(p: Resolved, messages: ChatMessage[], tools: unknown[
   }
   const m = j.choices?.[0]?.message;
   if (!m) throw new ProviderError('server', p.id, 'response had no choices');
+  // Some servers send content as a list of parts (text, thinking): everything downstream expects a string.
+  if (m.content != null && typeof m.content !== 'string') m.content = replyText(m.content);
   if (usage) {
     if (typeof j.usage?.prompt_tokens === 'number') usage.tokensIn = j.usage.prompt_tokens;
     if (typeof j.usage?.completion_tokens === 'number') usage.tokensOut = j.usage.completion_tokens;

@@ -4,7 +4,8 @@ import http from 'node:http';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { extractJson } from '../src/brain.ts';
+import { extractJson, extractList } from '../src/brain.ts';
+import { tomlValue } from '../src/engines.ts';
 import { chat, ping } from '../src/providers/client.ts';
 import { Registry } from '../src/providers/registry.ts';
 import { ProviderError, type Resolved } from '../src/providers/types.ts';
@@ -35,6 +36,8 @@ function route(res: http.ServerResponse, scenario: string, kind: string) {
       return send(res, 404, '{"error":"model not found"}');
     case 'hang':
       return; // never answers
+    case 'parts':
+      return send(res, 200, JSON.stringify({ choices: [{ message: { role: 'assistant', content: [{ type: 'thinking', thinking: '[0]' }, { type: 'text', text: '{"a":' }, { type: 'text', text: '1}' }] } }] }));
     case 'ok':
       return kind === 'models'
         ? send(res, 200, '{"data":[]}')
@@ -180,6 +183,11 @@ describe('provider HTTP errors', () => {
     assert.equal(e.kind, 'network');
   });
 
+  test('content sent as a list of parts arrives as one string', async () => {
+    const m = await chat(resolved(url('parts')), msgs, [], new AbortController().signal);
+    assert.equal(m.content, '{"a":1}');
+  });
+
   test('successful chat returns the assistant message', async () => {
     const m = await chat(resolved(url('ok')), msgs, [], new AbortController().signal);
     assert.equal(m.content, 'hi');
@@ -318,6 +326,50 @@ describe('extractJson', () => {
   test('throws when the JSON does not parse', () => {
     assert.throws(() => extractJson('{"a":'), /did not parse/);
   });
+
+  test('skips prose in brackets and <think> blocks', () => {
+    assert.deepEqual(extractJson('Proposal [0] is fine: {"applies":false,"reason":"x"}'), { applies: false, reason: 'x' });
+    assert.deepEqual(extractJson('<think>maybe {"applies":true}</think>{"applies":false}'), { applies: false });
+  });
+
+  test('reads content sent as a list of parts instead of a string', () => {
+    assert.deepEqual(extractJson([{ type: 'reasoning', text: '[1]' }, { type: 'text', text: '{"a":1}' }]), { a: 1 });
+  });
+});
+
+// The scouts' review step crashed with "extractJson is not a function or its return value is not iterable"
+// whenever a model wrapped its list in an object. Every shape a model picks must come back as a list.
+describe('extractList', () => {
+  const row = { i: 0, value: 7, risk: 2, effort: 3, comment: 'uses [brackets] and "quotes" {x}' };
+  test('a bare list, in prose or a fence', () => {
+    assert.deepEqual(extractList(`Scores for #0 and [1]:\n\`\`\`json\n${JSON.stringify([row])}\n\`\`\``, 'reviews'), [row]);
+  });
+  test('a list under the expected key or any single list field', () => {
+    assert.deepEqual(extractList(JSON.stringify({ reviews: [row] }), 'reviews'), [row]);
+    assert.deepEqual(extractList(JSON.stringify({ scores: [row] }), 'reviews'), [row]);
+    assert.deepEqual(extractList('{"ideas":[]}', 'ideas'), []);
+    assert.deepEqual(extractList('[]', 'ideas'), []);
+  });
+  test('one object, or several objects in a row', () => {
+    assert.deepEqual(extractList(JSON.stringify(row), 'reviews'), [row]);
+    assert.deepEqual(extractList('{"i":0}\n{"i":1}', 'reviews'), [{ i: 0 }, { i: 1 }]);
+  });
+  test('throws a clear error when there is nothing usable', () => {
+    assert.throws(() => extractList('no structured data here'), /no JSON/);
+    assert.throws(() => extractList('[1,2] {"a":'), /did not parse/);
+  });
+});
+
+// codex.cmd runs through cmd.exe on Windows, which strips double quotes: the MCP overrides must not rely on them.
+describe('tomlValue', () => {
+  test('writes Windows paths as literal strings, without double quotes', () => {
+    const v = tomlValue(['C:\\Users\\me\\autobots\\src\\cli.ts', 'mcp', '--home', 'C:\\Users\\me\\data']);
+    assert.equal(v, "['C:\\Users\\me\\autobots\\src\\cli.ts','mcp','--home','C:\\Users\\me\\data']");
+    assert.ok(!v.includes('"'));
+  });
+  test('tables, and strings a literal string cannot hold', () => {
+    assert.equal(tomlValue({ TOKEN: 'a', 'x.y': "it's" }), `{TOKEN='a','x.y'="it's"}`);
+  });
 });
 
 // ───────────────────────── (7) scanDiff ─────────────────────────
@@ -364,4 +416,21 @@ describe('scanDiff', () => {
     const r = scanDiff(diff(...HEADER, '+++const k = "AKIAABCDEFGHIJKLMNOP";'));
     assert.match(r ?? '', /secret/);
   });
+});
+
+test('readError turns a provider JSON error into a message, code and link', async () => {
+  const { readError } = await import('../src/providers/client.ts');
+  const e = readError('{"error":{"balance_units":0,"billing_portal_url":"https://cloud.sambanova.ai/plans/billing","code":"PAYMENT_METHOD_REQUIRED","message":"A payment method is required to use this model."}}');
+  assert.equal(e.message, 'A payment method is required to use this model.');
+  assert.equal(e.code, 'PAYMENT_METHOD_REQUIRED');
+  assert.equal(e.link, 'https://cloud.sambanova.ai/plans/billing');
+  assert.equal(readError('plain text').message, 'plain text');
+});
+
+test('readQuota reads x-ratelimit headers', async () => {
+  const { readQuota } = await import('../src/providers/client.ts');
+  const q = readQuota(new Headers({ 'x-ratelimit-limit-requests': '30', 'x-ratelimit-remaining-requests': '12', 'x-ratelimit-reset-requests': '1m30s', 'x-ratelimit-limit-tokens': '6000', 'x-ratelimit-remaining-tokens': '5000' }), 1000);
+  assert.equal(q.length, 2);
+  assert.deepEqual(q[0], { label: 'requests per minute', remaining: 12, limit: 30, resetAt: 91000 });
+  assert.equal(readQuota(new Headers({})).length, 0);
 });
