@@ -186,21 +186,41 @@ console.log('Dashboard started at http://127.0.0.1:4790');
       const { cfg, registry } = await boot();
       const runner = new Runner(cfg, new Store(mkdtempSync(join(tmpdir(), 'ab-doctor-'))), new Log(), registry); // throwaway state: doctor must not queue anything
       await runner.boot();
-      const ok = (b: boolean, s: string) => console.log(`${b ? 'ok  ' : 'FIX '} ${s}`);
-      ok(Number(process.versions.node.split('.')[0]) >= 22, `node ${process.versions.node}`);
-      ok(!!which('git'), 'git on PATH');
+      const report = (status: 'OK' | 'MISSING' | 'ERROR', requirement: 'required' | 'optional', detail: string, fix = '') => {
+        if (status !== 'OK' && requirement === 'required') process.exitCode = 1;
+        const line = `${status.padEnd(7)} [${requirement}] ${detail}${status === 'OK' ? '' : ` | Fix: ${fix}`}`;
+        console.log(line.replace(/\s*[\r\n]+\s*/g, ' '));
+      };
+      report(Number(process.versions.node.split('.')[0]) >= 22 ? 'OK' : 'ERROR', 'required', `node ${process.versions.node}`, 'Install Node 22.18 or newer.');
+      report(which('git') ? 'OK' : 'MISSING', 'required', 'git on PATH', 'Install Git and put it on PATH.');
       const gh = which('gh');
-      ok(!!gh, 'gh on PATH (CI tasks and pull requests)');
-      if (gh) ok((await run('gh', ['auth', 'status'], { timeoutMs: 15000 })).code === 0, 'gh signed in');
-      for (const [n, e] of runner.engines) ok(!e.unavailable(), `engine ${n}${e.unavailable() ? `: ${e.unavailable()}` : ''}`);
+      report(gh ? 'OK' : 'MISSING', 'optional', 'gh on PATH (CI tasks and pull requests)', 'Install GitHub CLI and put gh on PATH.');
+      if (gh) report((await run('gh', ['auth', 'status'], { timeoutMs: 15000 })).code === 0 ? 'OK' : 'ERROR', 'optional', 'gh authentication', 'Run gh auth login.');
+      for (const [name, engine] of runner.engines) {
+        const reason = engine.unavailable();
+        const command = reason?.match(/^`([^`]+)` is not installed/)?.[1];
+        const status = !reason ? 'OK' : /not installed|has no key|no provider has a key/.test(reason) ? 'MISSING' : 'ERROR';
+        report(status, 'optional',
+          `engine ${name}${reason ? `: ${reason}` : ''}`,
+          command ? `Install ${command} and put it on PATH.` : 'Configure a usable provider for this engine.');
+      }
       await runner.registry.probe();
-      for (const p of runner.registry.list()) ok(p.health.status === 'ok', `provider ${p.id}: ${p.health.status}${p.health.lastError ? ` (${p.health.lastError.kind})` : ''}${p.missing.length ? ` missing ${p.missing.join(',')}` : ''}`);
-      for (const e of runner.registry.loadErrors) ok(false, `plugin ${e.file}: ${e.message}`);
-      ok(cfg.roots.every((r) => existsSync(r)), `roots: ${cfg.roots.join(', ')}`);
-      ok(runner.repos.length > 0, `${runner.repos.length} repos found`);
-      ok(true, cfg.codeIndex ? 'code index and MCP tools on (disable with codeIndex: false)' : 'code index off');
-      console.log(`data: ${join(cfg.home)}`);
-      process.exit(0);
+      for (const p of runner.registry.list()) {
+        const { status, lastError } = p.health;
+        const fix = status === 'disabled' ? `Remove ${p.id} from disabledProviders in config.json to enable it.`
+          : status === 'no-key' ? `Set ${p.missing.join(', ')} in the environment, .env or data/keys.json.`
+          : lastError?.kind === 'auth' ? 'Check or replace the provider key.'
+          : lastError?.kind === 'quota' ? 'Check the provider quota and replenish credits.'
+          : 'Check the provider endpoint and configuration.';
+        report(status === 'ok' ? 'OK' : status === 'no-key' ? 'MISSING' : 'ERROR', 'optional',
+          `provider ${p.id}: ${status}${lastError ? ` (${lastError.kind})` : ''}`, fix);
+      }
+      for (const e of runner.registry.loadErrors) report('ERROR', 'optional', `plugin ${e.file}: ${e.message}`, 'Correct the plugin file.');
+      report(cfg.roots.every((r) => existsSync(r)) ? 'OK' : 'MISSING', 'required', `roots: ${cfg.roots.join(', ')}`, 'Set roots in config.json to existing directories.');
+      report(runner.repos.length > 0 ? 'OK' : 'MISSING', 'required', `${runner.repos.length} repos found`, 'Point roots at directories containing Git clones.');
+      report('OK', 'optional', cfg.codeIndex ? 'code index and MCP tools on' : 'code index off');
+      report('OK', 'optional', `data: ${cfg.home}`);
+      break;
     }
     default:
       usageError(`unknown command "${cmd}".`);

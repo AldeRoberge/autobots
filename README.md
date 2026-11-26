@@ -428,7 +428,7 @@ Errors return `{ "error": { "code", "message" } }`.
 
 - **`autobots is not running on port 4790. Start it with: npm run up`**: `add`, `goal` and `tasks` talk to the running server. Start it first, or check `--port`.
 - **`usage: autobots add <repo> "<what to do>"`** (or `goal`): the CLI needs both arguments. Quote the task text.
-- **`doctor` shows `FIX`**: read the line. Node must be 22 or newer, `git` and `gh` must be on PATH, `gh` must be signed in (`gh auth status`), and each engine line names what is unavailable.
+- **`doctor` shows `MISSING` or `ERROR`**: follow the fix on that line. Failures for Node, Git, configured roots, or repository discovery exit with code 1. Failures for GitHub CLI, individual engines, providers, and plugins are optional.
 - **`provider <id>: ... (auth)` or `(quota)`** in `doctor`: the key is invalid, revoked or out of credit. `missing <VAR>` means that variable is not set in the environment, `.env` or `data/keys.json`.
 - **`plugin <file>: ...`**: a file in `data/plugins/` failed to load. Its error is shown here and in `/api/state`.
 - **`roots` or `0 repos found`**: the folders in `roots` do not exist, or contain no git clones two levels deep.
