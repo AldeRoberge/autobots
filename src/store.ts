@@ -10,11 +10,12 @@ const HOUR = 3_600_000;
 /** Compact view of a provider's log: totals plus `buckets` hourly buckets (oldest first) ending at `now`. */
 export function summarizeStats(log: ProviderStat[] = [], now = Date.now(), buckets = 24) {
   const b = Array.from({ length: buckets }, () => ({ n: 0, ok: 0, latSum: 0, latN: 0, tokensIn: 0, tokensOut: 0 }));
-  let ok = 0, latSum = 0, latN = 0, tokensIn = 0, tokensOut = 0;
+  let ok = 0, latSum = 0, latN = 0, tokensIn = 0, tokensOut = 0, tokensEst = 0;
   for (const s of log) {
     if (s.outcome === 'success') { ok++; latSum += s.latencyMs; latN++; }
     tokensIn += s.tokensIn ?? 0;
     tokensOut += s.tokensOut ?? 0;
+    if (s.tokensEst) tokensEst += (s.tokensIn ?? 0) + (s.tokensOut ?? 0);
     const i = buckets - 1 - Math.floor((now - s.t) / HOUR);
     const x = b[i];
     if (!x) continue;
@@ -32,6 +33,8 @@ export function summarizeStats(log: ProviderStat[] = [], now = Date.now(), bucke
     avgLatencyMs: latN ? Math.round(latSum / latN) : null,
     tokensIn,
     tokensOut,
+    /** How many of tokensIn + tokensOut were estimated because the provider did not report them. */
+    tokensEst,
     bucketMs: HOUR,
     buckets: b.map((x) => ({ n: x.n, ok: x.ok, avgLatencyMs: x.latN ? Math.round(x.latSum / x.latN) : null, tokensIn: x.tokensIn, tokensOut: x.tokensOut })),
   };

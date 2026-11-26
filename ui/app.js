@@ -815,6 +815,9 @@ function providerStatsView(st, pid = '') {
   const tok = st.tokensIn + st.tokensOut;
   const inPct = tok ? Math.round((100 * st.tokensIn) / tok) : 0;
   const perReq = Math.round(tok / st.total);
+  // Some or all token counts were estimated (the provider did not report them): mark every figure built on them.
+  const est = st.tokensEst > 0;
+  const tl = est ? '~' : '';
 
   const tiles = [
     statTile(pid, 'requests', {
@@ -844,13 +847,13 @@ function providerStatsView(st, pid = '') {
       rows: st.avgLatencyMs != null ? [`Average: ${st.avgLatencyMs.toLocaleString()} ms`, 'Lower is faster. A few seconds is normal for a long answer.'] : null,
     }),
     statTile(pid, 'tokens', {
-      label: 'Tokens',
-      value: compact(tok),
-      sub: `${compact(st.tokensIn)} in · ${compact(st.tokensOut)} out`,
+      label: est ? 'Tokens (est.)' : 'Tokens',
+      value: tl + compact(tok),
+      sub: `${tl}${compact(st.tokensIn)} in · ${tl}${compact(st.tokensOut)} out`,
       bar: tok ? [[inPct, 'in'], [100 - inPct, 'out']] : null,
       spark: sparkline(b.map((x) => x.tokensIn + x.tokensOut), `Tokens (in + out) per hour`, { min: 0 }),
-      explain: 'Tokens are the small pieces of text a model reads and writes; they are what providers bill and limit. "In" is what we sent (your request plus code context). "Out" is what the model wrote back. Fewer tokens is cheaper and faster.',
-      rows: tok ? [`In: ${st.tokensIn.toLocaleString()} tokens (${inPct}%)`, `Out: ${st.tokensOut.toLocaleString()} tokens (${100 - inPct}%)`, `About ${perReq.toLocaleString()} tokens per call`] : ['No token counts reported by this provider yet.'],
+      explain: 'Tokens are the small pieces of text a model reads and writes; they are what providers bill and limit. "In" is what we sent (your request plus code context). "Out" is what the model wrote back. Fewer tokens is cheaper and faster.' + (est ? ' Numbers marked ~ are estimates: this provider does not report token counts, so they are worked out from the text at about 4 characters per token.' : ''),
+      rows: tok ? [`In: ${tl}${st.tokensIn.toLocaleString()} tokens (${inPct}%)`, `Out: ${tl}${st.tokensOut.toLocaleString()} tokens (${100 - inPct}%)`, `About ${tl}${perReq.toLocaleString()} tokens per call`, ...(est ? [st.tokensEst >= tok ? 'All estimated (~4 characters per token)' : `~${compact(st.tokensEst)} of these estimated, the rest reported by the provider`] : [])] : ['No token counts yet. New calls are estimated when the provider does not report them.'],
     }),
   ];
   return h('div', { class: 'provider-stats' },
@@ -1028,16 +1031,18 @@ function prettyError(err, holdUntil) {
     raw && raw !== msg ? h('details', { class: 'raw' }, h('summary', { class: 'muted sm' }, 'Show raw error'), h('pre', { class: 'log mono' }, raw), copyBtn(() => raw)) : null);
 }
 
-// Spending: how much of the provider's quota is left, from its rate-limit headers.
+// Spending: how much of the provider's quota is left. Measured from its rate-limit headers when it sends them;
+// otherwise the server's estimate (calls counted here against published limits), always labelled "~… (est.)".
 function spendBar(p) {
   const q = p.health.quota;
   const w = q?.windows?.length ? [...q.windows].sort((a, b) => a.remaining / a.limit - b.remaining / b.limit)[0] : null;
-  const pct = q?.exhausted ? 0 : w ? Math.max(0, Math.min(100, Math.round((100 * w.remaining) / w.limit))) : null;
-  const tip = q?.windows?.map((x) => `${x.remaining.toLocaleString()} of ${x.limit.toLocaleString()} ${x.label} left${x.resetAt ? ', resets ' + new Date(x.resetAt).toLocaleTimeString() : ''}`).join('\n') || '';
-  const text = q?.exhausted ? 'none left (out of credit)' : w ? `${pct}% left · ${w.remaining.toLocaleString()} of ${w.limit.toLocaleString()} ${w.label}` : p.health.status === 'no-key' ? 'no key' : 'unknown (provider does not report it)';
+  const est = !q?.exhausted && !w && p.health.status !== 'no-key' ? p.spendEstimate : null;
+  const pct = q?.exhausted ? 0 : w ? Math.max(0, Math.min(100, Math.round((100 * w.remaining) / w.limit))) : est ? est.pct : null;
+  const tip = q?.windows?.map((x) => `${x.remaining.toLocaleString()} of ${x.limit.toLocaleString()} ${x.label} left${x.resetAt ? ', resets ' + new Date(x.resetAt).toLocaleTimeString() : ''}`).join('\n') || est?.tip || '';
+  const text = q?.exhausted ? 'none left (out of credit)' : w ? `${pct}% left · ${w.remaining.toLocaleString()} of ${w.limit.toLocaleString()} ${w.label}` : p.health.status === 'no-key' ? 'no key' : est ? est.text : 'not used yet';
   return h('div', { class: 'spend', title: tip || 'Read from the rate-limit headers of the last answer. Most free tiers report per-minute limits only.' },
     h('span', { class: 'muted sm', style: 'min-width:62px' }, 'Spending'),
-    h('div', { class: `bar${pct == null ? ' unk' : ''}` }, h('i', { class: pct != null && pct < 15 ? 'low' : pct != null && pct < 40 ? 'mid' : '', style: `width:${pct ?? 0}%` })),
+    h('div', { class: `bar${pct == null ? ' unk' : ''}${est ? ' est' : ''}` }, h('i', { class: pct != null && pct < 15 ? 'low' : pct != null && pct < 40 ? 'mid' : '', style: `width:${pct ?? 0}%` })),
     h('span', { class: 'muted sm spend-t' }, text));
 }
 

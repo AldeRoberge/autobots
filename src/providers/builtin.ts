@@ -38,6 +38,7 @@ export const builtin: ProviderPlugin[] = [
     model: 'openai/gpt-oss-120b',
     priority: 40,
     limits: 'free tier, per-minute and per-day limits',
+    quota: { requestsPerMinute: 30, requestsPerDay: 1000, tokensPerMinute: 8000, tokensPerDay: 200_000 },
     signup: 'https://console.groq.com/keys',
   },
   {
@@ -48,6 +49,7 @@ export const builtin: ProviderPlugin[] = [
     model: 'gpt-oss-120b',
     priority: 42,
     limits: 'free tier',
+    quota: { requestsPerMinute: 30, requestsPerDay: 14_400, tokensPerDay: 1_000_000 },
     signup: 'https://cloud.cerebras.ai',
   },
   {
@@ -58,6 +60,7 @@ export const builtin: ProviderPlugin[] = [
     model: 'nvidia/nemotron-3-ultra-550b-a55b',
     priority: 45,
     limits: 'free with Developer Program, rate-limited per model',
+    quota: { requestsPerMinute: 40 },
     signup: 'https://build.nvidia.com/settings/api-keys',
   },
   {
@@ -69,6 +72,7 @@ export const builtin: ProviderPlugin[] = [
     fallbackModels: ['gemini-2.5-flash', 'gemini-2.5-flash-lite'],
     priority: 50,
     limits: 'free tier on selected models',
+    quota: { requestsPerMinute: 10, requestsPerDay: 250 },
     signup: 'https://aistudio.google.com/apikey',
   },
   {
@@ -79,6 +83,7 @@ export const builtin: ProviderPlugin[] = [
     model: 'codestral-latest',
     priority: 52,
     limits: 'free experiment tier',
+    quota: { requestsPerMinute: 60 },
     signup: 'https://console.mistral.ai/api-keys',
   },
   {
