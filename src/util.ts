@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
+import type { ProjectSwitch, State } from './types.ts';
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export const now = () => Date.now();
@@ -162,4 +163,12 @@ export function repoRank(order: readonly string[] | undefined, name: string): nu
 export function sortByOrder<T extends { name: string }>(items: readonly T[], order: readonly string[] | undefined): T[] {
   if (!order?.length) return [...items];
   return [...items].sort((a, b) => repoRank(order, a.name) - repoRank(order, b.name));
+}
+
+/** Every per-project switch, in the order the Projects tab shows them. */
+export const PROJECT_SWITCHES: readonly ProjectSwitch[] = ['ideas', 'goals', 'files', 'ci', 'run'];
+
+/** Whether `name` has switch `key` on. Everything is on until it is turned off. */
+export function projectOn(state: Pick<State, 'projects'>, name: string, key: ProjectSwitch): boolean {
+  return state.projects?.[name]?.[key] !== false;
 }

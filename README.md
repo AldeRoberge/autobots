@@ -70,6 +70,18 @@ The **Projects** tab lists every project autobots found. Drag a project by its h
 - Pickers and lists of projects follow your order.
 - Until you set an order, projects are listed A to Z and nothing changes. A project found later is marked "new" and sits below the ones you placed. A project that is missing from disk for a while keeps its place. "Reset to A to Z" (or `POST /api/repos/order` with `{ "order": null }`) forgets the order.
 
+## Per-project switches
+
+Under each project on the **Projects** tab, five switches choose what autobots does there on its own. All are on by default. They are saved in `data/state.json` under `projects`, which only records the switches you turned off (for example `{ "Chess": { "ideas": false } }`), so they survive reloads and restarts. `POST /api/repos/switch` with `{ "repo": "Chess", "key": "ideas", "on": false }` does the same.
+
+| Switch | Key | When off |
+| --- | --- | --- |
+| Ideas | `ideas` | Scouts skip the project: no ideas, no scout tasks. A pass already running for it queues nothing. `repos.<name>.scout: false` in the config still works and shows the switch locked. |
+| Goals | `goals` | New goals list the project as skipped ("goals are turned off for this project") and never plan it. |
+| Task files | `files` | Its `TASKS.md`, `docs/TASKS.md` and `TODO.md` are not read. Items are picked up once it is back on. |
+| CI fixes | `ci` | A failing workflow on its default branch does not become a fix task. Locked when the project has no GitHub origin or CI is off in the config. |
+| Run tasks | `run` | The project is paused: its queued tasks wait ("waiting: this project is paused"), running ones finish, and you can still add tasks. |
+
 ## Scouts and debate
 
 When scouting is on (default), idle repos are read by three personas who think like the people using the project:

@@ -414,6 +414,26 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
 .proj-row .meta { overflow-wrap: anywhere; min-width: 0; }
 .proj-row .meta > * { min-width: 0; }
 .proj-row .label { line-height: 18px; }
+/* Per-project switches: small pills, each with its own little track, so on and off read at a glance. */
+.proj-row { flex-wrap: wrap; row-gap: 0; }
+/* Its own line under the project, lined up with the name (grip + rank + gaps to the left). */
+.proj-switches { display: flex; flex-wrap: wrap; gap: 6px; flex-basis: 100%; margin: 2px 0 0 72px; }
+.proj-list.ro .proj-switches { margin-left: 34px; }
+.sw { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px 0 5px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--muted); font: 500 12px/1 var(--sans); cursor: pointer; transition: background .12s ease, border-color .12s ease, color .12s ease; }
+.sw:hover { border-color: var(--muted); color: var(--fg); }
+.sw.on:hover { border-color: var(--accent); }
+.sw:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.sw-track { position: relative; flex: none; width: 22px; height: 12px; border-radius: 999px; background: var(--border); transition: background .14s ease; }
+.sw-knob { position: absolute; top: 2px; left: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); box-shadow: 0 1px 1px #0003; transition: transform .14s ease; }
+.sw.on { color: var(--fg); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: var(--accent-bg); }
+.sw.on .sw-track { background: var(--accent); }
+.sw.on .sw-knob { transform: translateX(10px); background: #fff; }
+.sw:disabled { cursor: default; }
+.sw:disabled:hover { border-color: var(--border); color: var(--muted); }
+.sw.on:disabled:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); color: var(--fg); }
+.sw.locked { opacity: .55; border-style: dashed; cursor: help; }
+.label.paused { color: var(--attn); border-color: color-mix(in srgb, var(--attn) 50%, transparent); }
+.proj-row.paused .rank, .proj-row.paused .proj-title .repo { opacity: .6; }
 .empty-t { font-weight: 600; color: var(--fg); }
 .empty p { line-height: 1.5; }
 @media (max-width: 640px) {
@@ -429,8 +449,10 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
   /* 40px tap areas; negative vertical margins keep the row height unchanged */
   .grip { width: 40px; height: 40px; margin: -8px 0 -8px -6px; }
   .proj-acts .btn { width: 40px; height: 40px; padding: 0; justify-content: center; margin: -8px 0; }
+  .proj-switches { margin-left: 68px; } .proj-list.ro .proj-switches { margin-left: 28px; }
+  .sw { height: 30px; padding: 0 11px 0 7px; }
 }
-@media (prefers-reduced-motion: reduce) { .proj-row { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .proj-row, .sw, .sw-track, .sw-knob { transition: none; } }
 
 /* polish: task details drawer */
 .drawer .dtags { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; min-width: 0; }
@@ -471,3 +493,4 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
   .row-note { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   .row-acts { flex: 1 1 0; min-width: 0; margin-left: 26px; justify-content: flex-start; }
 }
+.ideas-off { margin: 0 0 12px; }
