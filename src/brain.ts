@@ -321,8 +321,9 @@ export class Council {
     this.stage(repo.name, 'proposing');
     const known = [...r.store.state.ideas.filter((i) => i.repo === repo.name).map((i) => i.title), ...r.store.state.tasks.filter((t) => t.repo === repo.name).map((t) => t.title)].slice(-25);
 
-    // 1. propose
-    const proposals: { by: number; p: Proposal }[] = [];
+    // 1. propose. Each persona's ideas are saved as soon as it replies, so the Ideas list matches
+    // the "proposed N ideas" status instead of staying empty until the slowest persona is done.
+    const ideas: Idea[] = [];
     await Promise.all(
       PERSONAS.map(async (pe, i) => {
         this.set(pe.name, 'working', `looking for ${pe.name === 'UX designer' ? 'user experience' : pe.name === 'Power user' ? 'quality-of-life' : 'feature'} ideas in ${repo.name}`);
@@ -334,8 +335,29 @@ export class Council {
             signal,
             i,
           );
-          let n = 0;
-          for (const p of extractList<Proposal>(text, 'ideas').slice(0, 2)) if (p.title && p.prompt) (proposals.push({ by: i, p }), n++);
+          const mine: Idea[] = extractList<Proposal>(text, 'ideas')
+            .slice(0, 2)
+            .filter((p) => p.title && p.prompt)
+            .map((p) => ({
+              id: newId(),
+              repo: repo.name,
+              title: oneLine(p.title, 90),
+              prompt: p.prompt,
+              proposedBy: pe.name,
+              created: now(),
+              status: 'debating',
+              opinions: [{ agent: pe.name, provider: '', text: p.why ?? 'proposed' }],
+            }));
+          // Some ideas are refused outright, before anyone spends a review on them.
+          for (const idea of mine) {
+            const why = riskyIdea(`${idea.title}\n${idea.prompt}`) ?? humanIdea(`${idea.title}\n${idea.prompt}`) ?? choreIdea(idea.title);
+            if (!why) continue;
+            idea.status = 'rejected';
+            idea.opinions.push({ agent: 'Safety rule', provider: '', text: `Rejected: ${why}.` });
+          }
+          ideas.push(...mine);
+          if (mine.length) r.store.mutate((s) => void s.ideas.unshift(...mine));
+          const n = mine.length;
           this.set(pe.name, 'done', n ? `proposed ${n} idea${n > 1 ? 's' : ''} for ${repo.name}` : `found nothing worth doing in ${repo.name}`, provider);
         } catch (e) {
           this.set(pe.name, 'failed', `could not propose for ${repo.name}: ${oneLine(String((e as Error).message), 80)}`);
@@ -343,30 +365,10 @@ export class Council {
         }
       }),
     );
-    if (!proposals.length) {
+    if (!ideas.length) {
       r.log.add('info', `scouts found nothing worth doing in ${repo.name}`);
       return null;
     }
-    const ideas: Idea[] = proposals.map(({ by, p }) => ({
-      id: newId(),
-      repo: repo.name,
-      title: oneLine(p.title, 90),
-      prompt: p.prompt,
-      proposedBy: PERSONAS[by]!.name,
-      created: now(),
-      status: 'debating',
-      opinions: [{ agent: PERSONAS[by]!.name, provider: '', text: p.why ?? 'proposed', }],
-    }));
-    r.store.mutate((s) => void s.ideas.unshift(...ideas));
-    // Some ideas are refused outright, before anyone spends a review on them.
-    r.store.mutate(() => {
-      for (const idea of ideas) {
-        const why = riskyIdea(`${idea.title}\n${idea.prompt}`) ?? humanIdea(`${idea.title}\n${idea.prompt}`) ?? choreIdea(idea.title);
-        if (!why) continue;
-        idea.status = 'rejected';
-        idea.opinions.push({ agent: 'Safety rule', provider: '', text: `Rejected: ${why}.` });
-      }
-    });
     const live = ideas.filter((i) => i.status === 'debating');
     if (!live.length) {
       r.log.add('info', `scouts' ideas for ${repo.name} were all refused by the safety rules`);
