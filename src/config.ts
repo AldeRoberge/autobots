@@ -29,6 +29,7 @@ export interface RepoConfig {
 export interface ScoutConfig {
   repoHours: number;
   gapMin: number;
+  /** Scout tasks per rolling 24 hours. A safety cap: 0 stops new scout tasks, and values above SCOUT_MAX_PER_DAY_CEILING are clamped to it. */
   maxPerDay: number;
   autoQueue: boolean;
 }
@@ -65,7 +66,20 @@ export interface Config {
   codeIndex: boolean;
   /** Extra MCP servers (name → how to start it) handed to the claude and codex engines. */
   mcpServers: Record<string, McpServerConfig>;
+  /** Push a read-only copy of the dashboard to the hosted Worker (alderoberge.com/autobots). Empty url = off. */
+  publish: PublishConfig;
 }
+export interface PublishConfig {
+  /** The Worker's base URL, e.g. https://alderoberge.com/autobots. Env AUTOBOTS_PUBLISH_URL. */
+  url: string;
+  /** The Worker's INGEST_TOKEN. Env AUTOBOTS_PUBLISH_TOKEN. */
+  token: string;
+  /** Shortest gap between two pushes. */
+  minGapMs: number;
+}
+
+/** The highest `scout.maxPerDay` a config file can set, so a typo cannot let scouts run unbounded. */
+export const SCOUT_MAX_PER_DAY_CEILING = 500;
 
 export const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -74,6 +88,8 @@ type Partialish = Partial<Omit<Config, 'engines'>> & {
   verifyTimeoutMinutes?: number;
   pollSeconds?: number;
   engines?: Partial<Config['engines']>;
+  publish?: Partial<PublishConfig> & { minGapSeconds?: number };
+  scout?: Partial<ScoutConfig>;
 };
 
 export function defaults(home: string): Config {
@@ -92,16 +108,17 @@ export function defaults(home: string): Config {
     autoqueue: true,
     ci: true,
     port: 4790,
-    scout: { repoHours: 6, gapMin: 10, maxPerDay: 12, autoQueue: true },
+    scout: { repoHours: 6, gapMin: 10, maxPerDay: 30, autoQueue: true },
     name: hostname(),
     host: '127.0.0.1',
     token: process.env.AUTOBOTS_TOKEN ?? '',
     peers: [],
     disabledProviders: [],
-    engines: { order: ['claude', 'codex', 'bionic', 'api'], custom: {} },
+    engines: { order: ['claude', 'codex', 'lmlink', 'bionic', 'api'], custom: {} },
     repos: {},
     codeIndex: true,
     mcpServers: {},
+    publish: { url: process.env.AUTOBOTS_PUBLISH_URL ?? '', token: process.env.AUTOBOTS_PUBLISH_TOKEN ?? '', minGapMs: 2 * 60_000 },
   };
 }
 
@@ -135,7 +152,12 @@ export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT
     autoqueue: m.autoqueue ?? base.autoqueue,
     ci: m.ci ?? base.ci,
     port: typeof m.port === 'number' && m.port >= 0 ? m.port : base.port,
-    scout: { ...base.scout, ...(m.scout ?? {}) },
+    scout: {
+      repoHours: num(m.scout?.repoHours, base.scout.repoHours, 0),
+      gapMin: num(m.scout?.gapMin, base.scout.gapMin, 0),
+      maxPerDay: Math.min(Math.floor(num(m.scout?.maxPerDay, base.scout.maxPerDay, 0)), SCOUT_MAX_PER_DAY_CEILING),
+      autoQueue: typeof m.scout?.autoQueue === 'boolean' ? m.scout.autoQueue : base.scout.autoQueue,
+    },
     name: m.name || base.name,
     host: m.host || base.host,
     token: m.token || base.token,
@@ -147,6 +169,12 @@ export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT
     },
     repos: m.repos ?? {},
     codeIndex: m.codeIndex ?? base.codeIndex,
+    publish: {
+      url: (typeof m.publish?.url === 'string' && m.publish.url ? m.publish.url : base.publish.url).replace(/\/+$/, ''),
+      token: typeof m.publish?.token === 'string' && m.publish.token ? m.publish.token : base.publish.token,
+      // Workers KV free plan allows 1,000 writes a day, so never push more often than once a minute.
+      minGapMs: Math.max(60, num(m.publish?.minGapSeconds, base.publish.minGapMs / 1000)) * 1000,
+    },
     mcpServers: Object.fromEntries(
       Object.entries(m.mcpServers ?? {}).filter(([n, s]) => /^[\w-]+$/.test(n) && s && typeof s.command === 'string' && Array.isArray(s.args ?? [])).map(([n, s]) => [n, { ...s, args: s.args ?? [] }]),
     ),

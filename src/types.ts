@@ -162,9 +162,31 @@ export interface State {
   seen: Record<string, number>;
   engineHold: Record<string, { until: number; reason: string }>;
   engineFails: Record<string, number>;
+  /**
+   * Project names in the priority order you set by hand, top first. Unset or empty = A to Z.
+   * Higher projects are scheduled first among tasks of the same priority, and scouted first.
+   * Projects not listed (found after the order was set) come after the listed ones, A to Z.
+   */
+  repoOrder?: string[];
+  /**
+   * Per-project switches, by project name. Every switch is on unless it is stored here as false,
+   * so projects never touched (and state files from before this existed) keep working as before.
+   */
+  projects?: Record<string, ProjectSwitches>;
   /** Per-provider request log, newest last, capped per provider (see Store.recordStat). */
   providerStats?: Record<string, ProviderStat[]>;
 }
+
+/**
+ * What autobots may do on its own in one project:
+ * - ideas: scouts propose ideas for it (and pick one into a task)
+ * - goals: goals typed in the chat box are planned for it
+ * - files: unchecked items in its task files become tasks
+ * - ci: a failing CI workflow on its default branch becomes a fix task
+ * - run: its queued tasks start (off = the project is paused; running tasks finish)
+ */
+export type ProjectSwitch = 'ideas' | 'goals' | 'files' | 'ci' | 'run';
+export type ProjectSwitches = Partial<Record<ProjectSwitch, boolean>>;
 
 export interface ProviderStat {
   t: number;
@@ -172,6 +194,8 @@ export interface ProviderStat {
   latencyMs: number;
   tokensIn?: number;
   tokensOut?: number;
+  /** The provider did not report token counts, so these were estimated from the text sent and received. */
+  tokensEst?: true;
 }
 
 export interface Activity {

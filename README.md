@@ -61,6 +61,27 @@ A goal is one request for all repos. `POST /api/goals` (or `node src/cli.ts goal
 
 The API accepts the request. The bundled `ui/index.html` does not yet include a chat box, so for now use the CLI or the API.
 
+## Project priority
+
+The **Projects** tab lists every project autobots found. Drag a project by its handle, use the arrow buttons, or focus a handle and press ↑, ↓, Home or End to put the projects in the order you care about. The order is saved in `data/state.json` (`repoOrder`), so it is the same in every browser and survives restarts.
+
+- Among queued tasks of the same priority, tasks for higher projects start first. Task priority still comes first.
+- When several projects are due for scouting, the highest one is scouted first.
+- Pickers and lists of projects follow your order.
+- Until you set an order, projects are listed A to Z and nothing changes. A project found later is marked "new" and sits below the ones you placed. A project that is missing from disk for a while keeps its place. "Reset to A to Z" (or `POST /api/repos/order` with `{ "order": null }`) forgets the order.
+
+## Per-project switches
+
+On the **Projects** tab, the table has one column per switch; five switches per project choose what autobots does there on its own. All are on by default. They are saved in `data/state.json` under `projects`, which only records the switches you turned off (for example `{ "Chess": { "ideas": false } }`), so they survive reloads and restarts. `POST /api/repos/switch` with `{ "repo": "Chess", "key": "ideas", "on": false }` does the same.
+
+| Switch | Key | When off |
+| --- | --- | --- |
+| Ideas | `ideas` | Scouts skip the project: no ideas, no scout tasks. A pass already running for it queues nothing. `repos.<name>.scout: false` in the config still works and shows the switch locked. |
+| Goals | `goals` | New goals list the project as skipped ("goals are turned off for this project") and never plan it. |
+| Task files | `files` | Its `TASKS.md`, `docs/TASKS.md` and `TODO.md` are not read. Items are picked up once it is back on. |
+| CI fixes | `ci` | A failing workflow on its default branch does not become a fix task. Locked when the project has no GitHub origin or CI is off in the config. |
+| Run tasks | `run` | The project is paused: its queued tasks wait ("waiting: this project is paused"), running ones finish, and you can still add tasks. |
+
 ## Scouts and debate
 
 When scouting is on (default), idle repos are read by three personas who think like the people using the project:
@@ -79,9 +100,28 @@ Then every persona scores each remaining proposal it did not write on value, ris
 
 ## Providers
 
-Providers are OpenAI-compatible chat endpoints. The registry tries usable providers in priority order (lower runs first), and fails over on any error. A provider that fails is held for a time chosen by its error kind. `bionic` at priority 10 is the local model; hosted free tiers follow.
+Providers are OpenAI-compatible chat endpoints. The registry tries usable providers in priority order (lower runs first), and fails over on any error. A provider that fails is held for a time chosen by its error kind. `lmlink` at priority 8 is the 4090's model through Bionic and LM Link, `bionic` at priority 10 is the local model; hosted free tiers follow.
 
-Built-in providers: `bionic` (keyless, `http://localhost:1235/v1` by default; override with the `BIONIC_BASE_URL` env var or `vars.BIONIC_BASE_URL` for `bionic` in `data/keys.json`; it uses whichever model the local server has loaded, or the one you name with `BIONIC_MODEL`), `groq`, `cerebras`, `nvidia`, `gemini`, `mistral`, `zai`, `openrouter`, `cloudflare`, `deepseek`, `sambanova`, `vercel`, `llm7`.
+Built-in providers: `lmlink` (see below), `bionic` (keyless, `http://localhost:1235/v1` by default; override with the `BIONIC_BASE_URL` env var or `vars.BIONIC_BASE_URL` for `bionic` in `data/keys.json`; it uses whichever model the local server has loaded, or the one you name with `BIONIC_MODEL`), `groq`, `cerebras`, `nvidia`, `gemini`, `mistral`, `zai`, `openrouter`, `cloudflare`, `deepseek`, `sambanova`, `vercel`, `llm7`.
+
+### LM Link (the 4090)
+
+`lmlink` runs the model on the 4090 computer through Bionic. LM Link joins your computers, and Bionic's local model API (Settings > Local Model API > Local API Server) answers for all of them, so `lmlink` talks to the same Bionic server as `bionic` (`http://localhost:1235/v1`). The difference is the model: `bionic` uses whatever this computer has loaded, while `lmlink` always asks for the 4090's model, and Bionic routes the request over LM Link. There is a matching `lmlink` engine, which runs autobots' agent loop on that model only. It comes before `bionic` in the default engine order.
+
+Nothing needs to be set if the defaults match. To change them, use `.env`, the environment, or `data/keys.json`:
+
+| variable | default | what it is |
+| --- | --- | --- |
+| `LMLINK_MODEL` | `qwen/qwen3.8-27b` | the model on the 4090, as Bionic lists it at `/v1/models` |
+| `LMLINK_BASE_URL` | `BIONIC_BASE_URL`, else `http://localhost:1235/v1` | Bionic's OpenAI-compatible endpoint |
+
+```json
+{
+  "lmlink": { "vars": { "LMLINK_MODEL": "qwen/qwen3.8-27b" } }
+}
+```
+
+You can also pick the model from the dashboard. If your `data/config.json` already sets `engines.order`, add `"lmlink"` to it to use the engine.
 
 ### Giving a provider its key
 
@@ -213,10 +253,11 @@ Optional. Every field has a default; bad values fall back to the default. `data/
 | `codeIndex` | `true` | index all repos and give every engine the code search tools |
 | `mcpServers` | `{}` | extra MCP servers for `claude` and `codex`: `{ "name": { "command", "args", "env"? } }` |
 | `disabledProviders` | `[]` | provider ids to leave alone |
+| `publish` | `{ "url": "", "token": "", "minGapSeconds": 120 }` (or env `AUTOBOTS_PUBLISH_URL`, `AUTOBOTS_PUBLISH_TOKEN`) | push a read-only copy of the dashboard to the hosted Worker; see [Hosted copy](#hosted-copy-alderobergecomautobots) |
 | `engines` | `{ "order": ["claude","codex","bionic","api"], "custom": {} }` | engine order and custom engines; `bionic` runs only on the local model, `api` fails over across all providers |
 | `scout.repoHours` | `6` | minimum hours between scout passes on one repo |
 | `scout.gapMin` | `10` | minimum minutes between any two scout passes |
-| `scout.maxPerDay` | `12` | scout tasks per rolling 24 hours |
+| `scout.maxPerDay` | `30` | scout tasks per rolling 24 hours; a safety cap: `0` stops new scout tasks, values above `500` are clamped |
 | `scout.autoQueue` | `true` | queue the picked scout task; `false` leaves it in the inbox |
 | `repos` | `{}` | per-repo settings, keyed by repo name (see below) |
 
@@ -299,6 +340,30 @@ Peers are polled every 5 seconds through `GET /api/summary`, using the peer's to
 
 There is no sign-in flow. A browser gives the token once by posting it to `POST /api/login`, which sets an HttpOnly `ab_token` cookie that lasts a year.
 
+## Hosted copy: alderoberge.com/autobots
+
+A read-only copy of the dashboard is served at **https://alderoberge.com/autobots**, the same way management's dashboard is served at `/management`: a Cloudflare Worker (`worker/`) on the route `alderoberge.com/autobots*`, while the rest of the domain stays on Firebase Hosting.
+
+- **What it shows.** The runner on your computer pushes its `/api/state` to `PUT /autobots/ingest` with a bearer token (`src/publish.ts`), on changes and at least every 5 minutes, never more often than every 2 minutes (Workers KV allows 1,000 writes a day on the free plan). Other computers' LAN addresses are removed first. The Worker keeps the last push in KV and the page reloads it every 30 seconds. The banner says how old the copy is.
+- **What it cannot do.** Every write (new task, pause, retry, chat) answers 403, and task logs and screenshots stay on your computer. Make changes from the local dashboard.
+- **Who can open it.** Google sign-in, only accounts in `ALLOWED_EMAILS` (code copied from management, cookie `autobots_session`, 7 days), with Cloudflare Access in front as a second lock. The UI files themselves are only served after sign-in.
+- **The UI is the same files** (`ui/`), served as Worker static assets. They use relative paths, so they work at `/` locally and under `/autobots/` hosted.
+
+Deploy or update (Windows PowerShell, from the repo root; resumable, skips what is done):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\deploy-worker.ps1
+```
+
+It signs in to Cloudflare if needed, creates the `SNAPSHOT` KV namespace (writes its id into `worker/wrangler.toml`; commit it), deploys, sets the secrets (`INGEST_TOKEN` and `SESSION_SECRET` generated; Google client id and secret read from your downloaded `client_secret*.json` or typed; `ALLOWED_EMAILS` typed), and saves `publish.url` and `publish.token` in `data/config.json`. Restart autobots afterwards so it starts pushing. `-DryRun` changes nothing, `-Rotate` sets the secrets again.
+
+Once, by hand:
+
+1. Google console, the OAuth client (management's client is fine): add the redirect URI `https://alderoberge.com/autobots/auth/callback`.
+2. Cloudflare Zero Trust, Access: a self-hosted application for `alderoberge.com/autobots` and `/autobots/*` that allows only you, plus a **Bypass** policy for `/autobots/ingest` (the Worker still requires `INGEST_TOKEN` there).
+
+After a UI change, run the script again (or `npx wrangler deploy` in `worker/`) to update the hosted files.
+
 ## Running 24/7 on Windows
 
 Run it at logon with Task Scheduler. From PowerShell, in the autobots folder:
@@ -348,6 +413,7 @@ Served on `cfg.host:cfg.port`. Routes marked *token* need the token (bearer head
 | POST | `/api/tasks/:id/merge` | | merge a task delivered to a branch or pull request, then deploy it (token) |
 | POST | `/api/tasks/:id/deploy` | | deploy a merged task again (token) |
 | POST | `/api/inbox/approve` | `{ "repo"? }` | queue every inbox task, or those of one repo (token) |
+| POST | `/api/repos/order` | `{ "order": ["name", ...] }` or `{ "order": null }` | set the project priority order, top first, or go back to A to Z |
 | POST | `/api/runner` | `{ "paused": boolean }` | pause or resume the runner (token) |
 | POST | `/api/scout` | `{ "on": boolean }` | turn scouting on or off (token) |
 | POST | `/api/providers/:id/probe` | | check one provider now (token) |

@@ -114,6 +114,10 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
       }
       const add = ['worktree', 'add', '--force', '--no-track', '-B', branch, wt, base];
       if ((await gitRaw(repo.path, add)).code !== 0) {
+        // An add that was cut short (disk full, killed mid-checkout) leaves its registration locked ("initializing"),
+        // which plain prune keeps and which blocks the branch forever. A doubled --force removes even a locked one.
+        await gitRaw(repo.path, ['worktree', 'remove', '--force', '--force', wt]);
+        rmSync(wt, { recursive: true, force: true });
         await git(repo.path, ['worktree', 'prune']);
         await git(repo.path, add);
       }
