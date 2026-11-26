@@ -615,7 +615,7 @@ function startDrag(e, row, list) {
   grip.addEventListener('pointercancel', end);
 }
 
-// What autobots may do on its own in each project. Every switch is on until you turn it off;
+// What autobots may do on its own in each project. Every switch is on until you turn it off (Merge follows the config file's `deliver`);
 // the runner keeps them in state.json, next to the order. Keys match ProjectSwitch in src/types.ts.
 const SWITCHES = [
   ['ideas', 'Ideas', 'Generate ideas: scouts propose changes for this project and queue the best one'],
@@ -623,8 +623,9 @@ const SWITCHES = [
   ['files', 'Task files', 'Unchecked items in this project’s task files become tasks'],
   ['ci', 'CI fixes', 'A failing CI workflow, or checks that already fail on the default branch, become a fix task'],
   ['run', 'Run tasks', 'Queued tasks start. Off pauses the project: tasks wait, running ones finish'],
+  ['merge', 'Merge', 'Merge to main: a finished task is merged into the default branch as the last step, only once its checks pass. Off, or whenever checks are missing or failing, the merge conflicts or there is no default branch to merge into, the change waits on its own branch'],
 ];
-const SWITCH_SAID = { ideas: 'Idea generation', goals: 'Goal planning', files: 'Task files', ci: 'CI fixes', run: 'Running tasks' };
+const SWITCH_SAID = { ideas: 'Idea generation', goals: 'Goal planning', files: 'Task files', ci: 'CI fixes', run: 'Running tasks', merge: 'Merge to main' };
 const switchOn = (r, k) => r.switches?.[k] !== false;
 
 /** Flip one switch: show it at once, then tell the runner; put it back if the runner says no. */
@@ -690,7 +691,7 @@ function projectsView() {
         h('div', { class: 'proj-title' }, repoTag(r.name), S.manualOrder && !r.ranked ? h('span', { class: 'label', title: 'Found after you set the order. It sits below your placed projects until you move it.' }, 'new') : null, paused ? h('span', { class: 'label paused', title: 'Run tasks is off: queued tasks for this project wait until you turn it back on' }, 'Paused') : null),
         h('div', { class: 'meta' },
           h('span', null, r.remote || (r.hasOrigin ? 'origin' : 'local only')),
-          h('span', { class: 'deliver' }, { merge: 'merges when checks pass', pr: 'opens pull requests', branch: 'keeps a local branch' }[r.deliver] || r.deliver),
+          h('span', { class: 'deliver' }, !r.hasOrigin ? 'keeps a local branch (no origin)' : { merge: 'merges to ' + (r.defaultBranch || 'main') + ' when checks pass', pr: 'opens pull requests', branch: 'keeps a local branch' }[r.deliver] || r.deliver),
           r.open ? h('a', { href: '#tasks', onclick: (e) => (e.preventDefault(), showRepo(r.name)) }, `${r.open} open task${r.open === 1 ? '' : 's'}`) : h('span', null, 'no open tasks'))),
       switchCells(r, ro),
       ro ? null : h('div', { class: 'proj-acts' },

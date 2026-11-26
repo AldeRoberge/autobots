@@ -48,7 +48,7 @@ A failed attempt is retried with the failure details in the prompt, up to `maxAt
 ## Safety rules
 
 - **Your checkout is never touched.** Work happens in a separate worktree. autobots fetches from `origin`, adds and removes its own `autobots/<id>` branches, and never changes your working tree.
-- **Merge only when checks passed.** Straight to the default branch only when the repo has checks and they passed. Repos with no checks get a pull request (GitHub repos with `gh`) or a local branch instead.
+- **Merge only when checks passed.** Straight to the default branch only when the repo has checks and they passed, and never with a forced push. Everything else (no checks, failing checks the base already has, a conflict, no default branch) is kept on a local branch.
 - **Repos without an origin** deliver to a local branch.
 - **Re-verifies after rebasing.** Before pushing, the branch is rebased onto the newest default branch. If the base moved, the checks run again. A rebase conflict ends that attempt as `conflict`, which counts toward `maxAttempts`, and the task is retried from the latest base. Protected-branch rejections fall back to a pull request.
 - **Delivery is serialised per repo**, so two attempts cannot race each other's push.
@@ -74,7 +74,7 @@ The **Projects** tab lists every project autobots found. Drag a project by its h
 
 ## Per-project switches
 
-On the **Projects** tab, the table has one column per switch; five switches per project choose what autobots does there on its own. All are on by default. They are saved in `data/state.json` under `projects`, which only records the switches you turned off (for example `{ "Chess": { "ideas": false } }`), so they survive reloads and restarts. `POST /api/repos/switch` with `{ "repo": "Chess", "key": "ideas", "on": false }` does the same.
+On the **Projects** tab, the table has one column per switch; six switches per project choose what autobots does there on its own. All are on by default, except **Merge**, which starts from the config file's `deliver` (on for `merge`, the default; off for `pr` or `branch`). They are saved in `data/state.json` under `projects`, which only records switches you set away from their default (for example `{ "Chess": { "ideas": false, "merge": true } }`), so they survive reloads and restarts. `POST /api/repos/switch` with `{ "repo": "Chess", "key": "ideas", "on": false }` does the same.
 
 | Switch | Key | When off |
 | --- | --- | --- |
@@ -83,6 +83,7 @@ On the **Projects** tab, the table has one column per switch; five switches per 
 | Task files | `files` | Its `TASKS.md`, `docs/TASKS.md` and `TODO.md` are not read. Items are picked up once it is back on. |
 | CI fixes | `ci` | A failing workflow on its default branch does not become a fix task. Locked when the project has no GitHub origin or CI is off in the config. |
 | Run tasks | `run` | The project is paused: its queued tasks wait ("waiting: this project is paused"), running ones finish, and you can still add tasks. |
+| Merge | `merge` | Finished tasks are not merged to the default branch: they are delivered the way the config's `deliver` says, or kept on a local `autobots/<id>` branch when that is `merge`. On, merging is the last step of a task and happens only once its checks pass (see [Merge, deploy and fix](#merge-deploy-and-fix)). |
 
 ## Scouts and debate
 
@@ -236,7 +237,7 @@ Optional. Every field has a default; bad values fall back to the default. `data/
 | field | default | meaning |
 | --- | --- | --- |
 | `roots` | the folder that contains autobots | folders scanned for git clones (two levels deep) |
-| `deliver` | `"merge"` | default delivery: `merge`, `pr` or `branch` |
+| `deliver` | `"merge"` | default delivery: `merge`, `pr` or `branch`; sets where each project's **Merge** switch starts, and what a project does with the switch off |
 | `concurrency` | `8` | attempts running at once (max 64) |
 | `perRepo` | `4` | attempts running at once in one repo (max 16); merges to the default branch are still one at a time per repo |
 | `planners` | `8` | repos a goal is planned for at once (max 32) |
@@ -296,7 +297,7 @@ Runtime files, all in `data/` (gitignored): `config.json`, `keys.json`, `state.j
 
 ## Merge, deploy and fix
 
-**Merge.** With `deliver: "merge"`, a change whose checks passed is pushed to the default branch. A task delivered to a branch or pull request can be merged later with **Merge to main** in its drawer (`POST /api/tasks/:id/merge`): a pull request is squash-merged on GitHub; a branch is rebased onto the newest default branch, checked again and pushed. Merged tasks carry `merged: { commit, at, branch, by, how }`.
+**Merge.** With a project's **Merge** switch on (the default when `deliver` is `"merge"`), merging is the last step of a task: once its checks pass, the change is rebased onto the newest default branch (and checked again if that moved) and pushed there, never forced. It stays on its local `autobots/<id>` branch instead, at the commit that passed, when the repo has no checks, when its checks already fail on the default branch, when it conflicts with newer work, when the checks fail on top of the newer default branch, when origin has no default branch, or when the push keeps failing. A protected default branch gets a pull request (GitHub repos with `gh`) or the branch. Failing checks are never delivered at all: the task is retried or blocked. A task delivered to a branch or pull request can be merged later with **Merge to main** in its drawer (`POST /api/tasks/:id/merge`): a pull request is squash-merged on GitHub; a branch is rebased onto the newest default branch, checked again and pushed. Merged tasks carry `merged: { commit, at, branch, by, how }`.
 
 **Deploy.** Set `repos.<name>.deploy` and every merge of that repo is deployed and watched:
 

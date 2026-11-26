@@ -85,7 +85,7 @@ describe('per-project switches', () => {
   it('starts with every switch on, and stores nothing for them', async () => {
     await runner.refresh();
     const s = await state();
-    for (const r of s.repos) assert.deepEqual(r.switches, { ideas: true, goals: true, files: true, ci: true, run: true }, r.name);
+    for (const r of s.repos) assert.deepEqual(r.switches, { ideas: true, goals: true, files: true, ci: true, run: true, merge: true }, r.name);
     runner.store.flush();
     assert.equal(onDisk().projects, undefined);
   });
@@ -111,8 +111,8 @@ describe('per-project switches', () => {
     runner.store.flush();
     const again = await boot(base, root);
     await again.refresh();
-    assert.deepEqual(again.projectSwitches('gamma'), { ideas: true, goals: false, files: true, ci: false, run: true });
-    assert.deepEqual(again.projectSwitches('alpha'), { ideas: true, goals: true, files: true, ci: true, run: true });
+    assert.deepEqual(again.projectSwitches('gamma'), { ideas: true, goals: false, files: true, ci: false, run: true, merge: true });
+    assert.deepEqual(again.projectSwitches('alpha'), { ideas: true, goals: true, files: true, ci: true, run: true, merge: true });
     await flip({ repo: 'gamma', key: 'goals', on: true });
     await flip({ repo: 'gamma', key: 'ci', on: true });
   });
