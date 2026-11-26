@@ -290,6 +290,8 @@ const badge = (s) => h('span', { class: `st s-${s}` }, ico(s, s === 'running' ||
 const task = (id) => S.tasks.find((t) => t.id === id);
 // A delivered task says how it landed: merged into the default branch, a pull request, or a branch.
 function taskBadge(t) {
+  // t.merged is recorded when a change reaches the default branch (by autobots or by the Merge button).
+  if (t.merged) return h('span', { class: 'st s-delivered merged', title: `Merged into ${t.merged.branch || 'main'}${t.merged.commit ? ' as ' + t.merged.commit.slice(0, 7) : ''}${t.merged.by === 'you' ? ' by you' : ''}` }, ico('done', '', 12), 'Merged');
   if (t.status !== 'delivered') return badge(t.status);
   const a = [...t.attempts].reverse().find((x) => x.outcome === 'delivered');
   const base = S?.repos?.find((r) => r.name === t.repo)?.defaultBranch || 'main';
