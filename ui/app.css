@@ -347,3 +347,43 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
 /* Model dropdown */
 .model-line { display: flex; flex-direction: column; gap: 2px; }
 .model-select { width: 100%; max-width: 100%; padding: 4px 6px; background: var(--subtle); color: inherit; border: 1px solid var(--border); border-radius: 6px; }
+
+/* polish: task details drawer */
+.drawer .dtags { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; min-width: 0; }
+.drawer .dtags .grow { min-width: 0; }
+.drawer .dact { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.drawer .dact .btn { min-height: 34px; }
+.drawer .dnote { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 4px; }
+.drawer .db > h3 { margin: 22px 0 8px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.drawer .db > h3:first-child { margin-top: 0; }
+.drawer .dempty { font-size: 13px; padding: 8px 0; }
+.drawer .meta { overflow-wrap: anywhere; }
+.drawer .prompt { overflow-wrap: anywhere; }
+.drawer .tl { overflow-wrap: anywhere; min-width: 0; }
+@media (max-width: 600px) {
+  .drawer .dact .btn { flex: 1 1 calc(50% - 8px); justify-content: center; }
+  .drawer .dact .btn.primary:only-child { flex-basis: 100%; }
+}
+
+/* polish: status labels, badges, header pill and banners */
+.st { min-height: 20px; vertical-align: middle; box-sizing: border-box; }
+.st.s-inbox, .st.s-cancelled, .st.s-skipped, .st.s-planning { background: var(--subtle); border-color: var(--border); }
+.st.s-attention, .st.s-error { background: #f8514922; }
+.st.s-inbox, .st.s-cancelled, .st.s-skipped, .st.s-planning { color: var(--muted); }
+.st svg { flex: none; }
+.meta .s-ok, .meta .s-failed, .meta .s-attention { font-weight: 600; }
+.bn { line-height: 1.4; }
+@media (max-width: 480px) {
+  .bn { padding: 8px 12px; }
+  .st { font-size: 11px; padding: 0 7px; }
+}
+
+/* polish: task list */
+.row-ico { flex: none; display: inline-flex; align-items: center; height: 20px; }
+.row-note { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .row[data-task] { gap: 10px; flex-wrap: wrap; }
+  .row[data-task] > .grow { flex: 1 1 calc(100% - 26px); }
+  .row-note { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .row-acts { flex: 1 1 0; min-width: 0; margin-left: 26px; justify-content: flex-start; }
+}
