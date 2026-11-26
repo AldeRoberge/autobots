@@ -25,6 +25,10 @@ export interface AssistantReply {
   provider?: string;
   providerName?: string;
   model?: string;
+  tokensIn?: number;
+  tokensOut?: number;
+  latencyMs?: number;
+  attempts?: number;
 }
 
 const KINDS: ActionKind[] = ['retry', 'retry_with_prompt', 'retry_with_engine', 'approve', 'cancel', 'probe_provider', 'resume_runner'];
@@ -123,9 +127,9 @@ export async function askAssistant(r: Runner, t: Task, turns: ChatTurn[], signal
   const history = turns.slice(-12).map((m) => ({ role: m.role, content: tail(m.content, 4000) }));
   if (!history.length || history.at(-1)!.role !== 'user') throw new Error('say what you want to ask');
   const messages: ChatMessage[] = [{ role: 'system', content: `${SYSTEM}\n\n${taskContext(r, t)}` }, ...history];
-  const { message, provider, providerName, model } = await r.registry.chat(messages, [], signal);
+  const { message, provider, providerName, model, tokensIn, tokensOut, latencyMs, attempts } = await r.registry.chat(messages, [], signal);
   const { reply, actions } = parse(message.content ?? '');
-  return { reply: reply || 'No answer came back. Try again.', actions: validActions(r, t, actions), provider, providerName, model };
+  return { reply: reply || 'No answer came back. Try again.', actions: validActions(r, t, actions), provider, providerName, model, tokensIn, tokensOut, latencyMs, attempts };
 }
 
 /** The question the UI sends automatically when a task is opened, so the explanation is already there. */

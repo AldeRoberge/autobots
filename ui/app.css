@@ -184,6 +184,16 @@ summary { cursor: pointer; list-style: none; display: flex; gap: 10px; align-ite
 /* debate */
 .op { border-left: 3px solid var(--border); padding: 4px 12px; margin: 6px 0 6px 16px; }
 .score { font-family: var(--mono); font-size: 12px; display: inline-flex; gap: 8px; color: var(--muted); }
+.metric { border: 1px solid; border-radius: 999px; padding: 0 8px; line-height: 18px; white-space: nowrap; }
+.metric.m-ok { color: var(--success); border-color: #3fb95066; background: #3fb95015; }
+.metric.m-warn { color: var(--attn); border-color: #d2992266; background: #d2992215; }
+.metric.m-bad { color: var(--danger); border-color: #f8514966; background: #f8514915; }
+.metric.m-muted { color: var(--muted); border-color: var(--border); }
+.label.prov-0 { color: #58a6ff; border-color: #58a6ff66; background: #58a6ff15; }
+.label.prov-1 { color: #a371f7; border-color: #a371f766; background: #a371f715; }
+.label.prov-2 { color: #39c5cf; border-color: #39c5cf66; background: #39c5cf15; }
+.label.prov-3 { color: #db61a2; border-color: #db61a266; background: #db61a215; }
+.label.prov-4 { color: #ff9e64; border-color: #ff9e6466; background: #ff9e6415; }
 
 /* drawer */
 .scrim { position: fixed; inset: 0; background: #0108; opacity: 0; pointer-events: none; transition: opacity .15s; z-index: 30; } .scrim.on { opacity: 1; pointer-events: auto; }

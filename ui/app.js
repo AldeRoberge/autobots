@@ -285,6 +285,11 @@ let lostAt = null; // when the event stream last dropped (null while connected)
 let lastOkAt = 0; // last time a state update arrived
 const openKeys = new Set();
 const STATUS = { inbox: 'Inbox', queued: 'Queued', running: 'Running', delivered: 'Delivered', blocked: 'Blocked', cancelled: 'Cancelled', planning: 'Planning', active: 'In progress', done: 'Done', attention: 'Needs you', failed: 'Failed', skipped: 'Skipped', error: 'Error' };
+// Colour helpers for idea-opinion pills. Each provider gets a stable hue; each score gets a tier.
+const providerHue = (p) => { let x = 0; for (const c of String(p)) x = (x * 31 + c.charCodeAt(0)) >>> 0; return x % 5; };
+// Tier a 1-10 score: `invert` = lower is better (risk, effort). Middle values read as warn.
+const tier = (v, invert) => { const x = Number(v); if (!Number.isFinite(x)) return 'muted'; const good = invert ? x <= 3 : x >= 7; const bad = invert ? x >= 7 : x <= 3; return good ? 'ok' : bad ? 'bad' : 'warn'; };
+const metric = (k, v, invert) => h('span', { class: `metric m-${tier(v, invert)}` }, `${k} ${v ?? '–'}`);
 const badge = (s) => h('span', { class: `st s-${s}` }, ico(s, s === 'running' || s === 'planning' ? 'spin' : '', 12), STATUS[s] || s);
 const task = (id) => S.tasks.find((t) => t.id === id);
 const isOpen = (t) => ['inbox', 'queued', 'running'].includes(t.status);
@@ -448,7 +453,7 @@ function ideasView() {
           const d = h('details', { class: 'box', 'data-k': key, open: openKeys.has(key) },
             h('summary', { class: 'box-h' }, ico('chev', 'chev'), h('span', { class: 'grow' }, i.title, ' ', h('span', { class: 'label' }, i.repo)), i.score != null ? h('span', { class: 'score' }, `score ${i.score}`) : null, h('span', { class: `st s-${i.status === 'picked' ? 'delivered' : i.status === 'rejected' ? 'cancelled' : 'active'}` }, i.status)),
             h('div', { class: 'row', style: 'display:block' }, h('div', { class: 'prompt' }, i.prompt), h('div', { class: 'meta' }, 'proposed by ', i.proposedBy, ' · ', when(i.created), i.taskId && task(i.taskId) ? [' · ', h('a', { href: '#', onclick: (e) => (e.preventDefault(), openTask(i.taskId)) }, 'view task')] : null),
-              i.opinions.map((o) => h('div', { class: 'op' }, h('b', null, o.agent), o.provider ? h('span', { class: 'label', style: 'margin-left:6px' }, o.provider) : null, o.value != null ? h('span', { class: 'score', style: 'margin-left:8px' }, `value ${o.value} · risk ${o.risk} · effort ${o.effort}`) : null, h('div', null, o.text)))),
+              i.opinions.map((o) => h('div', { class: 'op' }, h('b', null, o.agent), o.provider ? h('span', { class: `label prov-${providerHue(o.provider)}`, style: 'margin-left:6px' }, o.provider) : null, o.value != null ? h('span', { class: 'score', style: 'margin-left:8px' }, metric('value', o.value, false), metric('risk', o.risk, true), metric('effort', o.effort, true)) : null, h('div', null, o.text)))),
           );
           d.addEventListener('toggle', () => (d.open ? openKeys.add(key) : openKeys.delete(key)));
           return d;
@@ -902,7 +907,7 @@ async function chatSend(id, text, hidden = false) {
   drawChat();
   try {
     const r = await api(`/api/tasks/${id}/chat`, { messages: c.turns.map(({ role, content }) => ({ role, content })) });
-    c.turns.push({ role: 'assistant', content: r.reply, actions: r.actions || [], provider: r.provider, providerName: r.providerName, model: r.model });
+    c.turns.push({ role: 'assistant', content: r.reply, actions: r.actions || [], provider: r.provider, providerName: r.providerName, model: r.model, tokensIn: r.tokensIn, tokensOut: r.tokensOut, latencyMs: r.latencyMs, attempts: r.attempts });
   } catch (e) {
     c.turns.push({ role: 'assistant', content: e.message, error: true });
   }
@@ -933,7 +938,15 @@ function drawChat() {
     if (m.hidden) continue;
     const el = h('div', { class: `cm ${m.role}${m.error ? ' err' : ''}${m.note ? ' note' : ''}` }, h('div', { class: 'cm-t' }, m.content));
     if (m.actions?.length) el.append(h('div', { class: 'cm-a' }, m.actions.map((a) => h('button', { class: `btn sm${a.type === 'cancel' ? ' danger' : ' primary'}`, type: 'button', title: a.type === 'retry_with_prompt' ? a.prompt : a.type, onclick: () => chatApply(id, m, a) }, a.label))));
-    if (m.role === 'assistant' && m.provider) el.append(h('div', { class: 'meta', title: `Answered by ${m.providerName || m.provider}${m.model ? `, model ${m.model}` : ''}` }, `via ${m.providerName || m.provider}${m.model ? ` · ${m.model}` : ''}`));
+    if (m.role === 'assistant' && m.provider) {
+      const parts = [`via ${m.providerName || m.provider}`];
+      if (m.model) parts.push(m.model);
+      if (m.tokensIn != null || m.tokensOut != null) parts.push(`${(m.tokensIn ?? 0).toLocaleString()} in / ${(m.tokensOut ?? 0).toLocaleString()} out tokens`);
+      if (m.latencyMs != null) parts.push(m.latencyMs < 1000 ? `${m.latencyMs} ms` : `${(m.latencyMs / 1000).toFixed(1)} s`);
+      if (m.attempts > 1) parts.push(`${m.attempts} providers tried`);
+      const tip = [`Answered by ${m.providerName || m.provider}${m.model ? `, model ${m.model}` : ''}`, m.latencyMs != null ? `Took ${m.latencyMs} ms for the answering call` : '', m.attempts > 1 ? `${m.attempts - 1} earlier provider(s) failed first` : ''].filter(Boolean).join('. ');
+      el.append(h('div', { class: 'meta', title: tip }, parts.join(' · ')));
+    }
     msgs.append(el);
   }
   if (c.busy) msgs.append(h('div', { class: 'cm assistant' }, h('div', { class: 'cm-t muted' }, 'Thinking…')));

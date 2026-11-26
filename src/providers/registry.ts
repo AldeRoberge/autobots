@@ -241,7 +241,8 @@ export class Registry {
   }
 
   /** One completion with failover down the priority list. Only throws ProviderError('unknown'|last error) when all fail. */
-  async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}, prefer?: number, only?: string): Promise<{ message: ChatMessage; provider: string; providerName: string; model: string }> {
+  async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}, prefer?: number, only?: string): Promise<{ message: ChatMessage; provider: string; providerName: string; model: string; tokensIn?: number; tokensOut?: number; latencyMs: number; attempts: number }> {
+    let attempts = 0;
     let last: ProviderError | undefined;
     let order = only ? this.usable().filter((p) => p.id === only) : this.usable();
     // `prefer` rotates the start so different agents are served by different models when several are available.
@@ -251,6 +252,7 @@ export class Registry {
     }
     for (const p of order) {
       const t0 = Date.now();
+      attempts++;
       this.record(p.id, (h) => h.calls++);
       try {
         const usage: { tokensIn?: number; tokensOut?: number } = {};
@@ -282,7 +284,7 @@ export class Registry {
           delete h.failingSince;
           delete h.holdUntil;
         });
-        return { message, provider: p.id, providerName: p.name, model: usedModel };
+        return { message, provider: p.id, providerName: p.name, model: usedModel, tokensIn: usage.tokensIn, tokensOut: usage.tokensOut, latencyMs: Date.now() - t0, attempts };
       } catch (e) {
         const err = e instanceof ProviderError ? e : new ProviderError('unknown', p.id, String((e as Error)?.message ?? e));
         if (err.kind === 'aborted') throw err;
