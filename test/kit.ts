@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { loadConfig, type Config } from '../src/config.ts';
@@ -180,16 +180,39 @@ export function cleanup(sb: Sandbox) {
   }
 }
 
-/** Hide `gh` from PATH. Returns the restore function. */
+/**
+ * Hide `gh` from PATH. Returns the restore function.
+ * Dropping whole directories is not enough on POSIX: gh and git share /usr/bin on Linux runners,
+ * so PATH is replaced by a directory of symlinks to every other executable instead.
+ */
 export function withoutGh(): () => void {
   const saved = process.env.PATH ?? '';
-  const names = ['gh', 'gh.exe', 'gh.cmd', 'gh.bat'];
-  process.env.PATH = saved
-    .split(delimiter)
-    .filter((d) => !d || !names.some((n) => existsSync(join(d, n))))
-    .join(delimiter);
+  const dirs = saved.split(delimiter).filter((d) => d && existsSync(d));
+  if (process.platform === 'win32') {
+    const names = ['gh', 'gh.exe', 'gh.cmd', 'gh.bat'];
+    process.env.PATH = saved
+      .split(delimiter)
+      .filter((d) => !d || !names.some((n) => existsSync(join(d, n))))
+      .join(delimiter);
+    return () => {
+      process.env.PATH = saved;
+    };
+  }
+  const shadow = mkdtempSync(join(tmpdir(), 'autobots-path-'));
+  for (const d of dirs) {
+    for (const f of readdirSync(d)) {
+      if (f === 'gh' || existsSync(join(shadow, f))) continue;
+      try {
+        symlinkSync(join(d, f), join(shadow, f));
+      } catch {
+        /* unreadable or already linked: skip */
+      }
+    }
+  }
+  process.env.PATH = shadow;
   return () => {
     process.env.PATH = saved;
+    rmSync(shadow, { recursive: true, force: true });
   };
 }
 
