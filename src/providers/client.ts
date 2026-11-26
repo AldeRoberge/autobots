@@ -1,4 +1,4 @@
-import { oneLine } from '../util.ts';
+import { oneLine, replyText } from '../util.ts';
 import { ProviderError, type ChatMessage, type ErrorKind, type Resolved } from './types.ts';
 
 export function classify(status: number, body: string): ErrorKind {
@@ -158,6 +158,8 @@ export async function chat(p: Resolved, messages: ChatMessage[], tools: unknown[
   }
   const m = j.choices?.[0]?.message;
   if (!m) throw new ProviderError('server', p.id, 'response had no choices');
+  // Some servers send content as a list of parts (text, thinking): everything downstream expects a string.
+  if (m.content != null && typeof m.content !== 'string') m.content = replyText(m.content);
   if (usage) {
     if (typeof j.usage?.prompt_tokens === 'number') usage.tokensIn = j.usage.prompt_tokens;
     if (typeof j.usage?.completion_tokens === 'number') usage.tokensOut = j.usage.completion_tokens;

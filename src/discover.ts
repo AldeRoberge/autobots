@@ -1,6 +1,6 @@
 import { readdirSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import type { Config } from './config.ts';
+import { deployConfig, type Config } from './config.ts';
 import { defaultBranch, gitRaw } from './git.ts';
 import type { Repo } from './types.ts';
 
@@ -51,6 +51,7 @@ export async function discoverRepos(cfg: Config): Promise<Repo[]> {
       const [remote, branch] = await Promise.all([gitRaw(path, ['remote', 'get-url', 'origin']), defaultBranch(path)]);
       const origin = remote.code === 0;
       const url = origin ? remote.stdout.trim() : '';
+      const deploy = deployConfig(rc.deploy);
       return {
         name,
         path,
@@ -62,6 +63,7 @@ export async function discoverRepos(cfg: Config): Promise<Repo[]> {
         ci: rc.ci ?? cfg.ci,
         ...(rc.verify ? { verify: rc.verify } : {}),
         ...(rc.engines ? { engines: rc.engines } : {}),
+        ...(deploy ? { deploy } : {}),
       };
     }),
   );

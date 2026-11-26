@@ -58,13 +58,23 @@ function ago(t) {
   if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m ago`;
   return `${Math.floor(s / 86400)}d ago`;
 }
+/** Time left until a future moment: "in 42m". */
+function until(t) {
+  const s = Math.round((t - Date.now()) / 1000);
+  if (s < 5) return 'any moment';
+  if (s < 60) return `in ${s}s`;
+  if (s < 3600) return `in ${Math.ceil(s / 60)}m`;
+  if (s < 86400) return `in ${Math.floor(s / 3600)}h ${pad(Math.floor((s % 3600) / 60))}m`;
+  return `in ${Math.floor(s / 86400)}d`;
+}
 function elapsed(t) {
   const s = Math.max(0, Math.round((Date.now() - t) / 1000));
   return s < 3600 ? `${Math.floor(s / 60)}m ${pad(s % 60)}s` : `${Math.floor(s / 3600)}h ${pad(Math.floor((s % 3600) / 60))}m`;
 }
-const when = (t, mode = 'ago') => h('span', { 'data-t': t, 'data-m': mode, title: new Date(t).toLocaleString() }, mode === 'ago' ? ago(t) : elapsed(t));
+const fmtWhen = (t, mode) => (mode === 'ago' ? ago(t) : mode === 'in' ? until(t) : elapsed(t));
+const when = (t, mode = 'ago') => h('span', { 'data-t': t, 'data-m': mode, title: new Date(t).toLocaleString() }, fmtWhen(t, mode));
 function tick() {
-  for (const e of document.querySelectorAll('[data-t]')) e.textContent = e.dataset.m === 'ago' ? ago(+e.dataset.t) : elapsed(+e.dataset.t);
+  for (const e of document.querySelectorAll('[data-t]')) e.textContent = fmtWhen(+e.dataset.t, e.dataset.m);
 }
 setInterval(tick, 1000);
 
@@ -341,7 +351,7 @@ function taskRow(t, onClick = true) {
   if (t.status === 'running' && a) meta.push(h('span', null, `attempt ${a.n} · `, when(a.startedAt, 'elapsed')));
   else if (t.attempts.length) meta.push(h('span', null, `${t.attempts.length} attempt${t.attempts.length > 1 ? 's' : ''}`));
   const gone = S?.repos && ['inbox', 'queued', 'blocked'].includes(t.status) && !S.repos.some((r) => r.name === t.repo);
-  const line = gone ? 'This project has been deleted from disk' : t.status === 'running' ? t.phase : t.note || t.phase || a?.reason;
+  const line = gone ? 'This project is no longer on disk (or is ignored); it will be cancelled' : t.status === 'running' ? t.phase : t.note || t.phase || a?.reason;
   return h(
     'div',
     { class: `row${onClick ? ' click' : ''}`, 'data-task': t.id, onclick: onClick ? () => openTask(t.id) : null },
@@ -471,7 +481,7 @@ function tasksView() {
   return h(
     'div',
     null,
-    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center' }, seg('open', 'Open'), seg('running', 'Running'), seg('queued', 'Queued'), seg('blocked', 'Blocked'), seg('done', 'Done'), seg('all', 'All'), repoPicker(S.tasks.filter(sets[f])), sortPicker('tasks'), h('input', { id: 'tq', placeholder: 'Filter… (press /)', title: 'Filter by title, project, id or source',value: view.q || '', style: 'flex:1;min-width:140px;width:auto', oninput: (e) => ((view.q = e.target.value), render(true), $('#tq')?.focus(), $('#tq')?.setSelectionRange(99, 99)) }), h('button', { class: 'btn primary', onclick: () => newTask(view.repo || undefined) }, 'New task')),
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center' }, seg('open', 'Open'), seg('running', 'Running'), seg('queued', 'Queued'), seg('blocked', 'Blocked'), seg('done', 'Done'), seg('all', 'All'), repoPicker(S.tasks.filter(sets[f])), sortPicker('tasks'), h('input', { id: 'tq', placeholder: 'Filter… (press /)', title: 'Filter by title, project, id or source',value: view.q || '', style: 'flex:1;min-width:140px;width:auto', oninput: (e) => ((view.q = e.target.value), render(true), $('#tq')?.focus(), $('#tq')?.setSelectionRange(99, 99)) }), S.tasks.some((t) => t.status === 'inbox') ? h('button', { class: 'btn', title: 'Queue every task waiting for approval', onclick: () => act('/api/inbox/approve', {}, 'Approved all') }, 'Approve all') : null, h('button', { class: 'btn primary', onclick: () => newTask(view.repo || undefined) }, 'New task')),
     h('div', { class: 'box' }, list.length ? list.map((t) => taskRow(t)) : h('div', { class: 'empty' }, S.tasks.length ? (view.repo ? `No ${f === 'all' ? '' : f + ' '}tasks for ${view.repo}.` : 'No tasks match this filter.') : 'No tasks yet. Click "New task" above to queue one.')),
   );
 }
@@ -522,6 +532,20 @@ function ideasView() {
       : h('div', { class: 'box' }, h('div', { class: 'empty' }, S.ideas.length && view.repo ? `No ideas for ${view.repo} yet.` : S.computer.scouting ? 'Scouts have not proposed anything yet. The first pass starts shortly after the runner boots.' : 'Scouts are paused.')),
   );
 }
+
+/**
+ * How each engine is shown. The id stays what config and retries use; this is only the label.
+ * `api` and `bionic` are both autobots' own agent loop (file tools, code search, tests); they differ in which models they call.
+ */
+const ENGINES = {
+  claude: { icon: '✳️', name: 'Claude Code', what: 'Anthropic’s CLI on this computer' },
+  codex: { icon: '📘', name: 'Codex', what: 'OpenAI’s CLI on this computer' },
+  bionic: { icon: '🖥️', name: 'Bionic', what: 'built-in agent on this computer’s own model' },
+  api: { icon: '🌐', name: 'Autobots agent', what: 'built-in agent on the model providers below' },
+};
+const engineInfo = (id) => ENGINES[id] || { icon: '🛠️', name: id ? id[0].toUpperCase() + id.slice(1) : '?', what: 'custom command' };
+const engineName = (id) => engineInfo(id).name;
+const cap = (t) => (t ? t[0].toUpperCase() + t.slice(1) : t);
 
 const PROVIDER_ICONS = { bionic: '🖥️', groq: '⚡', cerebras: '🧠', nvidia: '🟩', gemini: '✨', mistral: '🌬️', zai: '🔷',openrouter: '🔀', cloudflare: '☁️', deepseek: '🐋', github: '🐙' };
 
@@ -722,6 +746,48 @@ function providerBadge(hl) {
   return h('div', { class: 'meta', 'data-health': 'never' }, 'never used');
 }
 
+/** Providers the failover list would try right now, in order (mirrors Registry.usable). */
+function usableProviders() {
+  const t = Date.now();
+  return S.providers.filter((p) => !['no-key', 'disabled'].includes(p.health.status) && !(p.health.holdUntil > t));
+}
+
+/** What a ready engine will actually use, so "ready" says something. */
+function engineReadyDetail(e) {
+  if (e.name === 'api') {
+    const ps = usableProviders();
+    if (!ps.length) return null;
+    const short = (p) => p.name.replace(/\s*\(.*\)$/, '');
+    const first = ps.slice(0, 3).map((p) => h('span', { class: 'eng-p' }, h('span', { 'aria-hidden': 'true' }, PROVIDER_ICONS[p.id] || '🔌'), ' ', short(p)));
+    const chain = first.flatMap((x, i) => (i ? [h('span', { class: 'eng-arrow', 'aria-label': 'then' }, '→'), x] : [x]));
+    return h('span', { class: 'eng-chain', title: 'Tries these in order and moves to the next when one is limited or failing' }, 'tries ', ...chain, ps.length > 3 ? h('span', { class: 'muted' }, `+${ps.length - 3} more`) : null);
+  }
+  if (e.name === 'bionic') {
+    const b = S.providers.find((p) => p.id === 'bionic');
+    return b ? h('span', null, 'runs ', h('span', { class: 'mono' }, b.model || b.models?.[0] || 'the local model'), ', no limits') : null;
+  }
+  return null;
+}
+
+function engineHead(e) {
+  const info = engineInfo(e.name);
+  // Server reasons name the engine by id ("claude is at its limit"): use its label, but leave `command` names alone.
+  const id = new RegExp(`(?<![\\w\`])${e.name.replace(/[.*+?^$|()[\]{}\\]/g, '\\$&')}(?![\\w\`])`, 'g');
+  const reason = e.reason && cap(e.reason.replace(id, info.name));
+  const detail = e.ready ? engineReadyDetail(e) : null;
+  return h('div', { class: 'row eng grow', style: 'border:0;padding:0;background:none;font-weight:400' },
+    h('span', { class: `dot ${e.ready ? 'ok' : 'error'}`, title: e.ready ? 'Ready' : 'Not available' }),
+    h('span', { class: 'eng-ico', 'aria-hidden': 'true' }, info.icon),
+    h('div', { class: 'grow' },
+      h('div', { class: 'eng-h' }, h('b', null, info.name), h('span', { class: 'muted sm' }, info.what), h('span', { class: 'label mono eng-id', title: 'Engine id, as used in config and when retrying on another engine' }, e.name)),
+      reason
+        ? h('div', { class: 'meta' }, h('span', null, reason, e.holdUntil ? [' · back ', when(e.holdUntil, 'in')] : null))
+        : h('div', { class: 'meta' }, h('span', null, 'Ready', detail ? [' · ', detail] : null)),
+    ),
+    e.fails ? h('span', { class: 'label' }, `${e.fails} recent failure${e.fails === 1 ? '' : 's'}`) : null,
+  );
+}
+
 const ENGINE_ABOUT = {
   claude: 'Claude Code CLI (the `claude` command) runs in the task worktree.',
   codex: 'OpenAI Codex CLI (the `codex` command) runs in the task worktree.',
@@ -737,13 +803,10 @@ function engineRow(e) {
   const bad = week.filter((x) => x.a.outcome && !['delivered', 'no-change', 'cancelled', 'interrupted'].includes(x.a.outcome)).length;
   const live = runs.filter((x) => !x.a.outcome).length;
   const repos = (S.repos || []).filter((r) => r.engines?.includes?.(e.name)).map((r) => r.name);
-  const d = h('details', { class: 'box prow', 'data-k': key, open: openKeys.has(key) },
-    h('summary', { class: 'box-h prow-h' }, ico('chev', 'chev'), h('span', { class: `dot ${e.ready ? 'ok' : 'error'}`, style: 'margin:0' }), h('b', { class: 'prow-name', style: 'min-width:90px' }, e.name),
-      h('span', { class: `prow-state${e.ready ? '' : ' s-failed'}` }, e.ready ? 'Ready' : e.holdUntil ? 'Paused' : 'Unavailable'),
-      h('span', { class: 'muted sm grow', style: 'font-weight:400' }, e.reason || ''),
+  const d = h('details', { class: 'box prow', 'data-k': key, 'data-engine': e.name, open: openKeys.has(key) },
+    h('summary', { class: 'box-h prow-h', style: 'flex-wrap:nowrap' }, ico('chev', 'chev'), engineHead(e),
       live ? h('span', { class: 'label' }, `${live} running`) : null,
-      week.length ? h('span', { class: 'muted sm', style: 'font-weight:400' }, `${ok}/${week.length} delivered this week`) : null,
-      e.fails ? h('span', { class: 'label s-failed' }, `${e.fails} recent failures`) : null),
+      week.length ? h('span', { class: 'muted sm', style: 'font-weight:400;white-space:nowrap' }, `${ok}/${week.length} delivered this week`) : null),
     h('div', { class: 'prow-b' },
       h('div', { class: 'meta' }, ENGINE_ABOUT[e.name] || 'Plugin engine.'),
       e.holdUntil ? h('div', { class: 'meta' }, 'Back ', when(e.holdUntil)) : null,
@@ -1211,7 +1274,7 @@ function fixPrompt(t) {
   const lines = ['Fix this issue in the ' + t.repo + ' repository.', '', 'Title: ' + t.title, '', 'Request:', (t.prompt || '').trim()];
   if (t.note) lines.push('', 'Status: ' + (STATUS[t.status] || t.status) + '. ' + t.note);
   if (last) {
-    lines.push('', 'Last attempt (' + last.n + ', ' + last.engine + (last.outcome ? ', ' + last.outcome : '') + '):');
+    lines.push('', 'Last attempt (' + last.n + ', ' + engineName(last.engine) + (last.outcome ? ', ' + last.outcome : '') + '):');
     if (last.reason) lines.push(last.reason);
     if (last.detail) lines.push('', clip(last.detail));
   }
@@ -1228,6 +1291,20 @@ async function copyFixPrompt(t, btn) {
   setTimeout(() => (btn.textContent = 'Copy prompt'), 1500);
 }
 
+const DEPLOY = { pending: 'Deploy waiting', running: 'Deploying', succeeded: 'Deployed', failed: 'Deploy failed', superseded: 'Deployed with a newer change' };
+function deploySection(d) {
+  const cls = d.state === 'succeeded' ? 's-delivered' : d.state === 'failed' ? 's-blocked' : d.state === 'running' ? 's-running' : 'muted';
+  return [
+    h('h3', null, 'Deploy'),
+    h('div', { class: cls }, DEPLOY[d.state] || d.state, ' · ', h('span', { class: 'mono' }, d.commit.slice(0, 7)), d.startedAt ? [' · started ', when(d.startedAt)] : null, d.endedAt ? [' · ended ', when(d.endedAt)] : null),
+    d.phase && d.state === 'running' ? h('div', { class: 'meta' }, d.phase) : null,
+    d.reason && d.state !== 'succeeded' ? h('div', { class: 'meta' }, d.reason) : null,
+    d.url ? h('div', { class: 'meta' }, h('a', { href: d.url, target: '_blank', rel: 'noreferrer' }, d.url)) : null,
+    d.fixTask ? h('div', { class: 'meta' }, 'Fix queued: ', h('a', { href: '#', onclick: (e) => (e.preventDefault(), openTask(d.fixTask)) }, d.fixTask)) : null,
+    d.detail ? h('pre', { class: 'log mono', style: 'max-height:160px;margin-top:6px' }, d.detail) : null,
+  ];
+}
+
 function renderDrawer() {
   const t = drawerId && task(drawerId);
   const el = $('#drawer');
@@ -1236,10 +1313,13 @@ function renderDrawer() {
   if (t.status === 'inbox') acts.push(h('button', { class: 'btn primary', onclick: () => act(`/api/tasks/${t.id}/approve`, {}, 'Approved') }, 'Approve'));
   if (t.status === 'blocked' || t.status === 'cancelled') acts.push(h('button', { class: 'btn primary', onclick: () => act(`/api/tasks/${t.id}/retry`, {}, 'Queued again') }, 'Retry'));
   if (['inbox', 'queued', 'running', 'blocked'].includes(t.status)) acts.push(h('button', { class: 'btn danger', onclick: () => act(`/api/tasks/${t.id}/cancel`, {}, 'Cancelled') }, 'Cancel'));
+  const last = t.attempts.at(-1);
+  if (t.status === 'delivered' && !t.merged && last && (last.delivered === 'branch' || last.delivered === 'pr')) acts.push(h('button', { class: 'btn primary', title: 'Rebase on the newest default branch, run the checks again and merge', onclick: () => act(`/api/tasks/${t.id}/merge`, {}, 'Merging…') }, 'Merge to main'));
+  if (t.merged && S.repos.find((r) => r.name === t.repo)?.deploy && !['pending', 'running'].includes(t.deploy?.state)) acts.push(h('button', { class: 'btn', onclick: () => act(`/api/tasks/${t.id}/deploy`, {}, 'Deploy queued') }, t.deploy ? 'Deploy again' : 'Deploy'));
   acts.push(h('button', { class: 'btn', type: 'button', title: 'Copy a prompt that asks an agent to fix this issue', onclick: (e) => copyFixPrompt(t, e.currentTarget) }, 'Copy prompt'));
   const tl = t.attempts.map((a) => h('div', null,
     ico(a.outcome === 'delivered' ? 'delivered' : a.outcome ? 'blocked' : 'running', `${a.outcome === 'delivered' ? 's-delivered' : a.outcome ? 's-blocked' : 's-running spin'}`, 14),
-    h('b', null, `Attempt ${a.n}`), ' · ', a.engine, ' · ', a.outcome || 'running', a.endedAt ? [' · ', when(a.endedAt)] : null,
+    h('b', null, `Attempt ${a.n}`), ' · ', engineName(a.engine), ' · ', a.outcome || 'running', a.endedAt ? [' · ', when(a.endedAt)] : null,
     a.reason ? h('div', { class: 'meta' }, a.reason) : null,
     a.verified != null ? h('div', { class: 'meta' }, a.verified ? 'Checks passed' : 'Checks failed') : a.outcome === 'delivered' ? h('div', { class: 'meta' }, 'Not verified: this repo has no checks') : null,
     a.files ? h('div', { class: 'meta' }, `${a.files} file${a.files > 1 ? 's' : ''} changed`, a.commit ? ` · ${a.commit.slice(0, 7)}` : '', a.delivered ? ` · ${a.delivered}` : '') : null,
@@ -1251,6 +1331,8 @@ function renderDrawer() {
     h('div', { class: 'db' },
       t.note ? h('div', { class: t.status === 'blocked' ? 's-blocked' : 'muted' }, t.note) : null,
       t.evidence?.length ? [h('h3', null, 'Screenshot'), t.evidence.map((f) => h('a', { href: `/evidence/${f}`, target: '_blank' }, h('img', { class: 'shot', src: `/evidence/${f}`, alt: 'Result screenshot' })))] : null,
+      t.merged ? h('div', { class: 's-delivered' }, `Merged to ${t.merged.branch} · ${t.merged.commit.slice(0, 7)} · `, when(t.merged.at)) : null,
+      t.deploy ? deploySection(t.deploy) : null,
       h('h3', null, 'Request'), h('div', { class: 'prompt' }, t.prompt),
       t.attempts.length ? [h('h3', null, 'Attempts'), h('div', { class: 'tl' }, tl)] : null,
       h('h3', null, 'Live output', copyBtn(() => logEl?.plain() || '')), logEl),

@@ -1,29 +1,86 @@
 import { gitRaw } from './git.ts';
 import type { Runner } from './runner.ts';
 import type { Goal, Idea, Opinion, Repo } from './types.ts';
-import { newId, now, oneLine, tail } from './util.ts';
+import { newId, now, oneLine, replyText, tail } from './util.ts';
+
+export { replyText };
 
 /** Plain-text completion with failover. `prefer` rotates which provider answers first. */
 async function ask(r: Runner, system: string, user: string, signal: AbortSignal, prefer?: number): Promise<{ text: string; provider: string }> {
   const { message, provider } = await r.registry.chat([{ role: 'system', content: system }, { role: 'user', content: user }], [], signal, undefined, prefer);
-  return { text: message.content ?? '', provider };
+  return { text: replyText(message.content), provider };
+}
+
+/** Every JSON object or array in a model reply, in order. Prose, code fences and <think> blocks are skipped. */
+function jsonValues(reply: unknown): { values: unknown[]; sawJson: boolean } {
+  const t = replyText(reply)
+    .replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '')
+    .replace(/^[\s\S]*<\/think(?:ing)?>/i, '')
+    .replace(/```[a-z]*/gi, '');
+  const values: unknown[] = [];
+  let sawJson = false;
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] !== '{' && t[i] !== '[') continue;
+    sawJson = true;
+    // Find the matching close bracket, honouring strings, then parse just that slice.
+    let depth = 0;
+    let str = false;
+    let end = -1;
+    for (let j = i; j < t.length; j++) {
+      const ch = t[j];
+      if (str) {
+        if (ch === '\\') j++;
+        else if (ch === '"') str = false;
+      } else if (ch === '"') str = true;
+      else if (ch === '{' || ch === '[') depth++;
+      else if (ch === '}' || ch === ']') {
+        if (--depth === 0) {
+          end = j;
+          break;
+        }
+      }
+    }
+    if (end < 0) continue;
+    try {
+      values.push(JSON.parse(t.slice(i, end + 1)));
+      i = end;
+    } catch {
+      /* not JSON here (prose in brackets): keep scanning */
+    }
+  }
+  return { values, sawJson };
 }
 
 /** First JSON value in a model reply (models wrap JSON in prose and code fences). */
-export function extractJson<T>(text: string): T {
-  const t = text.replace(/```(?:json)?/g, '');
-  const start = t.search(/[[{]/);
-  if (start < 0) throw new Error('no JSON in reply');
-  const open = t[start]!;
-  const close = open === '{' ? '}' : ']';
-  for (let end = t.lastIndexOf(close); end > start; end = t.lastIndexOf(close, end - 1)) {
-    try {
-      return JSON.parse(t.slice(start, end + 1)) as T;
-    } catch {
-      /* shrink */
-    }
+export function extractJson<T>(text: unknown): T {
+  const { values, sawJson } = jsonValues(text);
+  if (!sawJson) throw new Error('no JSON in reply');
+  // Prefer an object or a list of objects over stray prose like "proposal [0]".
+  const v = values.find((x) => !Array.isArray(x) || x.some((e) => e && typeof e === 'object')) ?? values[0];
+  if (v === undefined) throw new Error('reply JSON did not parse');
+  return v as T;
+}
+
+/**
+ * A list of objects from a model reply, whatever shape the model chose: a bare list, a list under
+ * `key` (or under any single list field, e.g. {"reviews":[...]}), one object, or several objects in a row.
+ */
+export function extractList<T extends object>(text: unknown, key?: string): T[] {
+  const { values, sawJson } = jsonValues(text);
+  if (!sawJson) throw new Error('no JSON in reply');
+  const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+  const objs = (xs: unknown[]) => xs.filter(isObj) as T[];
+  for (const v of values) if (Array.isArray(v) && v.some(isObj)) return objs(v);
+  for (const v of values) {
+    if (!isObj(v)) continue;
+    if (key && Array.isArray(v[key])) return objs(v[key] as unknown[]);
+    const lists = Object.values(v).filter(Array.isArray);
+    if (lists.length === 1 && (lists[0]!.length === 0 || lists[0]!.some(isObj))) return objs(lists[0]!);
   }
-  throw new Error('reply JSON did not parse');
+  if (values.some((v) => Array.isArray(v) && !v.length)) return [];
+  const loose = objs(values);
+  if (!loose.length) throw new Error('reply JSON did not parse');
+  return loose;
 }
 
 /** What a model needs to know about a repo: read from the default branch, never the dirty working tree. */
@@ -69,7 +126,7 @@ export async function planGoal(r: Runner, goal: Goal, signal: AbortSignal) {
           signal,
           i,
         );
-        const p = extractJson<Plan>(text);
+        const p = extractList<Plan>(text)[0] ?? ({} as Plan);
         if (!p.applies || !p.prompt) {
           upd((it) => ((it.state = 'skipped'), (it.reason = oneLine(p.reason || 'not needed', 160))));
           continue;
@@ -86,7 +143,7 @@ export async function planGoal(r: Runner, goal: Goal, signal: AbortSignal) {
       }
     }
   };
-  await Promise.all([worker(0), worker(1), worker(2)]);
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(r.cfg.planners, queue.length)) }, (_, i) => worker(i)));
   r.store.mutate(() => void (goal.status = 'active'));
   const n = goal.items.filter((i) => i.state === 'task').length;
   r.log.add('ok', `goal planned: ${n} change(s) across ${goal.items.length} repos — "${oneLine(goal.text, 60)}"`);
@@ -108,11 +165,52 @@ export function createGoal(r: Runner, text: string): Goal {
 
 // ───────────────────────── scouts: find → debate → pick ─────────────────────────
 
+// Scouts think like the people who use the project, not like its janitors: features, flow, quality of life.
 const PERSONAS = [
-  { name: 'Bug hunter', focus: 'real defects: crashes, wrong results, unhandled errors, race conditions, security holes.' },
-  { name: 'Maintainer', focus: 'missing or weak tests, broken or absent docs, outdated dependencies, dead code, slow DX.' },
-  { name: 'Product thinker', focus: 'small, concrete improvements a user of this project would notice.' },
+  { name: 'Product thinker', focus: 'new or better functionality: a capability users would want next, a feature that is half there, a workflow the project could support but does not.' },
+  { name: 'UX designer', focus: 'the user experience: confusing screens or output, missing feedback, unclear errors, extra steps, things that look or feel broken to a user.' },
+  { name: 'Power user', focus: 'quality of life for someone using this every day: shortcuts, sensible defaults, remembering choices, less waiting and fewer clicks, small delights.' },
 ];
+
+/** Said to every scout and reviewer: the kind of idea wanted. */
+const WANTED = 'Only propose changes a person using this project would notice and care about: functionality, user experience, quality of life. Do not propose housekeeping (.gitignore, linting, formatting, comments, docs or README edits, tests on their own, refactors, dependency bumps, CI, logging, types, config files). Each idea must say what the user will be able to do or see afterwards. Every idea must be doable entirely by an AI coding agent working alone in the repo: never propose anything that needs a person (reviews by native speakers or experts, user testing, visual checks by eye, manual QA, design sign-off, contacting anyone, creating accounts or content only a human can make).';
+
+/** Ideas that need a person to carry out. Rejected without a debate: autobots only does what an agent can finish alone. */
+export function humanIdea(text: string): string | null {
+  const t = text.toLowerCase();
+  const m = /\b(native speakers?|human (review|translators?|testers?)|user (testing|interviews?|research|feedback sessions?)|usability (test|study)\w*|manual(ly)? (qa|test\w*|review\w*|verif\w*|check\w*)|visually (verify|check|inspect|confirm)\w*|by eye|survey (users|customers)|ask (users|the team|stakeholders)|stakeholders?|design (review|sign-?off)|hire|contact (the|a|an)\b|have (someone|a person|a human))\b/.exec(t);
+  return m ? `it needs a person ("${m[0]}"), and autobots only takes on work an agent can finish alone` : null;
+}
+
+/** Housekeeping ideas nobody using the project would notice. Rejected without a debate. */
+export function choreIdea(text: string): string | null {
+  const t = text.toLowerCase();
+  const chore = /\.gitignore|\bgitignore\b|\beditorconfig\b|\b(lint|linter|linting|eslint|prettier|formatting|reformat)\b|\b(readme|changelog|license|docstrings?|jsdoc|comments?)\b|\b(unit tests?|test coverage|add(ing)? tests?)\b|\b(refactor\w*|dead code|unused (code|imports?|variables?))\b|\b(bump|upgrade|update)\b[^.\n]{0,30}\b(dependenc\w*|packages?|versions?)\b|\b(ci|github actions?|workflow file)\b|\b(type annotations?|typings|strict mode)\b/;
+  const m = chore.exec(t.split('\n')[0] ?? '');
+  return m ? `it is housekeeping ("${m[0]}"), not something a user would notice` : null;
+}
+
+/** Said to every scout and reviewer: kinds of change that are never worth their risk here. */
+const NEVER = 'Never propose renaming, moving or deleting existing files or folders (even to "fix" spaces or casing), restructuring or reorganising the project, mass reformatting, major dependency upgrades, or changes to build, CI or deploy setup. Those break paths, imports, links and other people\'s setups for little gain.';
+
+/** Ideas that rename, move or delete existing files or folders. Rejected without a debate, whatever the scores say. */
+export function riskyIdea(text: string): string | null {
+  const t = text.toLowerCase();
+  const thing = String.raw`(file|folder|director(y|ies)|dir|path|module|package|project|repo)s?`;
+  if (new RegExp(String.raw`\b(rename|renaming|renamed|move|moving|relocat\w*|restructur\w*|reorganis\w*|reorganiz\w*)\b[^.\n]{0,80}\b${thing}\b`).test(t) || new RegExp(String.raw`\b${thing}\b[^.\n]{0,40}\b(rename|renaming|move|moving)\b`).test(t)) return 'it renames or moves existing files or folders, which can break references';
+  if (new RegExp(String.raw`\b(delete|deleting|remove|removing)\b[^.\n]{0,40}\b(folder|director(y|ies))\b`).test(t)) return 'it deletes folders';
+  return null;
+}
+
+/** Score and accept an idea from its reviews: value counts, risk counts more, and any reviewer seeing real risk vetoes it. */
+export function judge(reviews: Pick<Opinion, 'value' | 'risk' | 'effort'>[]): { score: number; ok: boolean } {
+  const v = reviews.filter((o) => o.value !== undefined);
+  if (v.length < 2) return { score: 0, ok: false };
+  const avg = (k: 'value' | 'risk' | 'effort') => v.reduce((a, o) => a + (o[k] ?? 0), 0) / v.length;
+  const maxRisk = Math.max(...v.map((o) => o.risk ?? 10));
+  const score = Math.round((avg('value') - 1.2 * avg('risk') - 0.3 * avg('effort')) * 10) / 10;
+  return { score, ok: score >= 2.5 && avg('value') >= 6 && avg('risk') <= 3 && maxRisk <= 5 && avg('effort') <= 7 };
+}
 
 interface Proposal {
   title: string;
@@ -226,17 +324,17 @@ export class Council {
     const proposals: { by: number; p: Proposal }[] = [];
     await Promise.all(
       PERSONAS.map(async (pe, i) => {
-        this.set(pe.name, 'working', `looking for ${pe.name === 'Bug hunter' ? 'bugs' : pe.name === 'Maintainer' ? 'upkeep work' : 'improvements'} in ${repo.name}`);
+        this.set(pe.name, 'working', `looking for ${pe.name === 'UX designer' ? 'user experience' : pe.name === 'Power user' ? 'quality-of-life' : 'feature'} ideas in ${repo.name}`);
         try {
           const { text, provider } = await ask(
             r,
-            `You are the "${pe.name}" on a team that improves software repos. You look for ${pe.focus} Propose only changes a coding agent can finish in one sitting, that are safe, small and verifiable. Reply with JSON only.`,
-            `${ctx}\n\nAlready done or proposed (do not repeat): ${known.join(' | ') || 'none'}\n\nReply: {"ideas":[{"title":"short imperative","prompt":"precise instructions for the coding agent","why":"one sentence"}]} with at most 2 ideas. {"ideas":[]} if nothing is clearly worth doing.`,
+            `You are the "${pe.name}" on a team that improves software repos. You look for ${pe.focus} ${WANTED} Propose only changes a coding agent can finish in one sitting and that are safe. ${NEVER} Proposing nothing is a good answer. Reply with JSON only.`,
+            `${ctx}\n\nAlready done or proposed (do not repeat): ${known.join(' | ') || 'none'}\n\nReply: {"ideas":[{"title":"short imperative, in the user's terms","prompt":"precise instructions for the coding agent","why":"one sentence: what the user gains"}]} with at most 2 ideas. {"ideas":[]} if nothing is clearly worth doing.`,
             signal,
             i,
           );
           let n = 0;
-          for (const p of extractJson<{ ideas: Proposal[] }>(text).ideas.slice(0, 2)) if (p.title && p.prompt) (proposals.push({ by: i, p }), n++);
+          for (const p of extractList<Proposal>(text, 'ideas').slice(0, 2)) if (p.title && p.prompt) (proposals.push({ by: i, p }), n++);
           this.set(pe.name, 'done', n ? `proposed ${n} idea${n > 1 ? 's' : ''} for ${repo.name}` : `found nothing worth doing in ${repo.name}`, provider);
         } catch (e) {
           this.set(pe.name, 'failed', `could not propose for ${repo.name}: ${oneLine(String((e as Error).message), 80)}`);
@@ -259,24 +357,38 @@ export class Council {
       opinions: [{ agent: PERSONAS[by]!.name, provider: '', text: p.why ?? 'proposed', }],
     }));
     r.store.mutate((s) => void s.ideas.unshift(...ideas));
+    // Some ideas are refused outright, before anyone spends a review on them.
+    r.store.mutate(() => {
+      for (const idea of ideas) {
+        const why = riskyIdea(`${idea.title}\n${idea.prompt}`) ?? humanIdea(`${idea.title}\n${idea.prompt}`) ?? choreIdea(idea.title);
+        if (!why) continue;
+        idea.status = 'rejected';
+        idea.opinions.push({ agent: 'Safety rule', provider: '', text: `Rejected: ${why}.` });
+      }
+    });
+    const live = ideas.filter((i) => i.status === 'debating');
+    if (!live.length) {
+      r.log.add('info', `scouts' ideas for ${repo.name} were all refused by the safety rules`);
+      return null;
+    }
 
     // 2. debate: every persona scores every idea it did not write
     this.stage(repo.name, 'reviewing');
-    const listing = ideas.map((x, i) => `#${i}: ${x.title}\n${oneLine(x.prompt, 400)}`).join('\n\n');
+    const listing = live.map((x, i) => `#${i}: ${x.title}\n${oneLine(x.prompt, 400)}`).join('\n\n');
     await Promise.all(
       PERSONAS.map(async (pe, pi) => {
-        const mine = ideas.filter((x) => x.proposedBy !== pe.name).length;
+        const mine = live.filter((x) => x.proposedBy !== pe.name).length;
         this.set(pe.name, 'working', `reviewing ${mine} proposal${mine === 1 ? '' : 's'} for ${repo.name}`);
         try {
           const { text, provider } = await ask(
             r,
-            `You are the "${pe.name}" reviewing proposed changes to a repo. Be skeptical and honest: a bad change that ships is worse than no change. Reply with JSON only.`,
+            `You are the "${pe.name}" reviewing proposed changes to a repo. Be skeptical and honest: a bad change that ships is worse than no change. Risk means anything that could break: renamed or moved paths, imports, links, scripts, other people's setups. Score a rename, move or restructure of existing files at risk 8 or more. Score anything an AI agent cannot finish alone (it needs native speakers, user testing, manual or visual checks) at value 1. Value means what a person using the project gains: score housekeeping a user would never notice at value 2 or less. ${WANTED} ${NEVER} Reply with JSON only.`,
             `${ctx}\n\nProposals:\n${listing}\n\nScore each 1-10: value (benefit), risk (chance it breaks something), effort (size). Reply: [{"i":0,"value":7,"risk":2,"effort":3,"comment":"one sentence"}]`,
             signal,
             pi + 1,
           );
-          for (const rv of extractJson<Review[]>(text)) {
-            const idea = ideas[rv.i];
+          for (const rv of extractList<Review>(text, 'reviews')) {
+            const idea = live[Number(rv.i)];
             if (!idea || idea.proposedBy === pe.name) continue;
             const op: Opinion = { agent: pe.name, provider, text: oneLine(rv.comment ?? '', 200), value: clamp(rv.value), risk: clamp(rv.risk), effort: clamp(rv.effort) };
             r.store.mutate(() => void idea.opinions.push(op));
@@ -292,17 +404,11 @@ export class Council {
     this.stage(repo.name, 'picking');
     // 3. pick: reward value, punish risk harder than effort; refuse anything risky
     let best: Idea | null = null;
-    for (const idea of ideas) {
-      const v = idea.opinions.filter((o) => o.value !== undefined);
-      if (v.length < 2) {
-        idea.status = 'rejected';
-        continue;
-      }
-      const avg = (k: 'value' | 'risk' | 'effort') => v.reduce((a, o) => a + (o[k] ?? 0), 0) / v.length;
-      idea.score = Math.round((avg('value') - 0.7 * avg('risk') - 0.3 * avg('effort')) * 10) / 10;
-      const ok = idea.score >= 2.5 && avg('risk') <= 5 && avg('effort') <= 7;
+    for (const idea of live) {
+      const { score, ok } = judge(idea.opinions);
+      if (idea.opinions.some((o) => o.value !== undefined)) idea.score = score;
       idea.status = ok ? 'debating' : 'rejected';
-      if (ok && (!best || idea.score > (best.score ?? 0))) best = idea;
+      if (ok && (!best || score > (best.score ?? 0))) best = idea;
     }
     r.store.mutate(() => {
       for (const i of ideas) if (i.status === 'debating' && i !== best) i.status = 'rejected';

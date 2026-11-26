@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Deliver } from './types.ts';
+import type { Deliver, DeployConfig } from './types.ts';
 
 export interface CustomEngine {
   command: string;
@@ -23,6 +23,8 @@ export interface RepoConfig {
   scout?: boolean;
   /** Start this to screenshot the result: { command, url, waitMs? }. Run inside the finished worktree. */
   preview?: { command: string; url: string; waitMs?: number };
+  /** How this repo deploys after a merge to its default branch. See deployConfig(). */
+  deploy?: { workflow?: string; dispatch?: boolean; command?: string; healthUrl?: string; timeoutMinutes?: number; maxFixes?: number };
 }
 export interface ScoutConfig {
   repoHours: number;
@@ -37,6 +39,8 @@ export interface Config {
   deliver: Deliver;
   concurrency: number;
   perRepo: number;
+  /** Repos a goal is planned for at once (one model call each). */
+  planners: number;
   maxAttempts: number;
   engineTimeoutMs: number;
   verifyTimeoutMs: number;
@@ -77,8 +81,9 @@ export function defaults(home: string): Config {
     home,
     roots: [dirname(PROJECT_ROOT)],
     deliver: 'merge',
-    concurrency: 3,
-    perRepo: 2,
+    concurrency: 8,
+    perRepo: 4,
+    planners: 8,
     maxAttempts: 2,
     engineTimeoutMs: 20 * 60_000,
     verifyTimeoutMs: 10 * 60_000,
@@ -119,8 +124,9 @@ export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT
     ...base,
     roots: Array.isArray(m.roots) && m.roots.length ? m.roots.map((r) => resolve(r)) : base.roots,
     deliver: m.deliver && ['merge', 'pr', 'branch'].includes(m.deliver) ? m.deliver : base.deliver,
-    concurrency: Math.min(num(m.concurrency, base.concurrency), 32),
-    perRepo: num(m.perRepo, base.perRepo),
+    concurrency: Math.min(num(m.concurrency, base.concurrency), 64),
+    perRepo: Math.min(num(m.perRepo, base.perRepo), 16),
+    planners: Math.min(num(m.planners, base.planners), 32),
     maxAttempts: num(m.maxAttempts, base.maxAttempts),
     engineTimeoutMs: num(m.engineTimeoutMinutes, 20) * 60_000,
     verifyTimeoutMs: num(m.verifyTimeoutMinutes, 10) * 60_000,
@@ -154,4 +160,23 @@ export function loadEnv(file = join(PROJECT_ROOT, '.env')) {
     const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
     if (m && m[1] && process.env[m[1]] === undefined) process.env[m[1]] = m[2]!.replace(/^["']|["']$/g, '');
   }
+}
+
+/** A repo's `deploy` setting, checked. null when it is missing or names nothing to run or watch. */
+export function deployConfig(rc: RepoConfig['deploy']): DeployConfig | null {
+  if (!rc || typeof rc !== 'object') return null;
+  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+  const workflow = str(rc.workflow);
+  const command = str(rc.command);
+  const healthUrl = str(rc.healthUrl) && /^https?:\/\//i.test(rc.healthUrl!) ? rc.healthUrl!.trim() : undefined;
+  if (!workflow && !command && !healthUrl) return null;
+  const mins = typeof rc.timeoutMinutes === 'number' && rc.timeoutMinutes > 0 ? rc.timeoutMinutes : 30;
+  const fixes = typeof rc.maxFixes === 'number' && rc.maxFixes >= 0 ? Math.min(Math.floor(rc.maxFixes), 5) : 2;
+  return {
+    ...(workflow ? { workflow, dispatch: rc.dispatch === true } : {}),
+    ...(command ? { command } : {}),
+    ...(healthUrl ? { healthUrl } : {}),
+    timeoutMs: mins * 60_000,
+    maxFixes: fixes,
+  };
 }

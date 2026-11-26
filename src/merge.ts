@@ -1,0 +1,101 @@
+import { existsSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { git, gitRaw } from './git.ts';
+import type { Repo, Task } from './types.ts';
+import { run, tail, which } from './util.ts';
+import { detectChecks, install, linkModules, runChecks, unlinkModules, usesNode } from './verify.ts';
+
+export interface MergeCtx {
+  home: string;
+  repo: Repo;
+  task: Task;
+  verifyTimeoutMs: number;
+  signal: AbortSignal;
+  phase: (p: string) => void;
+  log: (s: string) => void;
+}
+
+export type MergeResult = { ok: true; commit: string; how: string } | { ok: false; reason: string; detail?: string };
+
+/** The attempt whose result is still waiting on a branch or pull request, if any. */
+export function pendingDelivery(t: Task) {
+  const a = t.attempts.at(-1);
+  return t.status === 'delivered' && a && (a.delivered === 'branch' || a.delivered === 'pr') && !t.deploy ? a : undefined;
+}
+
+/**
+ * Merge a task that was delivered to a branch or pull request into the default branch.
+ * A pull request is merged on GitHub. A branch is rebased onto the newest default branch, checked again and pushed.
+ * The caller holds the repo's delivery lock.
+ */
+export async function mergeDelivered(c: MergeCtx): Promise<MergeResult> {
+  const { repo, task } = c;
+  const a = pendingDelivery(task);
+  if (!a) return { ok: false, reason: 'this task has no branch or pull request waiting to be merged' };
+  if (!repo.hasOrigin) return { ok: false, reason: `${repo.name} has no origin remote to merge into` };
+  const branch = a.branch ?? `autobots/${task.id}`;
+
+  if (a.delivered === 'pr' && a.prUrl && which('gh')) {
+    c.phase('merging the pull request');
+    const r = await run('gh', ['pr', 'merge', a.prUrl, '--squash', '--delete-branch'], { cwd: repo.path, timeoutMs: 120_000, signal: c.signal });
+    c.log(r.out);
+    if (r.code !== 0) return { ok: false, reason: 'GitHub refused to merge the pull request', detail: tail(r.out, 1500) };
+    const v = await run('gh', ['pr', 'view', a.prUrl, '--json', 'mergeCommit', '-q', '.mergeCommit.oid'], { cwd: repo.path, timeoutMs: 60_000 });
+    await gitRaw(repo.path, ['fetch', 'origin', repo.defaultBranch]);
+    const commit = v.stdout.trim() || (await git(repo.path, ['rev-parse', `origin/${repo.defaultBranch}`]));
+    await gitRaw(repo.path, ['branch', '-D', branch]);
+    return { ok: true, commit, how: 'merged the pull request' };
+  }
+
+  // A local branch (or a pushed one with no gh): rebase, check, push.
+  const wt = join(c.home, 'wt', `merge-${repo.name.replace(/[^\w.-]/g, '_')}-${task.id}`);
+  c.phase('preparing the merge');
+  await gitRaw(repo.path, ['fetch', '--prune', 'origin']);
+  const local = (await gitRaw(repo.path, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`])).code === 0;
+  const remote = (await gitRaw(repo.path, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}`])).code === 0;
+  if (!local && !remote) return { ok: false, reason: `the branch ${branch} no longer exists` };
+  unlinkModules(wt);
+  if (existsSync(wt)) {
+    await gitRaw(repo.path, ['worktree', 'remove', '--force', wt]);
+    rmSync(wt, { recursive: true, force: true });
+  }
+  try {
+    await git(repo.path, ['worktree', 'add', '--force', '--detach', wt, local ? branch : `origin/${branch}`]);
+    const rb = await gitRaw(wt, ['rebase', `origin/${repo.defaultBranch}`]);
+    if (rb.code !== 0) {
+      await gitRaw(wt, ['rebase', '--abort']);
+      return { ok: false, reason: `the change conflicts with newer work on ${repo.defaultBranch}`, detail: tail(rb.out, 1200) };
+    }
+    const checks = repo.verify ?? detectChecks(wt);
+    if (checks.length) {
+      linkModules(repo.path, wt);
+      if (usesNode(checks) && !existsSync(join(wt, 'node_modules'))) {
+        c.phase('installing dependencies');
+        const err = await install(wt, c.verifyTimeoutMs, c.signal);
+        if (err) return { ok: false, reason: 'installing dependencies failed', detail: err };
+      }
+      c.phase('verifying');
+      const v = await runChecks(wt, checks, c.verifyTimeoutMs, c.signal, c.log);
+      if (!v.ok) return { ok: false, reason: `the repo's checks failed on top of the newest ${repo.defaultBranch}`, detail: v.failure };
+    }
+    c.phase(`merging to ${repo.defaultBranch}`);
+    const push = await gitRaw(wt, ['push', '--no-verify', 'origin', `HEAD:${repo.defaultBranch}`]);
+    c.log(push.out);
+    if (push.code !== 0) {
+      const prot = /protected|GH006|GH013|rule violations|not allowed/i.test(push.out);
+      return { ok: false, reason: prot ? `${repo.defaultBranch} is protected; merge the pull request on GitHub instead` : `could not push to ${repo.defaultBranch}`, detail: tail(push.out, 1200) };
+    }
+    const commit = await git(wt, ['rev-parse', 'HEAD']);
+    await gitRaw(repo.path, ['branch', '-D', branch]);
+    if (remote) await gitRaw(repo.path, ['push', '--no-verify', 'origin', '--delete', branch]);
+    return { ok: true, commit, how: `merged to ${repo.defaultBranch}${checks.length ? ' after the checks passed' : ''}` };
+  } finally {
+    unlinkModules(wt);
+    await gitRaw(repo.path, ['worktree', 'remove', '--force', wt]);
+    try {
+      rmSync(wt, { recursive: true, force: true });
+    } catch {
+      /* next boot clears wt/ */
+    }
+  }
+}

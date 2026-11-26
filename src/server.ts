@@ -94,7 +94,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       goals: store.state.goals.slice(0, 30).map(rollup),
       ideas: store.state.ideas.slice(0, 40),
       scouts: r.council.live(),
-      repos: r.repos.map((x) => ({ name: x.name, defaultBranch: x.defaultBranch, deliver: x.deliver, github: x.github, hasOrigin: x.hasOrigin, remote: x.remote, preview: !!cfg.repos[x.name]?.preview, open: store.state.tasks.filter((t) => t.repo === x.name && ['inbox', 'queued', 'running'].includes(t.status)).length })),
+      repos: r.repos.map((x) => ({ name: x.name, defaultBranch: x.defaultBranch, deliver: x.deliver, github: x.github, hasOrigin: x.hasOrigin, remote: x.remote, preview: !!cfg.repos[x.name]?.preview, deploy: !!x.deploy, open: store.state.tasks.filter((t) => t.repo === x.name && ['inbox', 'queued', 'running'].includes(t.status)).length })),
       engines: r.engineStatus(),
       providers: r.registry.list().map((p) => ({ ...p, stats: summarizeStats(store.state.providerStats?.[p.id], t0) })),
       pluginErrors: r.registry.loadErrors,
@@ -303,10 +303,36 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         if (m[2] === 'approve') r.approve(t);
         else if (m[2] === 'cancel') r.cancel(t);
         else {
-          if (!r.retryable(t)) throw new HttpError(409, 'not_retryable', `this task is ${t.status}; only blocked or cancelled tasks can be retried`);
+          if (!r.retryable(t)) throw new HttpError(409, 'not_retryable', r.repos.some((x) => x.name === t.repo) ? `this task is ${t.status}; only blocked or cancelled tasks can be retried` : `${t.repo} is no longer on disk or is ignored, so its tasks cannot be retried`);
           r.retry(t);
         }
         return json(res, 200, { ok: true });
+      }
+      m = /^\/api\/tasks\/([^/]+)\/(merge|deploy)$/.exec(path);
+      if (m) {
+        const t = need(m[1]!);
+        if (m[2] === 'deploy') {
+          try {
+            r.redeploy(t);
+          } catch (e) {
+            throw new HttpError(409, 'not_deployable', String((e as Error).message));
+          }
+          push();
+          return json(res, 202, { ok: true });
+        }
+        if (!r.mergeable(t)) throw new HttpError(409, 'not_mergeable', t.merged ? 'this task is already merged' : `this task is ${t.status} with nothing waiting on a branch or pull request`);
+        // Merging rebases and re-runs the checks, which can take minutes: answer now, report through the state stream.
+        void r.merge(t);
+        push();
+        return json(res, 202, { ok: true });
+      }
+      if (path === '/api/inbox/approve') {
+        const repo = b.repo ? String(b.repo) : '';
+        let n = 0;
+        for (const t of store.state.tasks) if (t.status === 'inbox' && (!repo || t.repo === repo)) (r.approve(t), n++);
+        void r.tick();
+        push();
+        return json(res, 200, { ok: true, approved: n });
       }
       m = /^\/api\/tasks\/([^/]+)\/priority$/.exec(path);
       if (m) {
@@ -334,7 +360,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const t = need(m[1]!);
         const type = String(b.type ?? '');
         const value = String(b.value ?? '');
-        const retryable = t.status === 'blocked' || t.status === 'cancelled';
+        const retryable = r.retryable(t);
         if (type === 'retry_with_prompt' || type === 'retry_with_engine' || type === 'retry') {
           if (!retryable) throw new HttpError(409, 'not_retryable', `this task is ${t.status}, so it cannot be retried`);
           if (type === 'retry_with_prompt' && !String(b.prompt ?? '').trim()) throw new HttpError(400, 'bad_action', 'the new request is empty');
