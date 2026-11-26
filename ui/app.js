@@ -902,7 +902,7 @@ async function chatSend(id, text, hidden = false) {
   drawChat();
   try {
     const r = await api(`/api/tasks/${id}/chat`, { messages: c.turns.map(({ role, content }) => ({ role, content })) });
-    c.turns.push({ role: 'assistant', content: r.reply, actions: r.actions || [], provider: r.provider });
+    c.turns.push({ role: 'assistant', content: r.reply, actions: r.actions || [], provider: r.provider, providerName: r.providerName, model: r.model });
   } catch (e) {
     c.turns.push({ role: 'assistant', content: e.message, error: true });
   }
@@ -933,7 +933,7 @@ function drawChat() {
     if (m.hidden) continue;
     const el = h('div', { class: `cm ${m.role}${m.error ? ' err' : ''}${m.note ? ' note' : ''}` }, h('div', { class: 'cm-t' }, m.content));
     if (m.actions?.length) el.append(h('div', { class: 'cm-a' }, m.actions.map((a) => h('button', { class: `btn sm${a.type === 'cancel' ? ' danger' : ' primary'}`, type: 'button', title: a.type === 'retry_with_prompt' ? a.prompt : a.type, onclick: () => chatApply(id, m, a) }, a.label))));
-    if (m.role === 'assistant' && m.provider) el.append(h('div', { class: 'meta' }, `via ${m.provider}`));
+    if (m.role === 'assistant' && m.provider) el.append(h('div', { class: 'meta', title: `Answered by ${m.providerName || m.provider}${m.model ? `, model ${m.model}` : ''}` }, `via ${m.providerName || m.provider}${m.model ? ` · ${m.model}` : ''}`));
     msgs.append(el);
   }
   if (c.busy) msgs.append(h('div', { class: 'cm assistant' }, h('div', { class: 'cm-t muted' }, 'Thinking…')));

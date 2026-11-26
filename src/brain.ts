@@ -50,8 +50,40 @@ interface Plan {
   prompt?: string;
 }
 
-/** Fan a goal out across every repo. One small, parallel LLM judgement per repo; the result is a task tree. */
+interface Triage {
+  actionable: boolean;
+  reason: string;
+}
+
+/** One cheap call before any fan-out: is this text a code-change request at all? Greetings, questions and vague chatter stop here instead of going to every repo. */
+export async function triageGoal(r: Runner, text: string, signal: AbortSignal): Promise<Triage> {
+  const { text: reply } = await ask(
+    r,
+    'You triage messages typed into a box that sends work to an autonomous coding agent working across many git repositories. Reply with a single JSON object only.',
+    `Message: "${text}"\n\nIs this an actionable request to change code, docs, config or tests in software projects? Greetings, small talk, status checks ("whats up", "hi", "how are you"), questions, and vague text with no concrete change are NOT actionable.\nReply: {"actionable":boolean,"reason":"one short sentence"}`,
+    signal,
+    0,
+  );
+  const t = extractJson<Triage>(reply);
+  return { actionable: t.actionable === true, reason: oneLine(t.reason || 'not an actionable request', 160) };
+}
+
+/** Fan a goal out across every repo. Triage first (one call); then one small, parallel LLM judgement per repo; the result is a task tree. */
 export async function planGoal(r: Runner, goal: Goal, signal: AbortSignal) {
+  // If triage itself fails, fall through: the per-repo judgement still guards against bad changes.
+  const triage = await triageGoal(r, goal.text, signal).catch((e) => {
+    r.log.add('warn', `goal triage failed, planning anyway: ${oneLine(String((e as Error).message), 120)}`);
+    return null;
+  });
+  if (triage && !triage.actionable) {
+    r.store.mutate(() => {
+      goal.status = 'failed';
+      goal.error = `not sent to repos: ${triage.reason}`;
+      for (const it of goal.items) (it.state = 'skipped'), (it.reason = triage.reason);
+    });
+    r.log.add('info', `goal not actionable, nothing queued: "${oneLine(goal.text, 60)}" (${triage.reason})`);
+    return;
+  }
   const queue = [...goal.items];
   const worker = async (i: number) => {
     for (let item = queue.shift(); item; item = queue.shift()) {
@@ -92,8 +124,37 @@ export async function planGoal(r: Runner, goal: Goal, signal: AbortSignal) {
   r.log.add('ok', `goal planned: ${n} change(s) across ${goal.items.length} repos — "${oneLine(goal.text, 60)}"`);
 }
 
+/** Repos the request names by folder name (case-insensitive, whole words, so "app" does not match "application"). */
+export function namedRepos(r: Runner, text: string): Repo[] {
+  return r.repos.filter((repo) => {
+    const esc = repo.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(^|[^\\w-])${esc}($|[^\\w-])`, 'i').test(text);
+  });
+}
+
+/** A request that names a project goes straight to that project's queue: no model judgement, no fan-out. */
+function createTargetedGoal(r: Runner, text: string, repos: Repo[]): Goal {
+  const goal: Goal = { id: newId(), text, created: now(), status: 'active', items: repos.map((x) => ({ repo: x.name, state: 'task' as const })) };
+  for (const item of goal.items) {
+    const t = r.add({ repo: item.repo, prompt: text, priority: 2, source: 'goal', key: `goal:${goal.id}:${item.repo}` });
+    if (t) {
+      r.store.mutate(() => void (t.goal = goal.id));
+      item.taskId = t.id;
+    } else {
+      item.state = 'error';
+      item.reason = 'task already exists';
+    }
+  }
+  r.store.mutate((s) => void s.goals.unshift(goal));
+  r.log.add('ok', `request queued for ${goal.items.map((i) => i.repo).join(', ')}: "${oneLine(text, 60)}"`);
+  void r.tick();
+  return goal;
+}
+
 export function createGoal(r: Runner, text: string): Goal {
   if (!text.trim()) throw new Error('say what you want done');
+  const named = namedRepos(r, text);
+  if (named.length) return createTargetedGoal(r, text.trim(), named);
   const reason = r.registry.unavailable();
   if (reason) throw new Error(`cannot plan without a provider: ${reason}`);
   const goal: Goal = { id: newId(), text: text.trim(), created: now(), status: 'planning', items: r.repos.map((x) => ({ repo: x.name, state: 'planning' as const })) };

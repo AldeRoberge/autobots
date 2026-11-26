@@ -241,7 +241,7 @@ export class Registry {
   }
 
   /** One completion with failover down the priority list. Only throws ProviderError('unknown'|last error) when all fail. */
-  async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}, prefer?: number, only?: string): Promise<{ message: ChatMessage; provider: string }> {
+  async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}, prefer?: number, only?: string): Promise<{ message: ChatMessage; provider: string; providerName: string; model: string }> {
     let last: ProviderError | undefined;
     let order = only ? this.usable().filter((p) => p.id === only) : this.usable();
     // `prefer` rotates the start so different agents are served by different models when several are available.
@@ -255,10 +255,12 @@ export class Registry {
       try {
         const usage: { tokensIn?: number; tokensOut?: number } = {};
         let message: ChatMessage | undefined;
+        let usedModel = p.model;
         const models = [p.model, ...(p.fallbackModels ?? [])];
         for (let i = 0; i < models.length; i++) {
           try {
             message = await chat(i ? { ...p, model: models[i]! } : p, messages, tools, signal, usage);
+            usedModel = models[i]!;
             if (i) onNote(`${p.id}: ${models[0]} unavailable; answered by ${models[i]}`);
             break;
           } catch (me) {
@@ -280,7 +282,7 @@ export class Registry {
           delete h.failingSince;
           delete h.holdUntil;
         });
-        return { message, provider: p.id };
+        return { message, provider: p.id, providerName: p.name, model: usedModel };
       } catch (e) {
         const err = e instanceof ProviderError ? e : new ProviderError('unknown', p.id, String((e as Error)?.message ?? e));
         if (err.kind === 'aborted') throw err;
