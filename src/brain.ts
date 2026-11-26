@@ -1,9 +1,13 @@
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { gitRaw } from './git.ts';
+import { ReplyError, extractList, extractObject } from './reply.ts';
 import type { Runner } from './runner.ts';
 import type { Goal, Idea, Opinion, Repo } from './types.ts';
 import { newId, now, oneLine, projectOn, repoRank, replyText, tail } from './util.ts';
 
 export { replyText };
+export { extractJson, extractList, extractObject, ReplyError } from './reply.ts';
 
 /** Plain-text completion with failover. `prefer` rotates which provider answers first. */
 async function ask(r: Runner, system: string, user: string, signal: AbortSignal, prefer?: number): Promise<{ text: string; provider: string }> {
@@ -11,76 +15,58 @@ async function ask(r: Runner, system: string, user: string, signal: AbortSignal,
   return { text: replyText(message.content), provider };
 }
 
-/** Every JSON object or array in a model reply, in order. Prose, code fences and <think> blocks are skipped. */
-function jsonValues(reply: unknown): { values: unknown[]; sawJson: boolean } {
-  const t = replyText(reply)
-    .replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '')
-    .replace(/^[\s\S]*<\/think(?:ing)?>/i, '')
-    .replace(/```[a-z]*/gi, '');
-  const values: unknown[] = [];
-  let sawJson = false;
-  for (let i = 0; i < t.length; i++) {
-    if (t[i] !== '{' && t[i] !== '[') continue;
-    sawJson = true;
-    // Find the matching close bracket, honouring strings, then parse just that slice.
-    let depth = 0;
-    let str = false;
-    let end = -1;
-    for (let j = i; j < t.length; j++) {
-      const ch = t[j];
-      if (str) {
-        if (ch === '\\') j++;
-        else if (ch === '"') str = false;
-      } else if (ch === '"') str = true;
-      else if (ch === '{' || ch === '[') depth++;
-      else if (ch === '}' || ch === ']') {
-        if (--depth === 0) {
-          end = j;
-          break;
-        }
-      }
-    }
-    if (end < 0) continue;
-    try {
-      values.push(JSON.parse(t.slice(i, end + 1)));
-      i = end;
-    } catch {
-      /* not JSON here (prose in brackets): keep scanning */
-    }
-  }
-  return { values, sawJson };
-}
+/** Replies that did not parse are kept here (under the data folder), newest REPLIES_KEPT of them. */
+export const REPLIES_DIR = 'replies';
+const REPLIES_KEPT = 50;
 
-/** First JSON value in a model reply (models wrap JSON in prose and code fences). */
-export function extractJson<T>(text: unknown): T {
-  const { values, sawJson } = jsonValues(text);
-  if (!sawJson) throw new Error('no JSON in reply');
-  // Prefer an object or a list of objects over stray prose like "proposal [0]".
-  const v = values.find((x) => !Array.isArray(x) || x.some((e) => e && typeof e === 'object')) ?? values[0];
-  if (v === undefined) throw new Error('reply JSON did not parse');
-  return v as T;
+/** Keep a reply that could not be read, so the failure can be diagnosed. Returns its path under the data folder, or null. */
+export function saveBadReply(r: Runner, label: string, provider: string, err: ReplyError): string | null {
+  const home = r.cfg?.home;
+  if (!home) return null;
+  try {
+    const dir = join(home, REPLIES_DIR);
+    mkdirSync(dir, { recursive: true });
+    const name = `${new Date().toISOString().replace(/[:.]/g, '-')}-${label.replace(/[^\w.-]+/g, '_').slice(0, 60)}-${provider.replace(/[^\w.-]+/g, '_')}.txt`;
+    writeFileSync(join(dir, name), `label: ${label}\nprovider: ${provider}\nerror: ${err.message}\nlength: ${err.raw.length}\n\n${err.raw}`);
+    const old = readdirSync(dir).filter((f) => f.endsWith('.txt')).sort();
+    for (const f of old.slice(0, Math.max(0, old.length - REPLIES_KEPT))) rmSync(join(dir, f), { force: true });
+    return `${REPLIES_DIR}/${name}`;
+  } catch {
+    return null; // diagnostics must never break the work
+  }
 }
 
 /**
- * A list of objects from a model reply, whatever shape the model chose: a bare list, a list under
- * `key` (or under any single list field, e.g. {"reviews":[...]}), one object, or several objects in a row.
+ * Ask for JSON and read it with `parse`. A reply that does not parse is saved and logged, then asked
+ * once more of the next provider, told what went wrong. Throws the last error when both fail.
  */
-export function extractList<T extends object>(text: unknown, key?: string): T[] {
-  const { values, sawJson } = jsonValues(text);
-  if (!sawJson) throw new Error('no JSON in reply');
-  const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
-  const objs = (xs: unknown[]) => xs.filter(isObj) as T[];
-  for (const v of values) if (Array.isArray(v) && v.some(isObj)) return objs(v);
-  for (const v of values) {
-    if (!isObj(v)) continue;
-    if (key && Array.isArray(v[key])) return objs(v[key] as unknown[]);
-    const lists = Object.values(v).filter(Array.isArray);
-    if (lists.length === 1 && (lists[0]!.length === 0 || lists[0]!.some(isObj))) return objs(lists[0]!);
+export async function askJson<T>(
+  r: Runner,
+  label: string,
+  system: string,
+  user: string,
+  signal: AbortSignal,
+  prefer: number | undefined,
+  parse: (text: string) => T,
+): Promise<{ value: T; provider: string }> {
+  const tried: string[] = [];
+  let last: ReplyError | undefined;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const retry = last
+      ? `\n\nYour previous reply could not be read (${last.message}). Reply again with only the JSON value: no prose, no code fence, line breaks inside strings written as \\n and quotes inside strings written as \\".`
+      : '';
+    const { text, provider } = await ask(r, system, user + retry, signal, attempt ? (prefer ?? 0) + 1 : prefer);
+    try {
+      return { value: parse(text), provider };
+    } catch (e) {
+      if (!(e instanceof ReplyError)) throw e;
+      last = e;
+      tried.push(provider);
+      const saved = saveBadReply(r, label, provider, e);
+      r.log.add('warn', `${label}: ${provider} sent a reply that could not be read (${e.message})${saved ? `; saved as ${saved}` : ''}: ${oneLine(e.raw, 160)}`);
+    }
   }
-  if (values.some((v) => Array.isArray(v) && !v.length)) return [];
-  const loose = objs(values);
-  if (!loose.length) throw new Error('reply JSON did not parse');
-  return loose;
+  throw new ReplyError(`${last!.message} (${tried.join(', then ')})`, last!.raw);
 }
 
 /** What a model needs to know about a repo: read from the default branch, never the dirty working tree. */
@@ -101,7 +87,7 @@ export async function repoContext(repo: Repo): Promise<string> {
 // ───────────────────────── chat box: goal → per-repo plan ─────────────────────────
 
 interface Plan {
-  applies: boolean;
+  applies: boolean | string;
   reason: string;
   title?: string;
   prompt?: string;
@@ -119,15 +105,17 @@ export async function planGoal(r: Runner, goal: Goal, signal: AbortSignal) {
         continue;
       }
       try {
-        const { text } = await ask(
+        const { value: p } = await askJson(
           r,
-          'You plan code changes for ONE git repository so an autonomous coding agent can carry them out. Reply with a single JSON object only.',
+          `goal plan for ${repo.name}`,
+          'You plan code changes for ONE git repository so an autonomous coding agent can carry them out. Reply with a single JSON object only: no prose, no code fence. Inside strings, write line breaks as \\n and quotes as \\".',
           `GOAL from the owner (applies to many repos): "${goal.text}"\n\n${await repoContext(repo)}\n\nDecide if this repo needs a change for the goal. If it already satisfies the goal, or the goal does not make sense for this repo, applies=false.\nReply: {"applies":boolean,"reason":"one sentence","title":"short imperative title","prompt":"precise, self-contained instructions for the coding agent: which files, what to add, how to confirm"}`,
           signal,
           i,
+          (text) => extractObject<Plan>(text, ['applies']),
         );
-        const p = extractList<Plan>(text)[0] ?? ({} as Plan);
-        if (!p.applies || !p.prompt) {
+        // A model that writes "false" as a string still means false.
+        if ((p.applies !== true && p.applies !== 'true') || !p.prompt) {
           upd((it) => ((it.state = 'skipped'), (it.reason = oneLine(p.reason || 'not needed', 160))));
           continue;
         }
@@ -342,14 +330,16 @@ export class Council {
       PERSONAS.map(async (pe, i) => {
         this.set(pe.name, 'working', `looking for ${pe.name === 'UX designer' ? 'user experience' : pe.name === 'Power user' ? 'quality-of-life' : 'feature'} ideas in ${repo.name}`);
         try {
-          const { text, provider } = await ask(
+          const { value: proposals, provider } = await askJson(
             r,
+            `${pe.name} ideas for ${repo.name}`,
             `You are the "${pe.name}" on a team that improves software repos. You look for ${pe.focus} ${WANTED} Propose only changes a coding agent can finish in one sitting and that are safe. ${NEVER} Proposing nothing is a good answer. Reply with JSON only.`,
             `${ctx}\n\nAlready done or proposed (do not repeat): ${known.join(' | ') || 'none'}\n\nReply: {"ideas":[{"title":"short imperative, in the user's terms","prompt":"precise instructions for the coding agent","why":"one sentence: what the user gains"}]} with at most 2 ideas. {"ideas":[]} if nothing is clearly worth doing.`,
             signal,
             i,
+            (text) => extractList<Proposal>(text, 'ideas'),
           );
-          const mine: Idea[] = extractList<Proposal>(text, 'ideas')
+          const mine: Idea[] = proposals
             .slice(0, 2)
             .filter((p) => p.title && p.prompt)
             .map((p) => ({
@@ -397,14 +387,16 @@ export class Council {
         const mine = live.filter((x) => x.proposedBy !== pe.name).length;
         this.set(pe.name, 'working', `reviewing ${mine} proposal${mine === 1 ? '' : 's'} for ${repo.name}`);
         try {
-          const { text, provider } = await ask(
+          const { value: reviews, provider } = await askJson(
             r,
+            `${pe.name} review for ${repo.name}`,
             `You are the "${pe.name}" reviewing proposed changes to a repo. Be skeptical and honest: a bad change that ships is worse than no change. Risk means anything that could break: renamed or moved paths, imports, links, scripts, other people's setups. Score a rename, move or restructure of existing files at risk 8 or more. Score anything an AI agent cannot finish alone (it needs native speakers, user testing, manual or visual checks) at value 1. Value means what a person using the project gains: score housekeeping a user would never notice at value 2 or less. ${WANTED} ${NEVER} Reply with JSON only.`,
             `${ctx}\n\nProposals:\n${listing}\n\nScore each 1-10: value (benefit), risk (chance it breaks something), effort (size). Reply: [{"i":0,"value":7,"risk":2,"effort":3,"comment":"one sentence"}]`,
             signal,
             pi + 1,
+            (text) => extractList<Review>(text, 'reviews'),
           );
-          for (const rv of extractList<Review>(text, 'reviews')) {
+          for (const rv of reviews) {
             const idea = live[Number(rv.i)];
             if (!idea || idea.proposedBy === pe.name) continue;
             const op: Opinion = { agent: pe.name, provider, text: oneLine(rv.comment ?? '', 200), value: clamp(rv.value), risk: clamp(rv.risk), effort: clamp(rv.effort) };
