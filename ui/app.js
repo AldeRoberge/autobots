@@ -58,19 +58,20 @@ function ago(t) {
   if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m ago`;
   return `${Math.floor(s / 86400)}d ago`;
 }
+/** Time left until a future moment: "in 42m". */
+function until(t) {
+  const s = Math.round((t - Date.now()) / 1000);
+  if (s < 5) return 'any moment';
+  if (s < 60) return `in ${s}s`;
+  if (s < 3600) return `in ${Math.ceil(s / 60)}m`;
+  if (s < 86400) return `in ${Math.floor(s / 3600)}h ${pad(Math.floor((s % 3600) / 60))}m`;
+  return `in ${Math.floor(s / 86400)}d`;
+}
 function elapsed(t) {
   const s = Math.max(0, Math.round((Date.now() - t) / 1000));
   return s < 3600 ? `${Math.floor(s / 60)}m ${pad(s % 60)}s` : `${Math.floor(s / 3600)}h ${pad(Math.floor((s % 3600) / 60))}m`;
 }
-/** A future time as a countdown: "in 4m", "in 1h 05m", "any moment now". */
-function inTime(t) {
-  const s = Math.round((t - Date.now()) / 1000);
-  if (s < 5) return 'any moment now';
-  if (s < 60) return `in ${s}s`;
-  if (s < 3600) return `in ${Math.ceil(s / 60)}m`;
-  return `in ${Math.floor(s / 3600)}h ${pad(Math.floor((s % 3600) / 60))}m`;
-}
-const fmtWhen = (t, m) => (m === 'ago' ? ago(t) : m === 'in' ? inTime(t) : elapsed(t));
+const fmtWhen = (t, mode) => (mode === 'ago' ? ago(t) : mode === 'in' ? until(t) : elapsed(t));
 const when = (t, mode = 'ago') => h('span', { 'data-t': t, 'data-m': mode, title: new Date(t).toLocaleString() }, fmtWhen(t, mode));
 function tick() {
   for (const e of document.querySelectorAll('[data-t]')) e.textContent = fmtWhen(+e.dataset.t, e.dataset.m);
@@ -523,6 +524,20 @@ function ideasView() {
   );
 }
 
+/**
+ * How each engine is shown. The id stays what config and retries use; this is only the label.
+ * `api` and `bionic` are both autobots' own agent loop (file tools, code search, tests); they differ in which models they call.
+ */
+const ENGINES = {
+  claude: { icon: '✳️', name: 'Claude Code', what: 'Anthropic’s CLI on this computer' },
+  codex: { icon: '📘', name: 'Codex', what: 'OpenAI’s CLI on this computer' },
+  bionic: { icon: '🖥️', name: 'Bionic', what: 'built-in agent on this computer’s own model' },
+  api: { icon: '🌐', name: 'Autobots agent', what: 'built-in agent on the model providers below' },
+};
+const engineInfo = (id) => ENGINES[id] || { icon: '🛠️', name: id ? id[0].toUpperCase() + id.slice(1) : '?', what: 'custom command' };
+const engineName = (id) => engineInfo(id).name;
+const cap = (t) => (t ? t[0].toUpperCase() + t.slice(1) : t);
+
 const PROVIDER_ICONS = { bionic: '🖥️', groq: '⚡', cerebras: '🧠', nvidia: '🟩', gemini: '✨', mistral: '🌬️', zai: '🔷',openrouter: '🔀', cloudflare: '☁️', deepseek: '🐋', github: '🐙' };
 
 /** Tiny inline-SVG line chart. `vals` may hold nulls (gaps). Built with DOM calls only. */
@@ -722,11 +737,53 @@ function providerBadge(hl) {
   return h('div', { class: 'meta', 'data-health': 'never' }, 'never used');
 }
 
+/** Providers the failover list would try right now, in order (mirrors Registry.usable). */
+function usableProviders() {
+  const t = Date.now();
+  return S.providers.filter((p) => !['no-key', 'disabled'].includes(p.health.status) && !(p.health.holdUntil > t));
+}
+
+/** What a ready engine will actually use, so "ready" says something. */
+function engineReadyDetail(e) {
+  if (e.name === 'api') {
+    const ps = usableProviders();
+    if (!ps.length) return null;
+    const short = (p) => p.name.replace(/\s*\(.*\)$/, '');
+    const first = ps.slice(0, 3).map((p) => h('span', { class: 'eng-p' }, h('span', { 'aria-hidden': 'true' }, PROVIDER_ICONS[p.id] || '🔌'), ' ', short(p)));
+    const chain = first.flatMap((x, i) => (i ? [h('span', { class: 'eng-arrow', 'aria-label': 'then' }, '→'), x] : [x]));
+    return h('span', { class: 'eng-chain', title: 'Tries these in order and moves to the next when one is limited or failing' }, 'tries ', ...chain, ps.length > 3 ? h('span', { class: 'muted' }, `+${ps.length - 3} more`) : null);
+  }
+  if (e.name === 'bionic') {
+    const b = S.providers.find((p) => p.id === 'bionic');
+    return b ? h('span', null, 'runs ', h('span', { class: 'mono' }, b.model || b.models?.[0] || 'the local model'), ', no limits') : null;
+  }
+  return null;
+}
+
+function engineRow(e) {
+  const info = engineInfo(e.name);
+  // Server reasons name the engine by id ("claude is at its limit"): use its label, but leave `command` names alone.
+  const id = new RegExp(`(?<![\\w\`])${e.name.replace(/[.*+?^$|()[\]{}\\]/g, '\\$&')}(?![\\w\`])`, 'g');
+  const reason = e.reason && cap(e.reason.replace(id, info.name));
+  const detail = e.ready ? engineReadyDetail(e) : null;
+  return h('div', { class: 'row eng', 'data-engine': e.name },
+    h('span', { class: `dot ${e.ready ? 'ok' : 'error'}`, title: e.ready ? 'Ready' : 'Not available' }),
+    h('span', { class: 'eng-ico', 'aria-hidden': 'true' }, info.icon),
+    h('div', { class: 'grow' },
+      h('div', { class: 'eng-h' }, h('b', null, info.name), h('span', { class: 'muted sm' }, info.what), h('span', { class: 'label mono eng-id', title: 'Engine id, as used in config and when retrying on another engine' }, e.name)),
+      reason
+        ? h('div', { class: 'meta' }, h('span', null, reason, e.holdUntil ? [' · back ', when(e.holdUntil, 'in')] : null))
+        : h('div', { class: 'meta' }, h('span', null, 'Ready', detail ? [' · ', detail] : null)),
+    ),
+    e.fails ? h('span', { class: 'label' }, `${e.fails} recent failure${e.fails === 1 ? '' : 's'}`) : null,
+  );
+}
+
 function providersView() {
   const frag = h('div', null);
   for (const e of S.pluginErrors) frag.append(h('div', { class: 'bn', style: 'border-radius:6px;margin-bottom:8px' }, `Plugin ${e.file} failed to load: ${e.message}`));
   frag.append(h('h2', null, 'Engines', h('span', { class: 'muted sm' }, 'who can do the work')));
-  frag.append(h('div', { class: 'box' }, S.engines.map((e) => h('div', { class: 'row' }, h('span', { class: `dot ${e.ready ? 'ok' : 'error'}` }), h('div', { class: 'grow' }, h('b', null, e.name), e.reason ? h('div', { class: 'meta' }, e.reason, e.holdUntil ? [' · back ', when(e.holdUntil, 'in')] : null) : h('div', { class: 'meta' }, 'ready')), e.fails ? h('span', { class: 'label' }, `${e.fails} recent failures`) : null))));
+  frag.append(h('div', { class: 'box' }, S.engines.map(engineRow)));
   const PSTATE = { ok: 'Working', error: 'Failing', 'no-key': 'No key', disabled: 'Disabled' };
   const stateOf = (hl) => PSTATE[hl.status] || 'Not checked yet';
   const groups = [['ok', 'available'], ['unchecked', 'not checked yet'], ['error', 'failing'], ['no-key', 'need a key'], ['disabled', 'disabled']];
@@ -1134,7 +1191,7 @@ function fixPrompt(t) {
   const lines = ['Fix this issue in the ' + t.repo + ' repository.', '', 'Title: ' + t.title, '', 'Request:', (t.prompt || '').trim()];
   if (t.note) lines.push('', 'Status: ' + (STATUS[t.status] || t.status) + '. ' + t.note);
   if (last) {
-    lines.push('', 'Last attempt (' + last.n + ', ' + last.engine + (last.outcome ? ', ' + last.outcome : '') + '):');
+    lines.push('', 'Last attempt (' + last.n + ', ' + engineName(last.engine) + (last.outcome ? ', ' + last.outcome : '') + '):');
     if (last.reason) lines.push(last.reason);
     if (last.detail) lines.push('', clip(last.detail));
   }
@@ -1179,7 +1236,7 @@ function renderDrawer() {
   acts.push(h('button', { class: 'btn', type: 'button', title: 'Copy a prompt that asks an agent to fix this issue', onclick: (e) => copyFixPrompt(t, e.currentTarget) }, 'Copy prompt'));
   const tl = t.attempts.map((a) => h('div', null,
     ico(a.outcome === 'delivered' ? 'delivered' : a.outcome ? 'blocked' : 'running', `${a.outcome === 'delivered' ? 's-delivered' : a.outcome ? 's-blocked' : 's-running spin'}`, 14),
-    h('b', null, `Attempt ${a.n}`), ' · ', a.engine, ' · ', a.outcome || 'running', a.endedAt ? [' · ', when(a.endedAt)] : null,
+    h('b', null, `Attempt ${a.n}`), ' · ', engineName(a.engine), ' · ', a.outcome || 'running', a.endedAt ? [' · ', when(a.endedAt)] : null,
     a.reason ? h('div', { class: 'meta' }, a.reason) : null,
     a.verified != null ? h('div', { class: 'meta' }, a.verified ? 'Checks passed' : 'Checks failed') : a.outcome === 'delivered' ? h('div', { class: 'meta' }, 'Not verified: this repo has no checks') : null,
     a.files ? h('div', { class: 'meta' }, `${a.files} file${a.files > 1 ? 's' : ''} changed`, a.commit ? ` · ${a.commit.slice(0, 7)}` : '', a.delivered ? ` · ${a.delivered}` : '') : null,
