@@ -1,29 +1,86 @@
 import { gitRaw } from './git.ts';
 import type { Runner } from './runner.ts';
 import type { Goal, Idea, Opinion, Repo } from './types.ts';
-import { newId, now, oneLine, tail } from './util.ts';
+import { newId, now, oneLine, repoRank, replyText, tail } from './util.ts';
+
+export { replyText };
 
 /** Plain-text completion with failover. `prefer` rotates which provider answers first. */
 async function ask(r: Runner, system: string, user: string, signal: AbortSignal, prefer?: number): Promise<{ text: string; provider: string }> {
   const { message, provider } = await r.registry.chat([{ role: 'system', content: system }, { role: 'user', content: user }], [], signal, undefined, prefer);
-  return { text: message.content ?? '', provider };
+  return { text: replyText(message.content), provider };
+}
+
+/** Every JSON object or array in a model reply, in order. Prose, code fences and <think> blocks are skipped. */
+function jsonValues(reply: unknown): { values: unknown[]; sawJson: boolean } {
+  const t = replyText(reply)
+    .replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '')
+    .replace(/^[\s\S]*<\/think(?:ing)?>/i, '')
+    .replace(/```[a-z]*/gi, '');
+  const values: unknown[] = [];
+  let sawJson = false;
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] !== '{' && t[i] !== '[') continue;
+    sawJson = true;
+    // Find the matching close bracket, honouring strings, then parse just that slice.
+    let depth = 0;
+    let str = false;
+    let end = -1;
+    for (let j = i; j < t.length; j++) {
+      const ch = t[j];
+      if (str) {
+        if (ch === '\\') j++;
+        else if (ch === '"') str = false;
+      } else if (ch === '"') str = true;
+      else if (ch === '{' || ch === '[') depth++;
+      else if (ch === '}' || ch === ']') {
+        if (--depth === 0) {
+          end = j;
+          break;
+        }
+      }
+    }
+    if (end < 0) continue;
+    try {
+      values.push(JSON.parse(t.slice(i, end + 1)));
+      i = end;
+    } catch {
+      /* not JSON here (prose in brackets): keep scanning */
+    }
+  }
+  return { values, sawJson };
 }
 
 /** First JSON value in a model reply (models wrap JSON in prose and code fences). */
-export function extractJson<T>(text: string): T {
-  const t = text.replace(/```(?:json)?/g, '');
-  const start = t.search(/[[{]/);
-  if (start < 0) throw new Error('no JSON in reply');
-  const open = t[start]!;
-  const close = open === '{' ? '}' : ']';
-  for (let end = t.lastIndexOf(close); end > start; end = t.lastIndexOf(close, end - 1)) {
-    try {
-      return JSON.parse(t.slice(start, end + 1)) as T;
-    } catch {
-      /* shrink */
-    }
+export function extractJson<T>(text: unknown): T {
+  const { values, sawJson } = jsonValues(text);
+  if (!sawJson) throw new Error('no JSON in reply');
+  // Prefer an object or a list of objects over stray prose like "proposal [0]".
+  const v = values.find((x) => !Array.isArray(x) || x.some((e) => e && typeof e === 'object')) ?? values[0];
+  if (v === undefined) throw new Error('reply JSON did not parse');
+  return v as T;
+}
+
+/**
+ * A list of objects from a model reply, whatever shape the model chose: a bare list, a list under
+ * `key` (or under any single list field, e.g. {"reviews":[...]}), one object, or several objects in a row.
+ */
+export function extractList<T extends object>(text: unknown, key?: string): T[] {
+  const { values, sawJson } = jsonValues(text);
+  if (!sawJson) throw new Error('no JSON in reply');
+  const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+  const objs = (xs: unknown[]) => xs.filter(isObj) as T[];
+  for (const v of values) if (Array.isArray(v) && v.some(isObj)) return objs(v);
+  for (const v of values) {
+    if (!isObj(v)) continue;
+    if (key && Array.isArray(v[key])) return objs(v[key] as unknown[]);
+    const lists = Object.values(v).filter(Array.isArray);
+    if (lists.length === 1 && (lists[0]!.length === 0 || lists[0]!.some(isObj))) return objs(lists[0]!);
   }
-  throw new Error('reply JSON did not parse');
+  if (values.some((v) => Array.isArray(v) && !v.length)) return [];
+  const loose = objs(values);
+  if (!loose.length) throw new Error('reply JSON did not parse');
+  return loose;
 }
 
 /** What a model needs to know about a repo: read from the default branch, never the dirty working tree. */
@@ -69,7 +126,7 @@ export async function planGoal(r: Runner, goal: Goal, signal: AbortSignal) {
           signal,
           i,
         );
-        const p = extractJson<Plan>(text);
+        const p = extractList<Plan>(text)[0] ?? ({} as Plan);
         if (!p.applies || !p.prompt) {
           upd((it) => ((it.state = 'skipped'), (it.reason = oneLine(p.reason || 'not needed', 160))));
           continue;
@@ -240,7 +297,8 @@ export class Council {
     const open = (name: string) => r.store.state.tasks.some((t) => t.repo === name && ['queued', 'running', 'inbox'].includes(t.status) && t.source === 'scout');
     const candidates = r.repos
       .filter((x) => r.cfg.repos[x.name]?.scout !== false && !open(x.name) && now() - (r.store.state.scoutedAt[x.name] ?? 0) > sc.repoHours * 3_600_000)
-      .sort((a, b) => (r.store.state.scoutedAt[a.name] ?? 0) - (r.store.state.scoutedAt[b.name] ?? 0));
+      // Your order first (higher projects get scouted first), then the one scouted longest ago.
+      .sort((a, b) => repoRank(r.store.state.repoOrder, a.name) - repoRank(r.store.state.repoOrder, b.name) || (r.store.state.scoutedAt[a.name] ?? 0) - (r.store.state.scoutedAt[b.name] ?? 0));
     const repo = candidates[0];
     if (!repo) return;
     this.busy = true;
@@ -277,7 +335,7 @@ export class Council {
             i,
           );
           let n = 0;
-          for (const p of extractJson<{ ideas: Proposal[] }>(text).ideas.slice(0, 2)) if (p.title && p.prompt) (proposals.push({ by: i, p }), n++);
+          for (const p of extractList<Proposal>(text, 'ideas').slice(0, 2)) if (p.title && p.prompt) (proposals.push({ by: i, p }), n++);
           this.set(pe.name, 'done', n ? `proposed ${n} idea${n > 1 ? 's' : ''} for ${repo.name}` : `found nothing worth doing in ${repo.name}`, provider);
         } catch (e) {
           this.set(pe.name, 'failed', `could not propose for ${repo.name}: ${oneLine(String((e as Error).message), 80)}`);
@@ -330,8 +388,8 @@ export class Council {
             signal,
             pi + 1,
           );
-          for (const rv of extractJson<Review[]>(text)) {
-            const idea = live[rv.i];
+          for (const rv of extractList<Review>(text, 'reviews')) {
+            const idea = live[Number(rv.i)];
             if (!idea || idea.proposedBy === pe.name) continue;
             const op: Opinion = { agent: pe.name, provider, text: oneLine(rv.comment ?? '', 200), value: clamp(rv.value), risk: clamp(rv.risk), effort: clamp(rv.effort) };
             r.store.mutate(() => void idea.opinions.push(op));

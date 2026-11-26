@@ -65,6 +65,16 @@ export interface Config {
   codeIndex: boolean;
   /** Extra MCP servers (name → how to start it) handed to the claude and codex engines. */
   mcpServers: Record<string, McpServerConfig>;
+  /** Push a read-only copy of the dashboard to the hosted Worker (alderoberge.com/autobots). Empty url = off. */
+  publish: PublishConfig;
+}
+export interface PublishConfig {
+  /** The Worker's base URL, e.g. https://alderoberge.com/autobots. Env AUTOBOTS_PUBLISH_URL. */
+  url: string;
+  /** The Worker's INGEST_TOKEN. Env AUTOBOTS_PUBLISH_TOKEN. */
+  token: string;
+  /** Shortest gap between two pushes. */
+  minGapMs: number;
 }
 
 export const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -74,6 +84,7 @@ type Partialish = Partial<Omit<Config, 'engines'>> & {
   verifyTimeoutMinutes?: number;
   pollSeconds?: number;
   engines?: Partial<Config['engines']>;
+  publish?: Partial<PublishConfig> & { minGapSeconds?: number };
 };
 
 export function defaults(home: string): Config {
@@ -102,6 +113,7 @@ export function defaults(home: string): Config {
     repos: {},
     codeIndex: true,
     mcpServers: {},
+    publish: { url: process.env.AUTOBOTS_PUBLISH_URL ?? '', token: process.env.AUTOBOTS_PUBLISH_TOKEN ?? '', minGapMs: 2 * 60_000 },
   };
 }
 
@@ -147,6 +159,12 @@ export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT
     },
     repos: m.repos ?? {},
     codeIndex: m.codeIndex ?? base.codeIndex,
+    publish: {
+      url: (typeof m.publish?.url === 'string' && m.publish.url ? m.publish.url : base.publish.url).replace(/\/+$/, ''),
+      token: typeof m.publish?.token === 'string' && m.publish.token ? m.publish.token : base.publish.token,
+      // Workers KV free plan allows 1,000 writes a day, so never push more often than once a minute.
+      minGapMs: Math.max(60, num(m.publish?.minGapSeconds, base.publish.minGapMs / 1000)) * 1000,
+    },
     mcpServers: Object.fromEntries(
       Object.entries(m.mcpServers ?? {}).filter(([n, s]) => /^[\w-]+$/.test(n) && s && typeof s.command === 'string' && Array.isArray(s.args ?? [])).map(([n, s]) => [n, { ...s, args: s.args ?? [] }]),
     ),

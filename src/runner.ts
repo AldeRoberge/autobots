@@ -14,7 +14,7 @@ import { enterPhase, finishSteps, planSteps } from './progress.ts';
 import { Registry } from './providers/registry.ts';
 import type { Log, Store } from './store.ts';
 import type { Deploy, DeployConfig, Repo, Source, Task } from './types.ts';
-import { hash, newId, now, oneLine } from './util.ts';
+import { hash, newId, now, oneLine, repoRank, sortByOrder } from './util.ts';
 import { unlinkModules } from './verify.ts';
 
 export interface NewTask {
@@ -168,7 +168,7 @@ export class Runner {
   // ───────────── intake ─────────────
 
   async refresh() {
-    this.repos = await discoverRepos(this.cfg);
+    this.repos = sortByOrder(await discoverRepos(this.cfg), this.store.state.repoOrder);
     this.lastScanAt = now();
     // Read every repo's task files at once: one slow repo must not hold up the rest.
     const perRepo = await Promise.all(this.repos.map(async (repo) => ({ repo, tasks: await readTaskFiles(repo) })));
@@ -178,6 +178,26 @@ export class Runner {
       }
     }
     this.closeOrphans();
+  }
+
+  /**
+   * Set the manual priority order of the projects, top first. An empty list goes back to A to Z.
+   * Names not on disk are dropped, except projects already in the order that are missing right now
+   * (an unplugged drive): they keep a place after the given ones, so they come back where they were.
+   */
+  setRepoOrder(names: readonly string[]): string[] {
+    const onDisk = new Set(this.repos.map((r) => r.name));
+    const given = [...new Set(names)].filter((n) => onDisk.has(n));
+    const away = given.length ? (this.store.state.repoOrder ?? []).filter((n) => !onDisk.has(n) && !given.includes(n)) : [];
+    const order = [...given, ...away];
+    this.store.mutate((s) => {
+      if (order.length) s.repoOrder = order;
+      else delete s.repoOrder;
+    });
+    // Start from the scan order (A to Z), so a reset really goes back to it.
+    this.repos = sortByOrder([...this.repos].sort((a, b) => a.name.localeCompare(b.name)), this.store.state.repoOrder);
+    this.log.add('info', order.length ? `project order set: ${given.slice(0, 5).join(', ')}${given.length > 5 ? ', …' : ''}` : 'project order reset to A to Z');
+    return this.store.state.repoOrder ?? [];
   }
 
   /**
@@ -381,7 +401,7 @@ export class Runner {
       this.council.maybe();
       const queued = this.store.state.tasks
         .filter((t) => t.status === 'queued')
-        .sort((a, b) => a.priority - b.priority || a.created - b.created);
+        .sort((a, b) => a.priority - b.priority || repoRank(this.store.state.repoOrder, a.repo) - repoRank(this.store.state.repoOrder, b.repo) || a.created - b.created);
       for (const t of queued) {
         if (this.running.size >= this.cfg.concurrency) break;
         const repo = this.repos.find((r) => r.name === t.repo);

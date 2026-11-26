@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { cleanup, DEMO_FILES, fileAt, git, harness, headOf, makeRepo, sandbox, subjectsOf, tryGit, worktreeOf, type Harness } from './kit.ts';
@@ -42,6 +42,28 @@ describe('runner', { concurrency: true }, () => {
       assert.equal(git(demo.path, 'branch', '--list', `autobots/${task.id}`), '');
       const worktrees = git(demo.path, 'worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree '));
       assert.equal(worktrees.length, 1);
+    } finally {
+      await hx?.close();
+      cleanup(sb);
+    }
+  });
+
+  test('a locked worktree left by a cut-short checkout does not block the task', T, async () => {
+    const sb = sandbox();
+    let hx: Harness | undefined;
+    try {
+      const demo = makeRepo(sb, 'demo', DEMO_FILES, { nodeModules: true });
+      hx = await harness(sb, [demo.origin]);
+      const task = hx.runner.add({ repo: 'demo', prompt: 'Add the change file. FILE=change.txt' })!;
+      // What git leaves when `worktree add` dies mid-checkout: a locked registration holding the task branch, no folder.
+      const wt = worktreeOf(sb, 'demo', task.id);
+      git(demo.path, 'worktree', 'add', '-q', '--lock', '--reason', 'initializing', '-b', `autobots/${task.id}`, wt, 'HEAD');
+      rmSync(wt, { recursive: true, force: true });
+      await hx.runner.drain();
+
+      const t = hx.taskOf(task.id);
+      assert.equal(t.attempts[0]!.outcome, 'delivered', t.attempts[0]!.reason);
+      assert.equal(fileAt(demo.origin, 'main', 'change.txt'), 'written by the fake engine');
     } finally {
       await hx?.close();
       cleanup(sb);
