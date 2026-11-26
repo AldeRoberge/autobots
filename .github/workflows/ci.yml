@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [main]
 
+# The runner's PowerShell refuses to load the step scripts ("running scripts is disabled on this system"),
+# so every step runs in cmd, which has no execution policy.
+defaults:
+  run:
+    shell: cmd
+
 jobs:
   check:
     name: typecheck and test

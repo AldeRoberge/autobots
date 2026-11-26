@@ -13,13 +13,13 @@ import { mergeDelivered, pendingDelivery } from './merge.ts';
 import { enterPhase, finishSteps, planSteps } from './progress.ts';
 import { Registry } from './providers/registry.ts';
 import type { Log, Store } from './store.ts';
-import type { Deploy, DeployConfig, Idea, ProjectSwitch, Repo, Source, Task } from './types.ts';
+import type { Deliver, Deploy, DeployConfig, Idea, ProjectSwitch, Repo, Source, Task } from './types.ts';
 import { PROJECT_SWITCHES, hash, newId, now, oneLine, projectOn, repoRank, sortByOrder } from './util.ts';
 import { unlinkModules } from './verify.ts';
 
 /** Shown on a queued task while its project has "Run tasks" off. */
 export const PROJECT_PAUSED = 'waiting: this project is paused';
-const SWITCH_LOG: Record<ProjectSwitch, string> = { ideas: 'idea generation', goals: 'goal planning', files: 'task files', ci: 'CI fixes', run: 'running tasks' };
+const SWITCH_LOG: Record<ProjectSwitch, string> = { ideas: 'idea generation', goals: 'goal planning', files: 'task files', ci: 'CI fixes', run: 'running tasks', merge: 'merging to main when checks pass' };
 
 export interface NewTask {
   repo: string;
@@ -211,12 +211,30 @@ export class Runner {
 
   /** Whether project `name` has switch `key` on (see ProjectSwitch). */
   projectOn(name: string, key: ProjectSwitch): boolean {
-    return projectOn(this.store.state, name, key);
+    return projectOn(this.store.state, name, key, this.switchDefault(name, key));
   }
 
   /**
-   * Turn one per-project switch on or off. Only `false` is stored, so a project with every switch on
-   * leaves no trace in state.json. Returns the project's switches after the change.
+   * What a switch is before anyone flips it. Every switch starts on, except "merge", which follows the config
+   * file's delivery mode for the project: `deliver: "merge"` (the default) starts it on, `pr` or `branch` off.
+   */
+  switchDefault(name: string, key: ProjectSwitch): boolean {
+    if (key !== 'merge') return true;
+    return (this.repos.find((r) => r.name === name)?.deliver ?? this.cfg.deliver) === 'merge';
+  }
+
+  /**
+   * How a finished task in this project is delivered. "Merge to main" on merges it once the checks pass;
+   * off keeps the config file's mode, or a branch when that mode is merge.
+   */
+  deliverFor(repo: Repo): Deliver {
+    if (this.projectOn(repo.name, 'merge')) return 'merge';
+    return repo.deliver === 'merge' ? 'branch' : repo.deliver;
+  }
+
+  /**
+   * Turn one per-project switch on or off. Only a value that differs from the switch's default is stored,
+   * so a project left as it was leaves no trace in state.json. Returns the project's switches after the change.
    */
   setProjectSwitch(name: string, key: ProjectSwitch, on: boolean): Record<ProjectSwitch, boolean> {
     if (!this.repos.some((r) => r.name === name)) throw new Error(`unknown project "${name}"`);
@@ -225,8 +243,8 @@ export class Runner {
     this.store.mutate((s) => {
       const all = (s.projects ??= {});
       const mine = (all[name] ??= {});
-      if (on) delete mine[key];
-      else mine[key] = false;
+      if (on === this.switchDefault(name, key)) delete mine[key];
+      else mine[key] = on;
       if (!Object.keys(mine).length) delete all[name];
       if (!Object.keys(all).length) delete s.projects;
     });
@@ -369,6 +387,7 @@ export class Runner {
       x.status = 'queued';
       x.epoch = x.attempts.length;
       x.blockedCount = 0;
+      delete x.recovery;
       delete x.retryAt;
       delete x.note;
     });
@@ -445,6 +464,30 @@ export class Runner {
       const held = h && h.until > now() ? h : undefined;
       return { name: e.name, ready: !why && !held, reason: why ?? (held ? `paused: ${held.reason}` : null), holdUntil: held?.until ?? null, fails: this.store.state.engineFails[e.name] ?? 0 };
     });
+  }
+
+  /**
+   * Why nothing is running while work waits, in words for the dashboard. null when something is running,
+   * nothing waits, or the next task is about to start.
+   */
+  queueStatus(): { text: string; until?: number } | null {
+    const st = this.store.state;
+    if (st.paused || this.running.size) return null;
+    const queued = st.tasks.filter((t) => t.status === 'queued');
+    if (!queued.length) {
+      const inbox = st.tasks.filter((t) => t.status === 'inbox').length;
+      return inbox ? { text: `${inbox} task${inbox === 1 ? '' : 's'} wait${inbox === 1 ? 's' : ''} in the inbox for your approval.` } : null;
+    }
+    const runnable = queued.filter((t) => this.repos.some((r) => r.name === t.repo));
+    if (!runnable.length) return { text: `${queued.length} queued task${queued.length === 1 ? ' is' : 's are'} for projects that are no longer on disk.` };
+    const waits = runnable.map((t) => this.pick(t, this.repos.find((r) => r.name === t.repo)!));
+    if (waits.some((w) => 'engine' in w)) return null;
+    // No queued task can get an engine: say which engines are out and when the first one is back.
+    const held = this.engineStatus().filter((e) => !e.ready);
+    const until = Math.min(...held.map((e) => e.holdUntil ?? Infinity));
+    const why = held.map((e) => `${e.name}: ${e.reason?.replace(/^paused: /, '') ?? 'unavailable'}`).join('; ');
+    const text = `${runnable.length} task${runnable.length === 1 ? ' is' : 's are'} waiting for an engine. ${held.length ? `Every engine is paused (${why}).` : 'No engine is configured.'}`;
+    return Number.isFinite(until) ? { text, until } : { text };
   }
 
   private pick(task: Task, repo: Repo): { engine: Engine } | { wait: string } {
@@ -540,8 +583,9 @@ export class Runner {
     this.log.add('info', `attempt ${n} on ${repo.name} with ${engine.name}: ${task.title}`, task.id);
     const done = attempt({
       cfg: this.cfg,
-      // A deploy fix has to reach the default branch to be deployed, so it merges (still only when the checks pass).
-      repo: task.source === 'deploy' && repo.deliver !== 'merge' ? { ...repo, deliver: 'merge' } : repo,
+      // The project's "Merge to main" switch picks the delivery. A deploy fix has to reach the default branch
+      // to be deployed, so it always merges (still only when the checks pass).
+      repo: { ...repo, deliver: task.source === 'deploy' ? 'merge' : this.deliverFor(repo) },
       task,
       engine,
       prompt: this.promptFor(task, repo),
@@ -699,18 +743,20 @@ export class Runner {
 
   private promptFor(task: Task, repo: Repo): string {
     const prev = task.attempts.slice(task.epoch ?? 0).filter((a) => a.outcome && a.outcome !== 'interrupted').at(-1);
-    return [
+    const head = [
       `You are working autonomously in a fresh git worktree of the repo "${repo.name}" (branch cut from ${repo.defaultBranch}).`,
       'Make the change below. Keep it minimal and correct. Run the repo\'s checks if you can. Do not edit TASKS.md/TODO.md.',
       'Just leave your edits and new files in the working tree. Autobots itself stages, commits, verifies and delivers them afterwards, so never run git add/commit/push and never report staging or committing as a step left for the user.',
       '',
       `TASK: ${task.prompt}`,
-      ...(prev ? ['', `A previous attempt failed: ${prev.reason}.`, prev.detail ? `Details:\n${prev.detail}` : '', 'Fix that this time.'] : []),
-    ].join('\n');
+    ];
+    if (task.recovery && prev?.failedCheck) return [...head, '', recoveryNote(prev, repo)].join('\n');
+    return [...head, ...(prev ? ['', `A previous attempt failed: ${prev.reason}.`, prev.detail ? `Details:\n${prev.detail}` : '', 'Fix that this time.'] : [])].join('\n');
   }
 
   private finish(task: Task, engine: Engine, r: AttemptResult, repo?: Repo) {
     const st = this.store.state;
+    let recovering = false;
     this.set(task, (t) => {
       const a = t.attempts.at(-1)!;
       delete t.phase;
@@ -750,8 +796,13 @@ export class Runner {
         const f = (st.engineFails[engine.name] = (st.engineFails[engine.name] ?? 0) + 1);
         if (f >= 3) st.engineHold[engine.name] = { until: now() + 15 * MIN, reason: `failed ${f} times in a row` };
       }
-      if (counted() < this.cfg.maxAttempts) {
+      if (counted() < this.cfg.maxAttempts + (t.recovery ? 1 : 0)) {
         t.status = 'queued';
+      } else if (r.failedCheck && !t.recovery) {
+        // Out of attempts because the repo's checks keep failing: one more try, aimed only at making them pass.
+        t.recovery = true;
+        t.status = 'queued';
+        recovering = true;
       } else {
         t.status = 'blocked';
         t.note = r.reason ?? 'failed';
@@ -761,7 +812,54 @@ export class Runner {
     });
     const lvl = r.outcome === 'delivered' ? 'ok' : r.outcome === 'cancelled' || r.outcome === 'interrupted' ? 'info' : 'warn';
     this.log.add(lvl, `${r.outcome}: ${r.reason ?? ''} (${task.title})`, task.id);
+    if (recovering) this.log.add('info', `checks still failing after ${this.cfg.maxAttempts} attempts: one recovery attempt to make \`${r.failedCheck}\` pass`, task.id);
+    if (r.outcome === 'delivered' && r.known?.length && repo && task.source !== 'checks') this.queueKnownFix(repo, r.known, task);
   }
+
+  /**
+   * The base branch fails checks without any change, so verified work can no longer merge there. Queue one task to
+   * make them pass, unless such a task is already open. The same set of failures is never queued twice.
+   */
+  private queueKnownFix(repo: Repo, known: string[], from: Task) {
+    const ref = `checks:${repo.name}`;
+    if (!projectOn(this.store.state, repo.name, 'ci')) return;
+    if (this.store.state.tasks.some((t) => t.sourceRef === ref && ['inbox', 'queued', 'running', 'blocked'].includes(t.status))) return;
+    const fix = this.add({ repo: repo.name, priority: 1, source: 'checks', sourceRef: ref, key: `${ref}:${hash(known.join('\n'))}`, prompt: knownFixPrompt(repo, known, from.title) });
+    if (fix) this.log.add('warn', `${repo.name}'s checks already fail on ${repo.defaultBranch}; queued a task to fix them`, fix.id);
+  }
+}
+
+/** The request for a task that makes the base branch's failing checks pass again. */
+export function knownFixPrompt(repo: Pick<Repo, 'defaultBranch'>, known: string[], foundBy: string): string {
+  return [
+    `Fix the checks that already fail on ${repo.defaultBranch}`,
+    '',
+    `These checks fail on ${repo.defaultBranch} even without any change. Until they pass, autobots cannot merge verified work here:`,
+    ...known.map((k) => `- ${k}`),
+    '',
+    'Find the cause and make the smallest change that makes them pass. Run them yourself before finishing.',
+    'Do not delete, skip or loosen tests, and do not change the check scripts. If a test depends on timing, make it deterministic instead of raising its timeout.',
+    '',
+    `Found while delivering: ${foundBy}`,
+  ].join('\n');
+}
+
+/** What the one recovery attempt is told: the failing check, its output, and whether the failure predates the task. */
+export function recoveryNote(prev: { failedCheck?: string; preexisting?: boolean; detail?: string }, repo: Pick<Repo, 'defaultBranch'>): string {
+  const cmd = `\`${prev.failedCheck}\``;
+  const origin =
+    prev.preexisting === true
+      ? `${cmd} was already failing on the untouched ${repo.defaultBranch} before this task. It is not caused by the task, but it still blocks delivery, so fix its cause too.`
+      : prev.preexisting === false
+        ? `${cmd} failed because of the earlier attempts' change: those failures are not on the untouched ${repo.defaultBranch}. Make the task's change in a way that keeps it passing.`
+        : '';
+  return [
+    `RECOVERY: earlier attempts made the change, but the repo's check ${cmd} failed every time. This is the last automatic try before the task is blocked.`,
+    ...(origin ? [origin] : []),
+    `Do the task, then make the smallest change that makes ${cmd} pass, and run ${cmd} yourself before finishing.`,
+    'Fix the cause in the code or the test setup. Do not delete, skip or loosen tests, and do not change the check scripts.',
+    ...(prev.detail ? ['', `Output of the failing check (tail):\n${prev.detail}`] : []),
+  ].join('\n');
 }
 
 function appendLog(file: string, s: string) {

@@ -36,22 +36,24 @@ Then open http://127.0.0.1:4790.
 2. **Worktree.** The attempt creates a fresh worktree on branch `autobots/<taskId>` from the latest `origin/<default branch>` under `data/wt/`.
 3. **Engine.** The first available engine for that repo runs in the worktree with the task prompt. The engine's log goes to `data/runs/`.
 4. **Scan.** Added lines are checked for secret-looking strings (AWS, GitHub, OpenAI-style and private-key patterns) and for merge-conflict markers. A hit stops the attempt.
-5. **Repo checks.** The repo's `verify` commands, or detected ones (`typecheck`, `lint`, `test` scripts from `package.json`; `pytest`; `go test`; `cargo test`). Dependencies are reinstalled when package files changed.
+5. **Repo checks.** The repo's `verify` commands, or detected ones (`typecheck`, `lint`, `test` scripts from `package.json`; `pytest`; `go test`; `cargo test`). Dependencies are reinstalled only when what gets installed changed: a version bump in `package.json` or `package-lock.json` keeps the linked dependencies. A failing check then runs on the base commit without the change (once per base commit), and the failing tests are compared one by one (vitest, jest, node --test/TAP, pytest, go, cargo, tsc). If the change adds no new failures, they are pre-existing: the change is delivered as a pull request or branch, never merged, and autobots queues one priority-1 `checks` task to make the default branch pass again (that task must make them pass; it is not excused by them, and it follows the project's CI fixes switch). Otherwise the check runs once more, and a pass then counts as flaky and is noted on the task.
 6. **Screenshot (optional).** If the repo has a `preview`, the finished change is served and screenshotted. A failed screenshot never fails the task.
 7. **Deliver.** See the safety rules below.
 8. **Cleanup.** The worktree is removed. The `autobots/<taskId>` branch is deleted unless it was kept for delivery.
 
-A failed attempt is retried with the failure details in the prompt, up to `maxAttempts`. Outcomes: `delivered`, `no-change`, `verify-failed`, `engine-error`, `conflict`, `interrupted`, `cancelled`. Task statuses: `inbox`, `queued`, `running`, `delivered`, `blocked`, `cancelled`.
+The engine's work is staged by explicit path (`git ls-files --modified --deleted --others --exclude-standard`), so ignored paths such as `node_modules` never reach `git add`, and task files are left out.
+
+A failed attempt is retried with the failure details in the prompt, up to `maxAttempts`. When the repo's checks are still failing after that, the task gets exactly one recovery attempt before it is blocked: the prompt names the failing check, includes its output, says whether the failure was caused by the change, and asks for the smallest change that makes it pass without deleting, skipping or loosening tests. A manual retry starts a new round with its own recovery attempt. Outcomes: `delivered`, `no-change`, `verify-failed`, `engine-error`, `conflict`, `interrupted`, `cancelled`. Task statuses: `inbox`, `queued`, `running`, `delivered`, `blocked`, `cancelled`.
 
 ## Safety rules
 
 - **Your checkout is never touched.** Work happens in a separate worktree. autobots fetches from `origin`, adds and removes its own `autobots/<id>` branches, and never changes your working tree.
-- **Merge only when checks passed.** Straight to the default branch only when the repo has checks and they passed. Repos with no checks get a pull request (GitHub repos with `gh`) or a local branch instead.
+- **Merge only when checks passed.** Straight to the default branch only when the repo has checks and they passed, and never with a forced push. Everything else (no checks, failing checks the base already has, a conflict, no default branch) is kept on a local branch.
 - **Repos without an origin** deliver to a local branch.
 - **Re-verifies after rebasing.** Before pushing, the branch is rebased onto the newest default branch. If the base moved, the checks run again. A rebase conflict ends that attempt as `conflict`, which counts toward `maxAttempts`, and the task is retried from the latest base. Protected-branch rejections fall back to a pull request.
 - **Delivery is serialised per repo**, so two attempts cannot race each other's push.
 - **Engine holds.** Three engine errors in a row pause that engine for 15 minutes. A usage or rate limit from a CLI engine pauses it for 30 minutes without counting the attempt. When every provider fails, the built-in `api` engine pauses for up to 15 minutes.
-- **Attempt limits.** A task is blocked after `maxAttempts` failed attempts. Blocked tasks retry automatically after `retryBlockedMin`, doubling each time, up to 3 times. `POST /api/tasks/:id/retry` tries again sooner.
+- **Attempt limits.** A task is blocked after `maxAttempts` failed attempts, plus the one recovery attempt when checks were what failed. Blocked tasks retry automatically after `retryBlockedMin`, doubling each time, up to 3 times. `POST /api/tasks/:id/retry` tries again sooner.
 - **Scouts are capped.** At most `scout.maxPerDay` scout tasks per rolling 24 hours, at most one scout pass per repo every `scout.repoHours`, and at least `scout.gapMin` minutes between passes. A repo with an open scout task is skipped.
 - **Local by default.** The server binds to `127.0.0.1` and rejects requests whose Host header is not loopback. Binding to anything else requires a token.
 
@@ -72,7 +74,7 @@ The **Projects** tab lists every project autobots found. Drag a project by its h
 
 ## Per-project switches
 
-On the **Projects** tab, the table has one column per switch; five switches per project choose what autobots does there on its own. All are on by default. They are saved in `data/state.json` under `projects`, which only records the switches you turned off (for example `{ "Chess": { "ideas": false } }`), so they survive reloads and restarts. `POST /api/repos/switch` with `{ "repo": "Chess", "key": "ideas", "on": false }` does the same.
+On the **Projects** tab, the table has one column per switch; six switches per project choose what autobots does there on its own. All are on by default, except **Merge**, which starts from the config file's `deliver` (on for `merge`, the default; off for `pr` or `branch`). They are saved in `data/state.json` under `projects`, which only records switches you set away from their default (for example `{ "Chess": { "ideas": false, "merge": true } }`), so they survive reloads and restarts. `POST /api/repos/switch` with `{ "repo": "Chess", "key": "ideas", "on": false }` does the same.
 
 | Switch | Key | When off |
 | --- | --- | --- |
@@ -81,6 +83,7 @@ On the **Projects** tab, the table has one column per switch; five switches per 
 | Task files | `files` | Its `TASKS.md`, `docs/TASKS.md` and `TODO.md` are not read. Items are picked up once it is back on. |
 | CI fixes | `ci` | A failing workflow on its default branch does not become a fix task. Locked when the project has no GitHub origin or CI is off in the config. |
 | Run tasks | `run` | The project is paused: its queued tasks wait ("waiting: this project is paused"), running ones finish, and you can still add tasks. |
+| Merge | `merge` | Finished tasks are not merged to the default branch: they are delivered the way the config's `deliver` says, or kept on a local `autobots/<id>` branch when that is `merge`. On, merging is the last step of a task and happens only once its checks pass (see [Merge, deploy and fix](#merge-deploy-and-fix)). |
 
 ## Scouts and debate
 
@@ -240,7 +243,7 @@ Optional. Every field has a default; bad values fall back to the default. `data/
 | field | default | meaning |
 | --- | --- | --- |
 | `roots` | the folder that contains autobots | folders scanned for git clones (two levels deep) |
-| `deliver` | `"merge"` | default delivery: `merge`, `pr` or `branch` |
+| `deliver` | `"merge"` | default delivery: `merge`, `pr` or `branch`; sets where each project's **Merge** switch starts, and what a project does with the switch off |
 | `concurrency` | `8` | attempts running at once (max 64) |
 | `perRepo` | `4` | attempts running at once in one repo (max 16); merges to the default branch are still one at a time per repo |
 | `planners` | `8` | repos a goal is planned for at once (max 32) |
@@ -300,7 +303,7 @@ Runtime files, all in `data/` (gitignored): `config.json`, `keys.json`, `state.j
 
 ## Merge, deploy and fix
 
-**Merge.** With `deliver: "merge"`, a change whose checks passed is pushed to the default branch. A task delivered to a branch or pull request can be merged later with **Merge to main** in its drawer (`POST /api/tasks/:id/merge`): a pull request is squash-merged on GitHub; a branch is rebased onto the newest default branch, checked again and pushed. Merged tasks carry `merged: { commit, at, branch, by, how }`.
+**Merge.** With a project's **Merge** switch on (the default when `deliver` is `"merge"`), merging is the last step of a task: once its checks pass, the change is rebased onto the newest default branch (and checked again if that moved) and pushed there, never forced. It stays on its local `autobots/<id>` branch instead, at the commit that passed, when the repo has no checks, when its checks already fail on the default branch, when it conflicts with newer work, when the checks fail on top of the newer default branch, when origin has no default branch, or when the push keeps failing. A protected default branch gets a pull request (GitHub repos with `gh`) or the branch. Failing checks are never delivered at all: the task is retried or blocked. A task delivered to a branch or pull request can be merged later with **Merge to main** in its drawer (`POST /api/tasks/:id/merge`): a pull request is squash-merged on GitHub; a branch is rebased onto the newest default branch, checked again and pushed. Merged tasks carry `merged: { commit, at, branch, by, how }`.
 
 **Deploy.** Set `repos.<name>.deploy` and every merge of that repo is deployed and watched:
 
@@ -355,20 +358,21 @@ A read-only copy of the dashboard is served at **https://alderoberge.com/autobot
 - **Who can open it.** Google sign-in, only accounts in `ALLOWED_EMAILS` (code copied from management, cookie `autobots_session`, 7 days), with Cloudflare Access in front as a second lock. The UI files themselves are only served after sign-in.
 - **The UI is the same files** (`ui/`), served as Worker static assets. They use relative paths, so they work at `/` locally and under `/autobots/` hosted.
 
-Deploy or update (Windows PowerShell, from the repo root; resumable, skips what is done):
+**Deploying is automatic.** Every `run.bat` start checks whether `worker\` or `ui\` changed since the last deploy (`data\worker-deploy.json`) and, if so, runs `scripts\deploy-worker.ps1 -Auto` before starting the runner. It never prompts and never blocks the start. Turn it off with `AUTOBOTS_SKIP_DEPLOY=1` in the environment or `.env`.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\deploy-worker.ps1
-```
+The script finds or creates the KV namespace `autobots-snapshot` by name (the id goes into the gitignored `worker\wrangler.local.toml`, so the repo never changes), deploys, and sets only the secrets the Worker is missing:
 
-It signs in to Cloudflare if needed, creates the `SNAPSHOT` KV namespace (writes its id into `worker/wrangler.toml`; commit it), deploys, sets the secrets (`INGEST_TOKEN` and `SESSION_SECRET` generated; Google client id and secret read from your downloaded `client_secret*.json` or typed; `ALLOWED_EMAILS` typed), and saves `publish.url` and `publish.token` in `data/config.json`. Restart autobots afterwards so it starts pushing. `-DryRun` changes nothing, `-Rotate` sets the secrets again.
+- `INGEST_TOKEN`: generated, and saved with the site URL as `publish` in `data\config.json`, so the runner starts pushing.
+- `SESSION_SECRET`: generated.
+- `ALLOWED_EMAILS`: `publish.allowedEmails` in `data\config.json`, else the email of your Cloudflare login.
+- `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`: from the newest `client_secret*.json` in your Downloads folder (management's Google client works). Until one is there, the page says sign-in is not set up, and each start tries again.
 
-Once, by hand:
+It needs `wrangler login` once on the computer (management's deploy already did that). Run it by hand with `powershell -ExecutionPolicy Bypass -File scripts\deploy-worker.ps1` (`-DryRun` changes nothing, `-Rotate` replaces the secrets).
 
-1. Google console, the OAuth client (management's client is fine): add the redirect URI `https://alderoberge.com/autobots/auth/callback`.
-2. Cloudflare Zero Trust, Access: a self-hosted application for `alderoberge.com/autobots` and `/autobots/*` that allows only you, plus a **Bypass** policy for `/autobots/ingest` (the Worker still requires `INGEST_TOKEN` there).
+Two things only a console can do, both once:
 
-After a UI change, run the script again (or `npx wrangler deploy` in `worker/`) to update the hosted files.
+1. Google allows redirect URIs to be added only in its console: add `https://alderoberge.com/autobots/auth/callback` to the OAuth client. When run by hand, the script opens that page with the URI on your clipboard, and it reports when the client JSON does not list it.
+2. Optional second lock, as for management: a Cloudflare Access application for `alderoberge.com/autobots*`, with a Bypass policy for `/autobots/ingest` (the Worker still requires `INGEST_TOKEN` there).
 
 ## Running 24/7 on Windows
 
@@ -432,7 +436,7 @@ Errors return `{ "error": { "code", "message" } }`.
 
 - **`autobots is not running on port 4790. Start it with: npm run up`**: `add`, `goal` and `tasks` talk to the running server. Start it first, or check `--port`.
 - **`usage: autobots add <repo> "<what to do>"`** (or `goal`): the CLI needs both arguments. Quote the task text.
-- **`doctor` shows `FIX`**: read the line. Node must be 22 or newer, `git` and `gh` must be on PATH, `gh` must be signed in (`gh auth status`), and each engine line names what is unavailable.
+- **`doctor` shows `MISSING` or `ERROR`**: follow the fix on that line. Failures for Node, Git, configured roots, or repository discovery exit with code 1. Failures for GitHub CLI, individual engines, providers, and plugins are optional.
 - **`provider <id>: ... (auth)` or `(quota)`** in `doctor`: the key is invalid, revoked or out of credit. `missing <VAR>` means that variable is not set in the environment, `.env` or `data/keys.json`.
 - **`plugin <file>: ...`**: a file in `data/plugins/` failed to load. Its error is shown here and in `/api/state`.
 - **`roots` or `0 repos found`**: the folders in `roots` do not exist, or contain no git clones two levels deep.
@@ -442,6 +446,7 @@ Errors return `{ "error": { "code", "message" } }`.
 - **`csrf` (403)**: a POST was sent without the `x-autobots: 1` header. The dashboard sends it; custom scripts must add it.
 - **Tasks say `Cancelled: this project is no longer on disk`** (or `is ignored in the config`): the repo was deleted, moved or set to `ignore`, so its open tasks were cancelled instead of waiting forever. They cannot be retried until the repo is back.
 - **Only one task runs at a time**: tasks wait in the inbox until approved when `autoqueue` (task files) or `scout.autoQueue` is `false`. Use **Approve all** on the Tasks page, or raise `concurrency`/`perRepo` if they are set low.
+- **A goal item or scout says `reply JSON did not parse`**: a model's reply could not be read even after repairing the usual slips (line breaks or quotes inside strings, stray escapes, trailing commas). autobots asks the next provider once more; if that also fails, the item shows both providers. Every unreadable reply is saved whole in `data/replies/` (the newest 50) and named in the activity log, so you can see what the model sent. `it was cut off` means the model stopped mid-reply.
 - **A task is `blocked`**: it hit `maxAttempts`. Check its log (`GET /api/tasks/:id/log`), then retry with `POST /api/tasks/:id/retry`.
 - **Screenshots missing**: a `preview` needs Edge or Chrome installed. A failed screenshot never fails the task.
 

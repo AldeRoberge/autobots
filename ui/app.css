@@ -407,8 +407,8 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
 .proj-head .muted { line-height: 1.5; }
 .proj-list { position: relative; overflow: visible; }
 /* The projects table: every row (and the header) shares one grid, so the switch columns line up. */
-.proj-table { --cols: 28px 24px minmax(0, 1fr) repeat(5, 68px) 112px; overflow: visible; }
-.proj-table.ro { --cols: 24px minmax(0, 1fr) repeat(5, 68px); }
+.proj-table { --cols: 28px 24px minmax(0, 1fr) repeat(6, 68px) 112px; overflow: visible; }
+.proj-table.ro { --cols: 24px minmax(0, 1fr) repeat(6, 68px); }
 .proj-row { display: grid; grid-template-columns: var(--cols); column-gap: 10px; align-items: center; padding: 10px 12px 10px 6px; background: var(--bg); position: relative; transition: transform .16s ease, box-shadow .16s ease; }
 .proj-table.ro .proj-row { padding-left: 12px; }
 .proj-row + .proj-row { border-top: 1px solid var(--border); }
@@ -460,8 +460,8 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
 .empty p { line-height: 1.5; }
 /* Narrower screens: the project name and order buttons on one line, the switch columns on a second. */
 @media (max-width: 760px) {
-  .proj-table { --cols: 28px 24px repeat(5, minmax(0, 1fr)) 112px; }
-  .proj-table.ro { --cols: 24px repeat(5, minmax(0, 1fr)); }
+  .proj-table { --cols: 28px 24px repeat(6, minmax(0, 1fr)) 112px; }
+  .proj-table.ro { --cols: 24px repeat(6, minmax(0, 1fr)); }
   .proj-row { row-gap: 8px; }
   .proj-main { grid-column: 3 / -2; grid-row: 1; }
   .proj-table.ro .proj-main { grid-column: 2 / -1; }
@@ -475,13 +475,14 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
   .sw-cell[data-col="files"] { grid-column: 5; } .proj-table.ro .sw-cell[data-col="files"] { grid-column: 4; }
   .sw-cell[data-col="ci"] { grid-column: 6; } .proj-table.ro .sw-cell[data-col="ci"] { grid-column: 5; }
   .sw-cell[data-col="run"] { grid-column: 7; } .proj-table.ro .sw-cell[data-col="run"] { grid-column: 6; }
+  .sw-cell[data-col="merge"] { grid-column: 8; } .proj-table.ro .sw-cell[data-col="merge"] { grid-column: 7; }
 }
 @media (max-width: 640px) {
   .proj-head { flex-direction: column; align-items: flex-start; gap: 10px; }
   .proj-head .btn { align-self: flex-start; }
   .proj-acts .btn:first-child, .proj-row .meta .deliver { display: none; }
-  .proj-table { --cols: 34px 22px repeat(5, minmax(0, 1fr)) 84px; }
-  .proj-table.ro { --cols: 22px repeat(5, minmax(0, 1fr)); }
+  .proj-table { --cols: 34px 22px repeat(6, minmax(0, 1fr)) 84px; }
+  .proj-table.ro { --cols: 22px repeat(6, minmax(0, 1fr)); }
   .proj-row { column-gap: 6px; padding-right: 8px; min-width: 0; }
   .proj-row .grow { min-width: 0; overflow-wrap: anywhere; }
   .proj-row .rank { min-width: 22px; }
@@ -494,6 +495,12 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
   .proj-acts .btn { width: 40px; height: 40px; padding: 0; justify-content: center; margin: -8px 0; }
   /* A taller cell keeps a comfortable tap area without widening the toggle past its column. */
   .proj-row > .sw-cell { min-height: 36px; margin: -6px 0; }
+  /* Six switch columns share a phone's width: a smaller toggle, tighter gaps, so neighbours never touch. */
+  .proj-row { column-gap: 4px; }
+  .sw { width: 28px; height: 16px; }
+  .sw-knob { width: 10px; height: 10px; }
+  .sw.on .sw-knob { transform: translateX(12px); }
+  .th-sw { font-size: 10.5px; }
 }
 @media (prefers-reduced-motion: reduce) { .proj-row, .sw, .sw-knob { transition: none; } }
 

@@ -56,8 +56,14 @@ export interface Sandbox {
 //   CLAIM=<name> report "I created `<name>`" without writing it (an engine whose report is wrong)
 //   WAITFOR=<f>  wait until origin main contains <f>; argv[2] is the origin path
 //   DEPLOYFIX=<f> when the prompt is a deploy fix ("The deploy of ..."), also write <f>
-const FAKE_ENGINE = `import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
+//   RACE=<f>     first push a commit writing <f> to origin main (newer work the change will conflict with)
+//   DROPMAIN     delete main on origin (a repo with no default branch left to merge into)
+//   HEAL         on the recovery attempt (prompt has "RECOVERY:"), do not BREAK and write ok.txt so the checks pass
+//   BUMP         change only the version in package.json and package-lock.json
+const FAKE_ENGINE = `import { existsSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 const origin = process.argv[2];
 let input = '';
 process.stdin.setEncoding('utf8');
@@ -78,7 +84,25 @@ function run(prompt) {
       }
     }
   }
-  if (prompt.includes('BREAK') && existsSync('ok.txt')) unlinkSync('ok.txt');
+  const race = /RACE=(\\S+)/.exec(prompt);
+  if (race) {
+    const tmp = mkdtempSync(join(tmpdir(), 'race-'));
+    const g = (...a) => execFileSync('git', a, { cwd: tmp, stdio: 'ignore' });
+    g('clone', '-q', origin, '.');
+    writeFileSync(join(tmp, race[1]), 'newer work on main\\n');
+    g('add', '-A');
+    g('-c', 'user.name=other', '-c', 'user.email=other@localhost', 'commit', '-q', '-m', 'newer work');
+    g('push', '-q', 'origin', 'HEAD:main');
+  }
+  if (prompt.includes('DROPMAIN')) execFileSync('git', ['--git-dir', origin, 'update-ref', '-d', 'refs/heads/main'], { stdio: 'ignore' });
+  const heal = prompt.includes('HEAL') && prompt.includes('RECOVERY:');
+  if (heal) writeFileSync('ok.txt', 'ok\\n');
+  else if (prompt.includes('BREAK') && existsSync('ok.txt')) unlinkSync('ok.txt');
+  if (prompt.includes('BUMP')) {
+    for (const f of ['package.json', 'package-lock.json']) {
+      if (existsSync(f)) writeFileSync(f, readFileSync(f, 'utf8').replaceAll('"version": "1.0.0"', '"version": "2.0.0"'));
+    }
+  }
   const file = /FILE=(\\S+)/.exec(prompt);
   if (file) writeFileSync(file[1], 'written by the fake engine\\n');
   const dfix = /DEPLOYFIX=([\\w.-]+)/.exec(prompt);
