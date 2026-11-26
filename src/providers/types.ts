@@ -67,13 +67,19 @@ export class ProviderError extends Error {
   readonly provider: string;
   readonly status?: number;
   readonly retryAfterMs?: number;
-  constructor(kind: ErrorKind, provider: string, message: string, extra: { status?: number; retryAfterMs?: number } = {}) {
+  /** The response body as received (trimmed), for "show raw error". */
+  readonly raw?: string;
+  /** A link the provider sent with the error (billing page, docs). */
+  readonly link?: string;
+  constructor(kind: ErrorKind, provider: string, message: string, extra: { status?: number; retryAfterMs?: number; raw?: string; link?: string } = {}) {
     super(message);
     this.name = 'ProviderError';
     this.kind = kind;
     this.provider = provider;
     if (extra.status !== undefined) this.status = extra.status;
     if (extra.retryAfterMs !== undefined) this.retryAfterMs = extra.retryAfterMs;
+    if (extra.raw) this.raw = extra.raw;
+    if (extra.link) this.link = extra.link;
   }
   /** Worth trying the same request on a different provider. */
   get failover(): boolean {
