@@ -36,6 +36,7 @@ const ICONS = {
   done: '<circle cx="8" cy="8" r="6"/><path d="M5.2 8.3l2 2 3.7-4"/>',
   attention: '<path d="M8 2.5l6 10.5H2z"/><path d="M8 7v2.7M8 11.6v.1"/>',
   failed: '<circle cx="8" cy="8" r="6"/><path d="M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6"/>',
+  repo: '<path d="M2 4.5c0-.8.7-1.5 1.5-1.5h3l1.5 1.5h4.5c.8 0 1.5.7 1.5 1.5v6c0 .8-.7 1.5-1.5 1.5h-9c-.8 0-1.5-.7-1.5-1.5z"/>',
 };
 function ico(n, cls = '', size = 16) {
   const e = document.createElementNS(NS, 'svg');
@@ -287,8 +288,42 @@ const openKeys = new Set();
 const STATUS = { inbox: 'Inbox', queued: 'Queued', running: 'Running', delivered: 'Delivered', blocked: 'Blocked', cancelled: 'Cancelled', planning: 'Planning', active: 'In progress', done: 'Done', attention: 'Needs you', failed: 'Failed', skipped: 'Skipped', error: 'Error' };
 const badge = (s) => h('span', { class: `st s-${s}` }, ico(s, s === 'running' || s === 'planning' ? 'spin' : '', 12), STATUS[s] || s);
 const task = (id) => S.tasks.find((t) => t.id === id);
+// A delivered task says how it landed: merged into the default branch, a pull request, or a branch.
+function taskBadge(t) {
+  if (t.status !== 'delivered') return badge(t.status);
+  const a = [...t.attempts].reverse().find((x) => x.outcome === 'delivered');
+  const base = S?.repos?.find((r) => r.name === t.repo)?.defaultBranch || 'main';
+  const how = a?.delivered === 'merge' ? ['Merged', `Merged into ${base}${a.commit ? ' as ' + a.commit.slice(0, 7) : ''}`] : a?.delivered === 'pr' ? ['PR open', 'Delivered as a pull request, not merged yet'] : a?.delivered === 'branch' ? ['On branch', `Left on branch ${a.branch || ''}, not merged`] : null;
+  if (!how) return badge(t.status);
+  return h('span', { class: `st s-delivered${a.delivered === 'merge' ? ' merged' : ''}`, title: how[1] }, ico(a.delivered === 'merge' ? 'done' : 'delivered', '', 12), how[0]);
+}
 const isOpen = (t) => ['inbox', 'queued', 'running'].includes(t.status);
 const byNew = (a, b) => b.updated - a.updated;
+
+// Which project a task, idea or goal item is about. Always shown first so a card is never ambiguous.
+// Clicking it lists every task for that project.
+function repoTag(name) {
+  const r = S?.repos?.find((x) => x.name === name);
+  const tip = ['Project: ' + name, r?.remote ? 'origin: ' + r.remote : r ? 'no origin (local only)' : 'not found on disk', 'Click to see all tasks for this project'].join('\n');
+  return h('button', { type: 'button', class: 'repo', title: tip, 'aria-label': 'Project ' + name + ', show its tasks', onclick: (e) => { e.stopPropagation(); e.preventDefault(); showRepo(name); } },
+    ico('repo', '', 12), h('span', null, name), r?.remote && r.remote.split('/').pop().toLowerCase() !== name.split('/').pop().toLowerCase() ? h('span', { class: 'repo-r' }, r.remote) : null);
+}
+function showRepo(name) {
+  if (drawerId) closeDrawer();
+  view.filter = 'all';
+  view.q = '';
+  view.repo = name;
+  if (location.hash === '#tasks') render(true);
+  else location.hash = '#tasks';
+}
+// Project picker shared by Tasks and Ideas: narrows the list to one repo.
+function repoPicker(items) {
+  const names = [...new Set([...(S.repos || []).map((r) => r.name), ...items.map((x) => x.repo)])].sort((a, b) => a.localeCompare(b));
+  const n = (name) => items.filter((x) => x.repo === name).length;
+  return h('select', { class: 'repo-pick', 'aria-label': 'Project', title: 'Show only one project', onchange: (e) => ((view.repo = e.target.value || ''), render(true)) },
+    h('option', { value: '', selected: !view.repo }, `All projects (${items.length})`),
+    names.map((r) => h('option', { value: r, selected: view.repo === r }, `${r} (${n(r)})`)));
+}
 
 function sigOf(s, view) {
   const { now, ...r } = s;
@@ -312,12 +347,12 @@ function taskRow(t, onClick = true) {
     h(
       'div',
       { class: 'grow' },
-      h('div', { class: 'title' }, t.title, ' ', h('span', { class: 'label' }, t.repo), ' ', t.priority === 1 ? h('span', { class: 'label p1' }, 'p1') : null, ' ', t.source !== 'manual' ? h('span', { class: 'label' }, t.source) : null),
+      h('div', { class: 'title' }, repoTag(t.repo), ' ', t.title, ' ', t.priority === 1 ? h('span', { class: 'label p1' }, 'p1') : null, ' ', t.source !== 'manual' ? h('span', { class: 'label' }, t.source) : null),
       h('div', { class: 'meta' }, ...meta),
       line ? h('div', { class: `meta ${t.status === 'blocked' ? 's-blocked' : ''}` }, line) : null,
       t.status === 'running' ? h('div', { class: 'shimmer' }) : null,
     ),
-    h('div', { class: 'row-acts' }, rowActions(t), badge(t.status)),
+    h('div', { class: 'row-acts' }, rowActions(t), taskBadge(t)),
   );
 }
 
@@ -342,8 +377,8 @@ function goalCard(g) {
       'li',
       { class: t ? 'click' : '', onclick: t ? () => openTask(t.id) : null },
       h('span', { class: `s-${st}`, style: 'margin-top:2px' }, ico(st, st === 'running' || st === 'planning' ? 'spin' : '')),
-      h('div', { class: 'grow' }, h('b', null, it.repo), t ? [' ', h('span', null, t.title)] : null, text ? h('div', { class: 'meta' }, text) : null),
-      t ? badge(t.status) : it.state === 'skipped' ? h('span', { class: 'label' }, 'not needed') : null,
+      h('div', { class: 'grow' }, repoTag(it.repo), t ? [' ', h('span', null, t.title)] : null, text ? h('div', { class: 'meta' }, text) : null),
+      t ? taskBadge(t) : it.state === 'skipped' ? h('span', { class: 'label' }, 'not needed') : null,
     );
   });
   const pct = g.planned ? Math.round((g.done / g.planned) * 100) : g.status === 'planning' ? 0 : 100;
@@ -370,6 +405,7 @@ function goalCard(g) {
 function showTasks(filter) {
   view.filter = filter;
   view.q = '';
+  view.repo = '';
   if (location.hash === '#tasks') render(true);
   else location.hash = '#tasks';
 }
@@ -416,7 +452,7 @@ function homeView() {
       h(
         'div',
         { class: 'shots' },
-        shots.map((t) => h('div', { class: 'card', 'data-task': t.id, onclick: () => openTask(t.id) }, h('img', { src: `/evidence/${t.evidence.at(-1)}`, alt: `Screenshot for ${t.title}`, loading: 'lazy' }), h('div', { class: 'cb' }, h('div', { class: 'title' }, t.title), h('div', { class: 'meta' }, h('span', { class: 'label' }, t.repo), ' ', when(t.updated), ' · ', t.note || '')))),
+        shots.map((t) => h('div', { class: 'card', 'data-task': t.id, onclick: () => openTask(t.id) }, h('img', { src: `/evidence/${t.evidence.at(-1)}`, alt: `Screenshot for ${t.title}`, loading: 'lazy' }), h('div', { class: 'cb' }, h('div', { class: 'title' }, repoTag(t.repo), ' ', t.title), h('div', { class: 'meta' }, when(t.updated), ' · ', t.note || '')))),
       ),
     );
   if (rest.length) frag.append(h('div', { class: 'box', style: shots.length ? 'margin-top:12px' : '' }, rest.map((t) => taskRow(t))));
@@ -427,34 +463,37 @@ function tasksView() {
   const f = view.filter || 'open';
   const q = (view.q || '').toLowerCase();
   const sets = { open: (t) => isOpen(t), running: (t) => t.status === 'running', queued: (t) => t.status === 'queued' || t.status === 'inbox', blocked: (t) => t.status === 'blocked', done: (t) => t.status === 'delivered' || t.status === 'cancelled', all: () => true };
-  const list = S.tasks.filter(sets[f]).filter((t) => !q || `${t.title} ${t.repo} ${t.id} ${t.source}`.toLowerCase().includes(q)).sort((a, b) => (isOpen(b) - isOpen(a)) || a.priority - b.priority || byNew(a, b));
-  const seg = (k, label) => h('button', { class: `btn sm${f === k ? ' primary' : ''}`, onclick: () => ((view.filter = k), render(true)) }, label, ' ', h('span', { class: 'cnt' }, S.tasks.filter(sets[k]).length));
+  const list = S.tasks.filter(sets[f]).filter((t) => !view.repo || t.repo === view.repo).filter((t) => !q || `${t.title} ${t.repo} ${t.id} ${t.source}`.toLowerCase().includes(q)).sort((a, b) => (isOpen(b) - isOpen(a)) || a.priority - b.priority || byNew(a, b));
+  const inRepo = (t) => !view.repo || t.repo === view.repo;
+  const seg = (k, label) => h('button', { class: `btn sm${f === k ? ' primary' : ''}`, onclick: () => ((view.filter = k), render(true)) }, label, ' ', h('span', { class: 'cnt' }, S.tasks.filter(inRepo).filter(sets[k]).length));
   return h(
     'div',
     null,
-    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center' }, seg('open', 'Open'), seg('running', 'Running'), seg('queued', 'Queued'), seg('blocked', 'Blocked'), seg('done', 'Done'), seg('all', 'All'), h('input', { id: 'tq', placeholder: 'Filter tasks… (press / to focus)',value: view.q || '', style: 'flex:1;min-width:140px;width:auto', oninput: (e) => ((view.q = e.target.value), render(true), $('#tq')?.focus(), $('#tq')?.setSelectionRange(99, 99)) }), h('button', { class: 'btn primary', onclick: () => newTask() }, 'New task')),
-    h('div', { class: 'box' }, list.length ? list.map((t) => taskRow(t)) : h('div', { class: 'empty' }, S.tasks.length ? 'No tasks match this filter.' : 'No tasks yet. Click "New task" above to queue one.')),
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center' }, seg('open', 'Open'), seg('running', 'Running'), seg('queued', 'Queued'), seg('blocked', 'Blocked'), seg('done', 'Done'), seg('all', 'All'), repoPicker(S.tasks.filter(sets[f])), h('input', { id: 'tq', placeholder: 'Filter tasks… (press / to focus)',value: view.q || '', style: 'flex:1;min-width:140px;width:auto', oninput: (e) => ((view.q = e.target.value), render(true), $('#tq')?.focus(), $('#tq')?.setSelectionRange(99, 99)) }), h('button', { class: 'btn primary', onclick: () => newTask(view.repo || undefined) }, 'New task')),
+    h('div', { class: 'box' }, list.length ? list.map((t) => taskRow(t)) : h('div', { class: 'empty' }, S.tasks.length ? (view.repo ? `No ${f === 'all' ? '' : f + ' '}tasks for ${view.repo}.` : 'No tasks match this filter.') : 'No tasks yet. Click "New task" above to queue one.')),
   );
 }
 
+const IDEA_STATUS = { debating: ['active', 'Under review'], picked: ['delivered', 'Picked'], rejected: ['cancelled', 'Dropped'] };
 function ideasView() {
-  const list = S.ideas;
+  const list = S.ideas.filter((i) => !view.repo || i.repo === view.repo);
   return h(
     'div',
     null,
     h('div', { style: 'display:flex;align-items:center;gap:12px;margin-bottom:12px' }, h('p', { class: 'muted grow', style: 'margin:0' }, 'Scout agents read each repo, propose changes, review each other\'s proposals, and only the best, lowest-risk one becomes a task.'), h('button', { class: 'btn', onclick: () => act('/api/scout', { on: !S.computer.scouting }, S.computer.scouting ? 'Scouts paused' : 'Scouts resumed') }, S.computer.scouting ? 'Pause scouts' : 'Resume scouts')),
+    S.ideas.length ? h('div', { style: 'display:flex;gap:8px;align-items:center;margin-bottom:12px' }, repoPicker(S.ideas)) : null,
     list.length
       ? h('div', { class: 'stack' }, list.map((i) => {
           const key = `idea:${i.id}`;
           const d = h('details', { class: 'box', 'data-k': key, open: openKeys.has(key) },
-            h('summary', { class: 'box-h' }, ico('chev', 'chev'), h('span', { class: 'grow' }, i.title, ' ', h('span', { class: 'label' }, i.repo)), i.score != null ? h('span', { class: 'score' }, `score ${i.score}`) : null, h('span', { class: `st s-${i.status === 'picked' ? 'delivered' : i.status === 'rejected' ? 'cancelled' : 'active'}` }, i.status)),
-            h('div', { class: 'row', style: 'display:block' }, h('div', { class: 'prompt' }, i.prompt), h('div', { class: 'meta' }, 'proposed by ', i.proposedBy, ' · ', when(i.created), i.taskId && task(i.taskId) ? [' · ', h('a', { href: '#', onclick: (e) => (e.preventDefault(), openTask(i.taskId)) }, 'view task')] : null),
+            h('summary', { class: 'box-h' }, ico('chev', 'chev'), h('span', { class: 'grow' }, repoTag(i.repo), ' ', i.title), i.score != null ? h('span', { class: 'score', title: 'Score = average value − 0.7 × average risk − 0.3 × average effort' }, `score ${i.score}`) : null, h('span', { class: `st s-${(IDEA_STATUS[i.status] || [])[0] || 'active'}` }, (IDEA_STATUS[i.status] || [])[1] || i.status)),
+            h('div', { class: 'row', style: 'display:block' }, h('div', { class: 'prompt' }, i.prompt), h('div', { class: 'meta' }, 'proposed by ', h('b', null, i.proposedBy), ' for ', h('b', null, i.repo), ' · ', when(i.created), i.taskId && task(i.taskId) ? [' · ', h('a', { href: '#', onclick: (e) => (e.preventDefault(), openTask(i.taskId)) }, 'view task')] : null),
               i.opinions.map((o) => h('div', { class: 'op' }, h('b', null, o.agent), o.provider ? h('span', { class: 'label', style: 'margin-left:6px' }, o.provider) : null, o.value != null ? h('span', { class: 'score', style: 'margin-left:8px' }, `value ${o.value} · risk ${o.risk} · effort ${o.effort}`) : null, h('div', null, o.text)))),
           );
           d.addEventListener('toggle', () => (d.open ? openKeys.add(key) : openKeys.delete(key)));
           return d;
         }))
-      : h('div', { class: 'box' }, h('div', { class: 'empty' }, S.computer.scouting ? 'Scouts have not proposed anything yet. The first pass starts shortly after the runner boots.' : 'Scouts are paused.')),
+      : h('div', { class: 'box' }, h('div', { class: 'empty' }, S.ideas.length && view.repo ? `No ideas for ${view.repo} yet.` : S.computer.scouting ? 'Scouts have not proposed anything yet. The first pass starts shortly after the runner boots.' : 'Scouts are paused.')),
   );
 }
 
@@ -662,24 +701,63 @@ function providersView() {
   for (const e of S.pluginErrors) frag.append(h('div', { class: 'bn', style: 'border-radius:6px;margin-bottom:8px' }, `Plugin ${e.file} failed to load: ${e.message}`));
   frag.append(h('h2', null, 'Engines', h('span', { class: 'muted sm' }, 'who can do the work')));
   frag.append(h('div', { class: 'box' }, S.engines.map((e) => h('div', { class: 'row' }, h('span', { class: `dot ${e.ready ? 'ok' : 'error'}` }), h('div', { class: 'grow' }, h('b', null, e.name), e.reason ? h('div', { class: 'meta' }, e.reason, e.holdUntil ? [' · back ', when(e.holdUntil)] : null) : h('div', { class: 'meta' }, 'ready')), e.fails ? h('span', { class: 'label' }, `${e.fails} recent failures`) : null))));
+  const PSTATE = { ok: 'Working', error: 'Failing', 'no-key': 'No key', disabled: 'Disabled' };
+  const stateOf = (hl) => PSTATE[hl.status] || 'Not checked yet';
+  const groups = [['ok', 'available'], ['unchecked', 'not checked yet'], ['error', 'failing'], ['no-key', 'need a key'], ['disabled', 'disabled']];
+  const grouped = (k) => S.providers.filter((p) => (k === 'unchecked' ? !PSTATE[p.health.status] : p.health.status === k));
+  const jump = (p) => (e) => {
+    e.preventDefault();
+    openKeys.add(`prov:${p.id}`);
+    const el = document.querySelector(`[data-provider="${CSS.escape(p.id)}"]`);
+    if (el) { el.open = true; el.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+  };
+  frag.prepend(
+    h('div', { class: 'box psum' },
+      h('div', { class: 'psum-h' }, groups.map(([k, label]) => {
+        const n = grouped(k).length;
+        return n ? h('span', { class: 'psum-n' }, h('span', { class: `dot ${k}`, style: 'margin:0' }), h('b', null, String(n)), ' ', label) : null;
+      })),
+      groups.map(([k, label]) => {
+        const ps = grouped(k);
+        return ps.length ? h('div', { class: 'psum-row' }, h('span', { class: 'muted psum-k' }, label[0].toUpperCase() + label.slice(1)), h('div', { class: 'psum-list' }, ps.map((p) => h('a', { href: '#providers', class: 'label', onclick: jump(p) }, PROVIDER_ICONS[p.id] || '🔌', ' ', p.name)))) : null;
+      }),
+    ),
+  );
   frag.append(h('h2', null, 'Model providers', h('span', { class: 'muted sm' }, 'measured, not assumed')));
   frag.append(
-    h('div', { class: 'grid' }, S.providers.map((p) => {
+    h('div', { class: 'stack' }, S.providers.map((p) => {
       const hl = p.health;
-      const state = hl.status === 'ok' ? 'Working' : hl.status === 'error' ? 'Failing' : hl.status === 'no-key' ? 'No key' : hl.status === 'disabled' ? 'Disabled' : 'Not checked yet';
-      return h('div', { class: 'box', 'data-provider': p.id, 'data-pname': p.name, 'data-signup': p.signup || null, style: 'padding:12px 16px' },
-        h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('span', { class: `dot ${hl.status}`, style: 'margin:0' }), h('span', { 'aria-hidden': 'true' }, PROVIDER_ICONS[p.id] || '🔌'), h('b', { class: 'grow' }, p.name), p.source === 'plugin' ? h('span', { class: 'label' }, 'plugin') : null),
-        h('div', { class: 'meta' }, state, hl.latencyMs ? ` · ${hl.latencyMs} ms` : '', hl.checkedAt ? [' · checked ', when(hl.checkedAt)] : ''),
-        modelPicker(p),
-        providerBadge(hl),
-        hl.lastError ? h('div', { class: 'meta s-failed' }, `${hl.lastError.kind}: ${hl.lastError.message}`, hl.holdUntil && hl.holdUntil > Date.now() ? [' · paused, back ', when(hl.holdUntil)] : '') : null,
-        p.missing.length ? h('div', { class: 'meta' }, `needs ${p.missing.join(', ')} in data/keys.json or env`) : null,
-        p.missing.length && p.signup ? h('div', { style: 'margin-top:6px' }, h('a', { class: 'btn sm', href: p.signup, target: '_blank', rel: 'noopener noreferrer' }, '🔑 Open API key page')) : null,
-        p.limits ? h('div', { class: 'meta' }, p.limits) : null,
-        hl.calls ? h('div', { class: 'meta' }, explainable(`pcalls:${p.id}`, `${hl.calls.toLocaleString()} calls since start`, `Calls this provider has handled since autobots started (not saved across restarts). ${hl.failures.toLocaleString()} of them failed, which is ${Math.round((100 * hl.failures) / hl.calls)}%.`)) : null,
-        providerStatsView(p.stats, p.id),
-        h('div', { style: 'margin-top:8px' }, jobButton({ key: `probe:${p.id}`, label: 'Test now', cls: 'btn sm test-now', disabled: hl.status === 'no-key' || hl.status === 'disabled', expectMs: probeExpectMs(hl), run: () => testProvider(p) })),
+      const key = `prov:${p.id}`;
+      // Clicks on controls inside the summary must not toggle the row.
+      const noToggle = (el) => h('span', { onclick: (e) => { e.stopPropagation(); if (e.target !== e.currentTarget) e.preventDefault(); } }, el);
+      const failing = hl.lastError && hl.status === 'error';
+      const d = h('details', { class: 'box prow', 'data-k': key, 'data-provider': p.id, 'data-pname': p.name, 'data-signup': p.signup || null, open: openKeys.has(key) },
+        h('summary', { class: 'box-h prow-h' },
+          ico('chev', 'chev'),
+          h('span', { class: `dot ${hl.status}`, style: 'margin:0' }),
+          h('span', { 'aria-hidden': 'true' }, PROVIDER_ICONS[p.id] || '🔌'),
+          h('b', { class: 'prow-name' }, p.name),
+          p.source === 'plugin' ? h('span', { class: 'label' }, 'plugin') : null,
+          h('span', { class: `prow-state${failing ? ' s-failed' : ''}` }, stateOf(hl)),
+          h('span', { class: 'muted sm prow-model mono', title: 'Model in use' }, p.model || p.models?.[0] || ''),
+          h('span', { class: 'grow' }),
+          hl.latencyMs ? h('span', { class: 'muted sm mono' }, `${hl.latencyMs} ms`) : null,
+          hl.checkedAt ? h('span', { class: 'muted sm' }, 'checked ', when(hl.checkedAt)) : null,
+          noToggle(jobButton({ key: `probe:${p.id}`, label: 'Test now', cls: 'btn sm test-now', disabled: hl.status === 'no-key' || hl.status === 'disabled', expectMs: probeExpectMs(hl), run: () => testProvider(p) })),
+        ),
+        h('div', { class: 'prow-b' },
+          modelPicker(p),
+          providerBadge(hl),
+          hl.lastError ? h('div', { class: 'meta s-failed' }, `${hl.lastError.kind}: ${hl.lastError.message}`, hl.holdUntil && hl.holdUntil > Date.now() ? [' · paused, back ', when(hl.holdUntil)] : '') : null,
+          p.missing.length ? h('div', { class: 'meta' }, `needs ${p.missing.join(', ')} in data/keys.json or env`) : null,
+          p.missing.length && p.signup ? h('div', { style: 'margin-top:6px' }, h('a', { class: 'btn sm', href: p.signup, target: '_blank', rel: 'noopener noreferrer' }, '🔑 Open API key page')) : null,
+          p.limits ? h('div', { class: 'meta' }, p.limits) : null,
+          hl.calls ? h('div', { class: 'meta' }, explainable(`pcalls:${p.id}`, `${hl.calls.toLocaleString()} calls since start`, `Calls this provider has handled since autobots started (not saved across restarts). ${hl.failures.toLocaleString()} of them failed, which is ${Math.round((100 * hl.failures) / hl.calls)}%.`)) : null,
+          providerStatsView(p.stats, p.id),
+        ),
       );
+      d.addEventListener('toggle', () => (d.open ? openKeys.add(key) : openKeys.delete(key)));
+      return d;
     })),
   );
   return frag;
@@ -719,7 +797,7 @@ function computersView() {
            h('div', { class: 'meta' }, ...(c.self
              ? [`${d.repos} repos · `,h('a', { href: '#tasks', onclick: () => ((view.filter = 'queued'), (view.q = '')) }, `${d.queued} queued`), ' · ', h('a', { href: '#tasks', onclick: () => ((view.filter = 'blocked'), (view.q = '')) }, `${d.blocked} blocked`), ' · ', h('a', { href: '#tasks', onclick: () => ((view.filter = 'done'), (view.q = '')) }, `${d.delivered24h} delivered in 24h`)]
              : [`${d.repos} repos · ${d.queued} queued · ${d.blocked} blocked · ${d.delivered24h} delivered in 24h`])),
-           d.running.length ? h('div', { class: 'stack', style: 'margin-top:8px' }, d.running.map((r) => h('div', null, ico('running', 'spin s-running', 12), ' ', h('b', null, r.repo), ' ', r.title, r.phase ? h('div', { class: 'meta' }, r.phase) : null))) : h('div', { class: 'meta' }, 'idle')]
+           d.running.length ? h('div', { class: 'stack', style: 'margin-top:8px' }, d.running.map((r) => h('div', null, ico('running', 'spin s-running', 12), ' ', repoTag(r.repo), ' ', r.title, r.phase ? h('div', { class: 'meta' }, r.phase) : null))) : h('div', { class: 'meta' }, 'idle')]
         : h('div', { class: 'meta s-failed' }, c.error || 'offline', c.seenAt ? [' · last seen ', when(c.seenAt)] : ''),
     );
   }).concat([form]));
@@ -1066,7 +1144,7 @@ function renderDrawer() {
     a.detail ? h('div', null, copyBtn(() => a.detail), h('pre', { class: 'log mono', style: 'max-height:160px;margin-top:6px' }, a.detail)) : null,
   ));
   el.replaceChildren(
-    h('div', { class: 'dh' }, h('div', { style: 'display:flex;gap:8px;align-items:center' }, badge(t.status), h('span', { class: 'label' }, t.repo), h('span', { class: 'label' }, t.source), h('span', { class: 'mono muted' }, t.id), copyBtn(() => t.id), h('span', { class: 'grow' }), h('button', { class: 'btn sm icon', onclick: closeDrawer, 'aria-label': 'Close' }, '✕')), h('div', { class: 'title', style: 'font-size:16px;margin-top:8px' }, t.title), h('div', { style: 'display:flex;gap:8px;margin-top:10px' }, acts), t.phase && t.status === 'running' ? h('div', { class: 'shimmer' }) : null, t.phase ? h('div', { class: 'meta' }, t.phase) : null),
+    h('div', { class: 'dh' }, h('div', { style: 'display:flex;gap:8px;align-items:center' }, taskBadge(t), repoTag(t.repo), h('span', { class: 'label' }, t.source), h('span', { class: 'mono muted' }, t.id), copyBtn(() => t.id), h('span', { class: 'grow' }), h('button', { class: 'btn sm icon', onclick: closeDrawer, 'aria-label': 'Close' }, '✕')), h('div', { class: 'title', style: 'font-size:16px;margin-top:8px' }, t.title), h('div', { style: 'display:flex;gap:8px;margin-top:10px' }, acts), t.phase && t.status === 'running' ? h('div', { class: 'shimmer' }) : null, t.phase ? h('div', { class: 'meta' }, t.phase) : null),
     h('div', { class: 'db' },
       t.note ? h('div', { class: t.status === 'blocked' ? 's-blocked' : 'muted' }, t.note) : null,
       t.evidence?.length ? [h('h3', null, 'Screenshot'), t.evidence.map((f) => h('a', { href: `/evidence/${f}`, target: '_blank' }, h('img', { class: 'shot', src: `/evidence/${f}`, alt: 'Result screenshot' })))] : null,
@@ -1221,7 +1299,7 @@ function buildCmd() {
 
 function render(force) {
   if (!S) return;
-  const sig = sigOf(S, view.name + (view.filter || '') + (view.q || ''));
+  const sig = sigOf(S, view.name + (view.filter || '') + (view.q || '') + '|' + (view.repo || ''));
   const changed = force || sig !== lastSig;
   lastSig = sig;
   $('#cmd').hidden = view.name !== 'home';

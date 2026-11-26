@@ -56,6 +56,7 @@ export async function discoverRepos(cfg: Config): Promise<Repo[]> {
         path,
         defaultBranch: branch,
         hasOrigin: origin,
+        ...(remoteSlug(url) ? { remote: remoteSlug(url) } : {}),
         github: /github\.com/.test(url),
         deliver: rc.deliver ?? cfg.deliver,
         ci: rc.ci ?? cfg.ci,
@@ -65,6 +66,12 @@ export async function discoverRepos(cfg: Config): Promise<Repo[]> {
     }),
   );
   return repos.filter((r): r is Repo => !!r).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** "owner/repo" from an origin URL (https or scp-style ssh), or "" when it does not look like one. */
+export function remoteSlug(url: string): string {
+  const m = /[/:]([^/:]+\/[^/]+?)(?:\.git)?\/?$/.exec(url.trim());
+  return m?.[1] ?? '';
 }
 
 export interface FileTask {
