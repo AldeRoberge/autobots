@@ -100,7 +100,8 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       /** Average duration of each stage, from finished attempts on this computer (drives the ETAs). */
       timing: stageAverages(store.state.tasks.flatMap((t) => t.attempts)),
       goals: store.state.goals.slice(0, 30).map(rollup),
-      ideas: store.state.ideas.slice(0, 40),
+      // The newest 40 ideas, plus every idea you vetoed (however old), so each one can be restored.
+      ideas: [...store.state.ideas.filter((i) => !i.vetoed).slice(0, 40), ...store.state.ideas.filter((i) => i.vetoed)],
       scouts: r.council.live(),
       /** true once you set a project order by hand; `repos` is listed in that order (A to Z otherwise). */
       manualOrder: !!store.state.repoOrder?.length,
@@ -320,7 +321,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         if (m[2] === 'approve') r.approve(t);
         else if (m[2] === 'cancel') r.cancel(t);
         else {
-          if (!r.retryable(t)) throw new HttpError(409, 'not_retryable', r.repos.some((x) => x.name === t.repo) ? `this task is ${t.status}; only blocked or cancelled tasks can be retried` : `${t.repo} is no longer on disk or is ignored, so its tasks cannot be retried`);
+          if (!r.retryable(t)) throw new HttpError(409, 'not_retryable', r.ideaOf(t)?.vetoed ? 'you vetoed the idea this task came from; restore the idea on the Ideas tab first' : r.repos.some((x) => x.name === t.repo) ? `this task is ${t.status}; only blocked or cancelled tasks can be retried` : `${t.repo} is no longer on disk or is ignored, so its tasks cannot be retried`);
           r.retry(t);
         }
         return json(res, 200, { ok: true });
@@ -342,6 +343,21 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         void r.merge(t);
         push();
         return json(res, 202, { ok: true });
+      }
+      m = /^\/api\/ideas\/([^/]+)\/(veto|restore)$/.exec(path);
+      if (m) {
+        const idea = store.state.ideas.find((i) => i.id === m![1]);
+        if (!idea) throw new HttpError(404, 'no_idea', `no idea with id "${m[1]}"`);
+        if (m[2] === 'veto') {
+          if (idea.vetoed) throw new HttpError(409, 'already_vetoed', 'this idea is already vetoed');
+          const task = r.vetoIdea(idea);
+          push();
+          return json(res, 200, { ok: true, vetoed: idea.vetoed, task });
+        }
+        if (!idea.vetoed) throw new HttpError(409, 'not_vetoed', 'this idea is not vetoed');
+        const task = r.restoreIdea(idea);
+        push();
+        return json(res, 200, { ok: true, task });
       }
       if (path === '/api/inbox/approve') {
         const repo = b.repo ? String(b.repo) : '';

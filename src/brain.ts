@@ -207,6 +207,38 @@ export function riskyIdea(text: string): string | null {
   return null;
 }
 
+// Words that say nothing about what an idea is ("Add a …", "Let users …"), ignored when comparing titles.
+const FILLER = new Set('a an the to for of in on at by and or with from into your their its this that it be is are can add make show let allow enable support new better users user people player players'.split(' '));
+const titleWords = (s: string) =>
+  new Set(
+    s
+      .toLowerCase()
+      .normalize('NFKD')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .split(' ')
+      .filter((w) => w && !FILLER.has(w))
+      .map((w) => (w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w)),
+  );
+
+/**
+ * The idea you vetoed that `title` repeats, if any: the same title, or nearly the same words
+ * ("Add an undo keyboard shortcut" repeats a vetoed "Undo shortcut"). Scouts' proposals that repeat a veto are refused.
+ */
+export function vetoedMatch(title: string, vetoed: readonly Pick<Idea, 'title'>[]): Pick<Idea, 'title'> | undefined {
+  const a = titleWords(title);
+  return vetoed.find((v) => {
+    const b = titleWords(v.title);
+    if (!a.size || !b.size) return title.trim().toLowerCase() === v.title.trim().toLowerCase();
+    const both = [...a].filter((w) => b.has(w)).length;
+    const small = Math.min(a.size, b.size);
+    // Nearly the same words, or every word of a two-word-or-longer title found in the other.
+    return both / (a.size + b.size - both) >= 0.6 || (small >= 2 && both === small);
+  });
+}
+
+/** Ideas you vetoed for one project, newest first. */
+export const vetoedIdeas = (ideas: readonly Idea[], repo: string) => ideas.filter((i) => i.repo === repo && i.vetoed).sort((a, b) => b.vetoed!.at - a.vetoed!.at);
+
 /** Score and accept an idea from its reviews: value counts, risk counts more, and any reviewer seeing real risk vetoes it. */
 export function judge(reviews: Pick<Opinion, 'value' | 'risk' | 'effort'>[]): { score: number; ok: boolean } {
   const v = reviews.filter((o) => o.value !== undefined);
@@ -333,7 +365,10 @@ export class Council {
     for (const pe of PERSONAS) this.set(pe.name, 'working', `reading ${repo.name}`);
     const ctx = await repoContext(repo);
     this.stage(repo.name, 'proposing');
-    const known = [...r.store.state.ideas.filter((i) => i.repo === repo.name).map((i) => i.title), ...r.store.state.tasks.filter((t) => t.repo === repo.name).map((t) => t.title)].slice(-25);
+    const known = [...r.store.state.ideas.filter((i) => i.repo === repo.name && !i.vetoed).map((i) => i.title), ...r.store.state.tasks.filter((t) => t.repo === repo.name).map((t) => t.title)].slice(-25);
+    // Your vetoes are listed in full, apart from `known`, so they are never cut off by its limit.
+    const vetoes = () => vetoedIdeas(r.store.state.ideas, repo.name);
+    const vetoNote = vetoes().length ? `\n\nVetoed by the project's owner. Never propose these again, nor anything close to them: ${vetoes().slice(0, 60).map((i) => i.title).join(' | ')}` : '';
 
     // 1. propose. Each persona's ideas are saved as soon as it replies, so the Ideas list matches
     // the "proposed N ideas" status instead of staying empty until the slowest persona is done.
@@ -345,7 +380,7 @@ export class Council {
           const { text, provider } = await ask(
             r,
             `You are the "${pe.name}" on a team that improves software repos. You look for ${pe.focus} ${WANTED} Propose only changes a coding agent can finish in one sitting and that are safe. ${NEVER} Proposing nothing is a good answer. Reply with JSON only.`,
-            `${ctx}\n\nAlready done or proposed (do not repeat): ${known.join(' | ') || 'none'}\n\nReply: {"ideas":[{"title":"short imperative, in the user's terms","prompt":"precise instructions for the coding agent","why":"one sentence: what the user gains"}]} with at most 2 ideas. {"ideas":[]} if nothing is clearly worth doing.`,
+            `${ctx}\n\nAlready done or proposed (do not repeat): ${known.join(' | ') || 'none'}${vetoNote}\n\nReply: {"ideas":[{"title":"short imperative, in the user's terms","prompt":"precise instructions for the coding agent","why":"one sentence: what the user gains"}]} with at most 2 ideas. {"ideas":[]} if nothing is clearly worth doing.`,
             signal,
             i,
           );
@@ -364,10 +399,11 @@ export class Council {
             }));
           // Some ideas are refused outright, before anyone spends a review on them.
           for (const idea of mine) {
-            const why = riskyIdea(`${idea.title}\n${idea.prompt}`) ?? humanIdea(`${idea.title}\n${idea.prompt}`) ?? choreIdea(idea.title);
+            const repeat = vetoedMatch(idea.title, vetoes());
+            const why = (repeat ? `it repeats "${repeat.title}", which you vetoed` : null) ?? riskyIdea(`${idea.title}\n${idea.prompt}`) ?? humanIdea(`${idea.title}\n${idea.prompt}`) ?? choreIdea(idea.title);
             if (!why) continue;
             idea.status = 'rejected';
-            idea.opinions.push({ agent: 'Safety rule', provider: '', text: `Rejected: ${why}.` });
+            idea.opinions.push({ agent: repeat ? 'Your veto' : 'Safety rule', provider: '', text: `Rejected: ${why}.` });
           }
           ideas.push(...mine);
           if (mine.length) r.store.mutate((s) => void s.ideas.unshift(...mine));
@@ -425,7 +461,8 @@ export class Council {
       const { score, ok } = judge(idea.opinions);
       if (idea.opinions.some((o) => o.value !== undefined)) idea.score = score;
       idea.status = ok ? 'debating' : 'rejected';
-      if (ok && (!best || score > (best.score ?? 0))) best = idea;
+      // Vetoed during the debate: it keeps its score but can never be picked.
+      if (ok && !idea.vetoed && (!best || score > (best.score ?? 0))) best = idea;
     }
     r.store.mutate(() => {
       for (const i of ideas) if (i.status === 'debating' && i !== best) i.status = 'rejected';
