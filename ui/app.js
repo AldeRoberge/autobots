@@ -320,7 +320,8 @@ function showRepo(name) {
 }
 // Project picker shared by Tasks and Ideas: narrows the list to one repo.
 function repoPicker(items) {
-  const names = [...new Set([...(S.repos || []).map((r) => r.name), ...items.map((x) => x.repo)])].sort((a, b) => a.localeCompare(b));
+  // Your project order (A to Z until you set one), then any project no longer on disk, A to Z.
+  const names = [...new Set([...(S.repos || []).map((r) => r.name), ...items.map((x) => x.repo).sort((a, b) => a.localeCompare(b))])];
   const n = (name) => items.filter((x) => x.repo === name).length;
   return h('select', { class: 'repo-pick', 'aria-label': 'Project', title: 'Show only one project', onchange: (e) => ((view.repo = e.target.value || ''), render(true)) },
     h('option', { value: '', selected: !view.repo }, `All projects (${items.length})`),
@@ -474,6 +475,153 @@ function tasksView() {
     h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center' }, seg('open', 'Open'), seg('running', 'Running'), seg('queued', 'Queued'), seg('blocked', 'Blocked'), seg('done', 'Done'), seg('all', 'All'), repoPicker(S.tasks.filter(sets[f])), h('input', { id: 'tq', placeholder: 'Filter tasks… (press / to focus)',value: view.q || '', style: 'flex:1;min-width:140px;width:auto', oninput: (e) => ((view.q = e.target.value), render(true), $('#tq')?.focus(), $('#tq')?.setSelectionRange(99, 99)) }), S.tasks.some((t) => t.status === 'inbox') ? h('button', { class: 'btn', title: 'Queue every task waiting for approval', onclick: () => act('/api/inbox/approve', {}, 'Approved all') }, 'Approve all') : null, h('button', { class: 'btn primary', onclick: () => newTask(view.repo || undefined) }, 'New task')),
     h('div', { class: 'box' }, list.length ? list.map((t) => taskRow(t)) : h('div', { class: 'empty' }, S.tasks.length ? (view.repo ? `No ${f === 'all' ? '' : f + ' '}tasks for ${view.repo}.` : 'No tasks match this filter.') : 'No tasks yet. Click "New task" above to queue one.')),
   );
+}
+
+// ───────── projects: your priority order ─────────
+// The runner saves the order (state.json), so it is the same in every browser and survives restarts.
+// Higher projects run first among tasks of the same priority, and are scouted first.
+let dragging = false; // while a row is being dragged, state pushes must not rebuild the list under the pointer
+const GRIP = '<circle cx="6" cy="4" r="1" fill="currentColor"/><circle cx="10" cy="4" r="1" fill="currentColor"/><circle cx="6" cy="8" r="1" fill="currentColor"/><circle cx="10" cy="8" r="1" fill="currentColor"/><circle cx="6" cy="12" r="1" fill="currentColor"/><circle cx="10" cy="12" r="1" fill="currentColor"/>';
+const ARROW = { up: '<path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/>', down: '<path d="M8 3v10M3.5 8.5 8 13l4.5-4.5"/>', top: '<path d="M3 2.5h10M8 14V5.5M4 9.5l4-4 4 4"/>' };
+const svg = (paths, size = 14) => {
+  const e = document.createElementNS(NS, 'svg');
+  e.setAttribute('viewBox', '0 0 16 16');
+  e.setAttribute('width', size);
+  e.setAttribute('height', size);
+  e.setAttribute('class', 'ico');
+  e.setAttribute('aria-hidden', 'true');
+  e.innerHTML = paths; // static, trusted strings only
+  return e;
+};
+
+/** Save a new order: show it at once, then tell the runner. `focus` names the project whose grip gets focus back. */
+async function saveOrder(names, focus, msg = 'Project order saved') {
+  const by = new Map(S.repos.map((r) => [r.name, r]));
+  const prev = { repos: S.repos, manualOrder: S.manualOrder };
+  if (names) {
+    S.repos = names.map((n) => by.get(n)).filter(Boolean).map((r) => ({ ...r, ranked: true }));
+    S.manualOrder = true;
+  } else {
+    S.repos = [...S.repos].sort((a, b) => a.name.localeCompare(b.name)).map((r) => ({ ...r, ranked: false }));
+    S.manualOrder = false;
+  }
+  render(true);
+  refocus(focus);
+  try {
+    await api('/api/repos/order', { order: names });
+    toast(msg);
+  } catch (e) {
+    Object.assign(S, prev);
+    render(true);
+    toast(`Could not save the order: ${e.message}`, true);
+  }
+}
+const refocus = (name) => name && $(`.proj-row[data-name="${CSS.escape(name)}"] .grip`)?.focus({ preventScroll: true });
+
+function moveTo(name, to) {
+  const names = S.repos.map((r) => r.name);
+  const from = names.indexOf(name);
+  to = Math.max(0, Math.min(names.length - 1, to));
+  if (from < 0 || from === to) return;
+  names.splice(to, 0, ...names.splice(from, 1));
+  saveOrder(names, name, `Moved ${name} to #${to + 1}`);
+}
+
+/** Pointer-driven drag (mouse, pen and touch alike). Neighbours slide out of the way as the row passes them. */
+function startDrag(e, row, list) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const grip = e.currentTarget;
+  grip.setPointerCapture(e.pointerId);
+  grip.focus({ preventScroll: true });
+  dragging = true;
+  const before = [...list.children].map((x) => x.dataset.name).join('\n');
+  const grab = e.clientY - row.getBoundingClientRect().top;
+  row.classList.add('dragging');
+  list.classList.add('sorting');
+  const renumber = () => [...list.children].forEach((x, i) => (x.querySelector('.rank').textContent = i + 1));
+  // FLIP: move the row in the DOM, then animate the rows that changed place from where they were.
+  const shift = (fn) => {
+    const sibs = [...list.children].filter((x) => x !== row);
+    const was = sibs.map((x) => x.offsetTop);
+    fn();
+    sibs.forEach((x, i) => {
+      const d = was[i] - x.offsetTop;
+      if (!d) return;
+      x.style.transition = 'none';
+      x.style.transform = `translateY(${d}px)`;
+      void x.offsetHeight;
+      x.style.transition = '';
+      x.style.transform = '';
+    });
+    renumber();
+  };
+  const move = (ev) => {
+    if (ev.clientY < 70) scrollBy(0, -14);
+    else if (ev.clientY > innerHeight - 50) scrollBy(0, 14);
+    const raw = ev.clientY - list.getBoundingClientRect().top - grab;
+    const top = Math.max(0, Math.min(list.clientHeight - row.offsetHeight, raw)); // the row stays inside the list
+    const mid = raw + row.offsetHeight / 2; // but the pointer decides, so it can pass the first and last rows
+    for (let p = row.previousElementSibling; p && mid < p.offsetTop + p.offsetHeight / 2; p = row.previousElementSibling) shift(() => list.insertBefore(row, p));
+    for (let n = row.nextElementSibling; n && mid > n.offsetTop + n.offsetHeight / 2; n = row.nextElementSibling) shift(() => n.after(row));
+    row.style.transform = `translateY(${top - row.offsetTop}px)`;
+  };
+  const end = () => {
+    grip.removeEventListener('pointermove', move);
+    grip.removeEventListener('pointerup', end);
+    grip.removeEventListener('pointercancel', end);
+    row.classList.remove('dragging');
+    row.classList.add('settling');
+    row.style.transform = '';
+    list.classList.remove('sorting');
+    const names = [...list.children].map((x) => x.dataset.name);
+    setTimeout(() => {
+      dragging = false;
+      if (names.join('\n') !== before) saveOrder(names, row.dataset.name, `Moved ${row.dataset.name} to #${names.indexOf(row.dataset.name) + 1}`);
+      else (render(true), refocus(row.dataset.name));
+    }, 160);
+  };
+  grip.addEventListener('pointermove', move);
+  grip.addEventListener('pointerup', end);
+  grip.addEventListener('pointercancel', end);
+}
+
+function projectsView() {
+  const repos = S.repos || [];
+  const last = repos.length - 1;
+  const btn = (kind, label, onclick, disabled) => h('button', { type: 'button', class: 'btn sm icon', title: label, 'aria-label': label, disabled, onclick }, svg(ARROW[kind]));
+  const list = h('div', { class: 'box proj-list', role: 'list', 'aria-label': 'Projects, highest priority first' });
+  repos.forEach((r, i) => {
+    const grip = h('button', { type: 'button', class: 'grip', title: 'Drag to reorder (or focus and use ↑ ↓, Home, End)', 'aria-label': `Reorder ${r.name}, priority ${i + 1} of ${repos.length}`,
+      onkeydown: (e) => {
+        const to = { ArrowUp: i - 1, ArrowDown: i + 1, Home: 0, End: last }[e.key];
+        if (to === undefined || e.metaKey || e.ctrlKey) return;
+        e.preventDefault();
+        moveTo(r.name, to);
+      } }, svg(GRIP, 16));
+    const row = h('div', { class: 'proj-row', role: 'listitem', 'data-name': r.name },
+      grip,
+      h('span', { class: 'rank', 'aria-hidden': 'true' }, i + 1),
+      h('div', { class: 'grow' },
+        h('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' }, repoTag(r.name), S.manualOrder && !r.ranked ? h('span', { class: 'label', title: 'Found after you set the order. It sits below the projects you placed until you move it.' }, 'new') : null),
+        h('div', { class: 'meta' },
+          h('span', null, r.remote || (r.hasOrigin ? 'origin' : 'local only')),
+          h('span', { class: 'deliver' }, { merge: 'merges when checks pass', pr: 'opens pull requests', branch: 'keeps a local branch' }[r.deliver] || r.deliver),
+          r.open ? h('a', { href: '#tasks', onclick: (e) => (e.preventDefault(), showRepo(r.name)) }, `${r.open} open task${r.open === 1 ? '' : 's'}`) : h('span', null, 'no open tasks'))),
+      h('div', { class: 'proj-acts' },
+        btn('top', `Move ${r.name} to the top`, () => moveTo(r.name, 0), i === 0),
+        btn('up', `Move ${r.name} up`, () => moveTo(r.name, i - 1), i === 0),
+        btn('down', `Move ${r.name} down`, () => moveTo(r.name, i + 1), i === last)));
+    grip.addEventListener('pointerdown', (e) => startDrag(e, row, list));
+    list.append(row);
+  });
+  return h('div', null,
+    h('div', { class: 'proj-head' },
+      h('div', { class: 'grow' },
+        h('h2', null, 'Project priority', h('span', { class: 'label', title: S.manualOrder ? 'You set this order by hand' : 'No order set yet: projects are listed A to Z' }, S.manualOrder ? 'your order' : 'A to Z')),
+        h('p', { class: 'muted sm', style: 'margin:0' }, 'Drag a project by its handle, or use the arrows. Projects higher up run first when tasks have the same priority, and get scouted first. The order is saved on the runner, so it stays after a reload or restart.')),
+      S.manualOrder ? h('button', { type: 'button', class: 'btn sm', title: 'Forget your order and list projects A to Z', onclick: () => confirm('Forget your project order and go back to A to Z?') && saveOrder(null, null, 'Back to A to Z') }, 'Reset to A to Z') : null),
+    repos.length ? list : h('div', { class: 'box' }, h('div', { class: 'empty' }, 'No projects found yet. autobots lists every git repo under your configured roots.')));
 }
 
 // What each scout is doing right now (or why none is running), replacing the static explainer.
@@ -1249,7 +1397,7 @@ function showConnHelp() {
 
 // ───────── shell ─────────
 const view ={ name: 'home' };
-const TABS = [['home', 'Overview'], ['tasks', 'Tasks'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['computers', 'Computers'], ['activity', 'Activity'], ['settings', 'Settings']];
+const TABS = [['home', 'Overview'], ['tasks', 'Tasks'], ['projects', 'Projects'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['computers', 'Computers'], ['activity', 'Activity'], ['settings', 'Settings']];
 // Themes. 'system' follows the OS; 'dark'/'light' are built in; the rest are custom (CSS in app.css).
 const THEMES = [
   { id: 'system', name: 'Match my computer', note: 'Light or dark, whichever your system uses' },
@@ -1288,6 +1436,7 @@ function settingsView() {
 const TAB_ICONS = {
   home: '<path d="M2 7.5 8 2.5l6 5V14H10v-3.5H6V14H2z"/>',
   tasks: '<rect x="2" y="2" width="12" height="12" rx="2"/><path d="m5 8.3 2 2 4-4.3"/>',
+  projects: '<path d="M2 4.5c0-.8.7-1.5 1.5-1.5h3l1.5 1.5h4.5c.8 0 1.5.7 1.5 1.5v6c0 .8-.7 1.5-1.5 1.5h-9c-.8 0-1.5-.7-1.5-1.5z"/><path d="M5.5 8.5h5M5.5 10.8h3"/>',
   ideas: '<path d="M6 12.5h4M6.5 14.5h3M8 1.8a4.2 4.2 0 0 0-2.6 7.5c.5.4.6.9.6 1.4h4c0-.5.1-1 .6-1.4A4.2 4.2 0 0 0 8 1.8z"/>',
   providers: '<path d="M6 2v3M10 2v3M4 5h8v2.5a4 4 0 0 1-8 0zM8 11.5V14"/>',
   computers: '<rect x="2" y="2.5" width="12" height="8.5" rx="1.5"/><path d="M6 14h4M8 11v3"/>',
@@ -1301,7 +1450,7 @@ const tabIcon = (k) => {
   s.innerHTML = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${TAB_ICONS[k]}</svg>`;
   return s;
 };
-const VIEWS = { home: homeView, tasks: tasksView, ideas: ideasView, providers: providersView, computers: computersView, activity: activityView, settings: settingsView };
+const VIEWS = { home: homeView, tasks: tasksView, projects: projectsView, ideas: ideasView, providers: providersView, computers: computersView, activity: activityView, settings: settingsView };
 let lastSig = '';
 let cmdBuilt = false;
 
@@ -1343,7 +1492,7 @@ function render(force) {
   const open = S.tasks.filter(isOpen).length;
   const blocked = S.tasks.filter((t) => t.status === 'blocked').length;
   const okP = S.providers.filter((p) => p.health.status === 'ok').length;
-  const counts = { tasks: open, ideas: S.ideas.length, providers: `${okP}/${S.providers.filter((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled').length}`, computers: S.computers.filter((c) => c.online).length, home: blocked || '' };
+  const counts = { tasks: open, projects: (S.repos || []).length, ideas: S.ideas.length, providers: `${okP}/${S.providers.filter((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled').length}`, computers: S.computers.filter((c) => c.online).length, home: blocked || '' };
   $('#nav').replaceChildren(...TABS.map(([k, label]) => h('a', { href: `#${k}`, 'aria-current': view.name === k ? 'page' : null }, tabIcon(k), label, counts[k] || counts[k] === 0 ? h('span', { class: `cnt${k === 'home' && blocked ? ' attn' : ''}` }, counts[k]) : null)));
   const pause = $('#pause');
   pause.textContent = S.computer.paused ? 'Resume' : 'Pause';
@@ -1367,11 +1516,19 @@ function render(force) {
   if (live && !S.providers.some((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled') && !S.engines.some((e) => e.ready)) b.push(h('div', { class: 'bn warn' }, 'No engine or AI provider is ready, so nothing can run. See the Providers tab.'));
   else if (S.computer.paused) b.push(h('div', { class: 'bn warn' }, 'All work is paused.'));
   $('#banner').replaceChildren(...b);
-  if (!changed) return;
+  if (!changed || dragging) return; // a drag in progress re-renders when it ends
   const root = $('#view');
   const y = scrollY;
+  // Keep keyboard focus on the same control across a rebuild, so ↑ ↓ on a project keep working.
+  const fe = document.activeElement?.closest?.('.proj-row') && document.activeElement;
+  const keep = fe && { name: fe.closest('.proj-row').dataset.name, title: fe.classList.contains('grip') ? null : fe.title };
   root.replaceChildren(VIEWS[view.name]());
   scrollTo(0, y);
+  if (keep) {
+    const btn = keep.title && $(`.proj-row[data-name="${CSS.escape(keep.name)}"] [title="${CSS.escape(keep.title)}"]`);
+    if (btn && !btn.disabled) btn.focus({ preventScroll: true });
+    else refocus(keep.name);
+  }
   if (drawerId) renderDrawer();
 }
 

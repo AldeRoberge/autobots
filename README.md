@@ -61,6 +61,15 @@ A goal is one request for all repos. `POST /api/goals` (or `node src/cli.ts goal
 
 The API accepts the request. The bundled `ui/index.html` does not yet include a chat box, so for now use the CLI or the API.
 
+## Project priority
+
+The **Projects** tab lists every project autobots found. Drag a project by its handle, use the arrow buttons, or focus a handle and press ↑, ↓, Home or End to put the projects in the order you care about. The order is saved in `data/state.json` (`repoOrder`), so it is the same in every browser and survives restarts.
+
+- Among queued tasks of the same priority, tasks for higher projects start first. Task priority still comes first.
+- When several projects are due for scouting, the highest one is scouted first.
+- Pickers and lists of projects follow your order.
+- Until you set an order, projects are listed A to Z and nothing changes. A project found later is marked "new" and sits below the ones you placed. A project that is missing from disk for a while keeps its place. "Reset to A to Z" (or `POST /api/repos/order` with `{ "order": null }`) forgets the order.
+
 ## Scouts and debate
 
 When scouting is on (default), idle repos are read by three personas who think like the people using the project:
@@ -348,6 +357,7 @@ Served on `cfg.host:cfg.port`. Routes marked *token* need the token (bearer head
 | POST | `/api/tasks/:id/merge` | | merge a task delivered to a branch or pull request, then deploy it (token) |
 | POST | `/api/tasks/:id/deploy` | | deploy a merged task again (token) |
 | POST | `/api/inbox/approve` | `{ "repo"? }` | queue every inbox task, or those of one repo (token) |
+| POST | `/api/repos/order` | `{ "order": ["name", ...] }` or `{ "order": null }` | set the project priority order, top first, or go back to A to Z |
 | POST | `/api/runner` | `{ "paused": boolean }` | pause or resume the runner (token) |
 | POST | `/api/scout` | `{ "on": boolean }` | turn scouting on or off (token) |
 | POST | `/api/providers/:id/probe` | | check one provider now (token) |

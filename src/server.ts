@@ -94,7 +94,9 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       goals: store.state.goals.slice(0, 30).map(rollup),
       ideas: store.state.ideas.slice(0, 40),
       scouts: r.council.live(),
-      repos: r.repos.map((x) => ({ name: x.name, defaultBranch: x.defaultBranch, deliver: x.deliver, github: x.github, hasOrigin: x.hasOrigin, remote: x.remote, preview: !!cfg.repos[x.name]?.preview, deploy: !!x.deploy, open: store.state.tasks.filter((t) => t.repo === x.name && ['inbox', 'queued', 'running'].includes(t.status)).length })),
+      /** true once you set a project order by hand; `repos` is listed in that order (A to Z otherwise). */
+      manualOrder: !!store.state.repoOrder?.length,
+      repos: r.repos.map((x) => ({ ranked: !!store.state.repoOrder?.includes(x.name), name: x.name, defaultBranch: x.defaultBranch, deliver: x.deliver, github: x.github, hasOrigin: x.hasOrigin, remote: x.remote, preview: !!cfg.repos[x.name]?.preview, deploy: !!x.deploy, open: store.state.tasks.filter((t) => t.repo === x.name && ['inbox', 'queued', 'running'].includes(t.status)).length })),
       engines: r.engineStatus(),
       providers: r.registry.list().map((p) => ({ ...p, stats: summarizeStats(store.state.providerStats?.[p.id], t0) })),
       pluginErrors: r.registry.loadErrors,
@@ -380,6 +382,13 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         store.mutate((s) => void (s.paused = !!b.paused));
         if (!b.paused) void r.tick();
         return json(res, 200, { paused: store.state.paused });
+      }
+      if (path === '/api/repos/order') {
+        const o = b.order;
+        if (o !== null && (!Array.isArray(o) || o.some((x) => typeof x !== 'string'))) throw new HttpError(400, 'bad_order', 'order must be a list of project names, top first, or null to go back to A to Z');
+        const order = r.setRepoOrder(o ?? []);
+        push();
+        return json(res, 200, { order, repos: r.repos.map((x) => x.name) });
       }
       if (path === '/api/scout') {
         store.mutate((s) => void (s.scouting = !!b.on));
