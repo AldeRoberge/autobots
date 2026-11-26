@@ -179,11 +179,19 @@ function busyBar() {
   clearTimeout(busyTimer);
   busyTimer = setTimeout(() => $('#busy')?.classList.toggle('on', inflight > 0), 150);
 }
+// Set when the page is the read-only copy on alderoberge.com/autobots (the Worker marks its API answers).
+let hosted = false;
 async function api(path, body) {
   inflight++;
   busyBar();
   try {
-    const r = await fetch(path, { method: body !== undefined ? 'POST' : 'GET', headers: { 'content-type': 'application/json', 'x-autobots': '1' }, body: body !== undefined ? JSON.stringify(body) : undefined });
+    // Relative, so the same files work at / on this computer and under /autobots/ on the hosted copy.
+    const r = await fetch(path.replace(/^\//, ''), { method: body !== undefined ? 'POST' : 'GET', headers: { 'content-type': 'application/json', 'x-autobots': '1' }, body: body !== undefined ? JSON.stringify(body) : undefined });
+    if (r.headers.get('x-autobots-hosted')) hosted = true;
+    if (r.status === 401 && hosted) {
+      location.reload(); // the hosted session ended: the reload shows the Google sign-in page
+      throw new Error('sign in required');
+    }
     if (r.status === 401) {
       showLogin();
       throw new Error('sign in required');
@@ -290,6 +298,9 @@ function copyBtn(getText) {
 
 // ───────── state ─────────
 let S = null;
+const HOSTED_POLL_MS = 30_000;
+/** The runner publishes at most every 2 minutes, so a copy older than this means it stopped. */
+const HOSTED_STALE_MS = 10 * 60_000;
 let live = false;
 const pageStart = Date.now();
 let lostAt = null; // when the event stream last dropped (null while connected)
@@ -464,7 +475,7 @@ function homeView() {
       h(
         'div',
         { class: 'shots' },
-        shots.map((t) => h('div', { class: 'card', 'data-task': t.id, onclick: () => openTask(t.id) }, h('img', { src: `/evidence/${t.evidence.at(-1)}`, alt: `Screenshot for ${t.title}`, loading: 'lazy' }), h('div', { class: 'cb' }, h('div', { class: 'title' }, repoTag(t.repo), ' ', t.title), h('div', { class: 'meta' }, when(t.updated), ' · ', t.note || '')))),
+        shots.map((t) => h('div', { class: 'card', 'data-task': t.id, onclick: () => openTask(t.id) }, h('img', { src: `evidence/${t.evidence.at(-1)}`, alt: `Screenshot for ${t.title}`, loading: 'lazy' }), h('div', { class: 'cb' }, h('div', { class: 'title' }, repoTag(t.repo), ' ', t.title), h('div', { class: 'meta' }, when(t.updated), ' · ', t.note || '')))),
       ),
     );
   if (rest.length) frag.append(h('div', { class: 'box', style: shots.length ? 'margin-top:12px' : '' }, rest.map((t) => taskRow(t))));
@@ -1247,7 +1258,7 @@ function renderDrawer() {
     h('div', { class: 'dh' }, h('div', { style: 'display:flex;gap:8px;align-items:center' }, taskBadge(t), repoTag(t.repo), h('span', { class: 'label' }, t.source), h('span', { class: 'mono muted' }, t.id), copyBtn(() => t.id), h('span', { class: 'grow' }), h('button', { class: 'btn sm icon', onclick: closeDrawer, 'aria-label': 'Close' }, '✕')), h('div', { class: 'title', style: 'font-size:16px;margin-top:8px' }, t.title), h('div', { style: 'display:flex;gap:8px;margin-top:10px' }, acts), t.phase && t.status === 'running' ? h('div', { class: 'shimmer' }) : null, t.phase ? h('div', { class: 'meta' }, t.phase) : null),
     h('div', { class: 'db' },
       t.note ? h('div', { class: t.status === 'blocked' ? 's-blocked' : 'muted' }, t.note) : null,
-      t.evidence?.length ? [h('h3', null, 'Screenshot'), t.evidence.map((f) => h('a', { href: `/evidence/${f}`, target: '_blank' }, h('img', { class: 'shot', src: `/evidence/${f}`, alt: 'Result screenshot' })))] : null,
+      t.evidence?.length ? [h('h3', null, 'Screenshot'), t.evidence.map((f) => h('a', { href: `evidence/${f}`, target: '_blank' }, h('img', { class: 'shot', src: `evidence/${f}`, alt: 'Result screenshot' })))] : null,
       t.merged ? h('div', { class: 's-delivered' }, `Merged to ${t.merged.branch} · ${t.merged.commit.slice(0, 7)} · `, when(t.merged.at)) : null,
       t.deploy ? deploySection(t.deploy) : null,
       h('h3', null, 'Request'), h('div', { class: 'prompt' }, t.prompt),
@@ -1414,10 +1425,11 @@ function render(force) {
   const pause = $('#pause');
   pause.textContent = S.computer.paused ? 'Resume' : 'Pause';
   pause.className = `btn sm${S.computer.paused ? ' primary' : ''}`;
-  const stalled = Date.now() - S.computer.tickAt > 30000 && S.computer.tickAt > 0;
+  const stalled = S.hosted ? Date.now() - (S.pushedAt ?? 0) > HOSTED_STALE_MS : Date.now() - S.computer.tickAt > 30000 && S.computer.tickAt > 0;
+  pause.hidden = !!S.hosted;
   const pill = $('#live');
   pill.className = `pill ${!live ? 'bad' : stalled ? 'warn' : 'ok'}`;
-  pill.textContent = !live ? 'reconnecting…' : stalled ? 'runner loop stalled' : S.computer.paused ? 'paused' : S.computer.running.length ? `${S.computer.running.length} running` : 'idle';
+  pill.textContent = !live ? 'reconnecting…' : S.hosted ? (stalled ? 'copy is out of date' : 'read-only copy') : stalled ? 'runner loop stalled' : S.computer.paused ? 'paused' : S.computer.running.length ? `${S.computer.running.length} running` : 'idle';
   const running = live && !stalled && !S.computer.paused && S.computer.running.length > 0;
   pill.onclick = !live ? showConnHelp : running ? () => showTasks('running') : () => (location.hash = '#activity');
   pill.onkeydown = (e) => e.key === 'Enter' && pill.onclick();
@@ -1429,6 +1441,7 @@ function render(force) {
     const since = lostAt ?? pageStart;
     b.push(h('div', { class: 'bn' }, lastOkAt ? 'Lost connection to the runner ' : 'Cannot reach the runner (no connection since this page opened ', when(since), lastOkAt ? '. ' : '). ', 'Retrying automatically… ', h('button', { class: 'btn sm', type: 'button', onclick: showConnHelp, title: 'Possible causes and how to fix them' }, 'ⓘ Why? How to fix')));
   }
+  else if (S.hosted) b.push(h('div', { class: `bn${stalled ? ' warn' : ''}` }, 'Read-only copy of ', h('b', null, S.computer.name), ', updated ', when(S.pushedAt), '. ', stalled ? 'Autobots on that computer may be off or not publishing. ' : '', 'Make changes from the dashboard on that computer.'));
   else if (stalled) b.push(h('div', { class: 'bn' }, 'The runner loop has not ticked for over 30 s. It may be stuck: check the terminal running autobots.'));
   if (live && !S.providers.some((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled') && !S.engines.some((e) => e.ready)) b.push(h('div', { class: 'bn warn' }, 'No engine or AI provider is ready, so nothing can run. See the Providers tab.'));
   else if (S.computer.paused) b.push(h('div', { class: 'bn warn' }, 'All work is paused.'));
@@ -1488,13 +1501,22 @@ function boot() {
   });
   const apply = (s) => { S = s; render(); };
   $('#view').replaceChildren(h('div', { class: 'box' }, h('div', { class: 'empty loading' }, 'Loading…')));
-  api('/api/state').then((s) => { S = s; route(); }).catch((e) => {
+  const failed = (e) => {
     // 401 swaps in the login form (no #view), so only show the error when the page is still there.
     if ($('#view') && !S) $('#view').replaceChildren(h('div', { class: 'box' }, h('div', { class: 'empty err' }, `Could not load the runner state (${e.message}). Retrying as the connection comes back…`)));
-  });
-  const es = new EventSource('/api/events');
-  es.addEventListener('state', (e) => { live = true; lostAt = null; lastOkAt = Date.now(); apply(JSON.parse(e.data)); });
-  es.onerror = () => { live = false; lostAt ??= Date.now(); if (S) render(true); };
+  };
+  const listen = () => {
+    // The hosted copy has no live stream: it reloads the last pushed state every 30 s instead.
+    if (hosted) {
+      live = !!S;
+      setInterval(() => api('/api/state').then((s) => { live = true; lostAt = null; lastOkAt = Date.now(); apply(s); }, (e) => { live = false; lostAt ??= Date.now(); if (S) render(true); else failed(e); }), HOSTED_POLL_MS);
+      return;
+    }
+    const es = new EventSource('api/events');
+    es.addEventListener('state', (e) => { live = true; lostAt = null; lastOkAt = Date.now(); apply(JSON.parse(e.data)); });
+    es.onerror = () => { live = false; lostAt ??= Date.now(); if (S) render(true); };
+  };
+  api('/api/state').then((s) => { S = s; if (hosted) { lastOkAt = Date.now(); } route(); listen(); }, (e) => { failed(e); listen(); });
 }
 // ───────── global context menu (self-contained) ─────────
 (() => {
