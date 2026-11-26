@@ -1,0 +1,27 @@
+name = "autobots-dashboard"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+# The read-only autobots dashboard at https://alderoberge.com/autobots, deployed the same way as management
+# (see docs/hosting.md). Only /autobots on alderoberge.com goes to this Worker; the rest of the domain stays on
+# Firebase Hosting, like /management, /home, /storage and /chess.
+routes = [
+  { pattern = "alderoberge.com/autobots", zone_name = "alderoberge.com" },
+  { pattern = "alderoberge.com/autobots/*", zone_name = "alderoberge.com" },
+]
+
+# The dashboard files. The Worker runs first on every request, so the files are only served after sign-in.
+[assets]
+directory = "../ui"
+binding = "ASSETS"
+run_worker_first = true
+html_handling = "none"
+not_found_handling = "none"
+
+# The last state pushed by the runner. scripts/deploy-worker.ps1 creates the namespace and writes its id here.
+# Secrets (never committed; the deploy script sets them):
+#   INGEST_TOKEN                      the runner pushes with it (also saved as publish.token in data/config.json)
+#   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, ALLOWED_EMAILS, SESSION_SECRET   Google sign-in
+[[kv_namespaces]]
+binding = "SNAPSHOT"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
