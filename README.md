@@ -61,6 +61,23 @@ A goal is one request for all repos. `POST /api/goals` (or `node src/cli.ts goal
 
 The API accepts the request. The bundled `ui/index.html` does not yet include a chat box, so for now use the CLI or the API.
 
+## Projects table
+
+The **Projects** tab is a table with one row per project: its status, last deployment, CI with the latest error, open pull requests, version and last push, next to its switches and its place in the priority order. On narrow screens and phones each row becomes a card with a label on every value.
+
+The runner reads these with `gh api` every 5 minutes (`src/projects.ts`), a few projects at a time. "Check now" reads them again (`POST /api/repos/facts`, at most every 20 seconds).
+
+| Column | Where it comes from |
+| --- | --- |
+| Status | Rolled up from the other columns: **failing** when CI is failing or the last deploy failed, **offline** when the deploy `healthUrl` does not answer 2xx, **deploying** while a deploy runs, **healthy** when something passed and nothing failed. Hover for every reason. |
+| Last deployment | The newest of: a run of a deploy-like workflow on the default branch (name or file has deploy, release, publish, production or pages, or is `repos.<name>.deploy.workflow`), else the newest GitHub deployment and its status, and the deploys autobots ran itself. Links to the run. |
+| CI | The latest finished run of each workflow on the default branch, deploys aside. Failing when any of them failed. The error line is the failed job's first useful annotation, else the most telling line of `gh run view --log-failed` (TypeScript errors, assertion failures, `not ok`); it is read once per run. Links to the failing run. |
+| PRs | Open pull requests (`repos/{r}/pulls?state=open`), with drafts counted. Links to the list on GitHub. |
+| Version (by the name) | The latest release, else the latest tag, else `version` in `package.json` on the default branch. Read every 30 minutes. |
+| pushed … ago | `pushed_at` of the GitHub repo. |
+
+A value that could not be read says **unknown** and why (gh not installed or signed in, a rate limit), and the last values read are kept meanwhile. A value that was read and is empty says so instead: **no CI**, **none**, **0**. Projects that are not on GitHub show **local**.
+
 ## Project priority
 
 The **Projects** tab lists every project autobots found. Drag a project by its handle, use the arrow buttons, or focus a handle and press ↑, ↓, Home or End to put the projects in the order you care about. The order is saved in `data/state.json` (`repoOrder`), so it is the same in every browser and survives restarts.

@@ -36,6 +36,7 @@ const ICONS = {
   done: '<circle cx="8" cy="8" r="6"/><path d="M5.2 8.3l2 2 3.7-4"/>',
   attention: '<path d="M8 2.5l6 10.5H2z"/><path d="M8 7v2.7M8 11.6v.1"/>',
   failed: '<circle cx="8" cy="8" r="6"/><path d="M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6"/>',
+  pr: '<circle cx="4" cy="3.5" r="1.6"/><circle cx="4" cy="12.5" r="1.6"/><circle cx="12" cy="12.5" r="1.6"/><path d="M4 5.1v5.8M12 10.9V6.5c0-1.2-.8-2-2-2H7.5M9 3l-1.6 1.5L9 6"/>',
   repo: '<path d="M2 4.5c0-.8.7-1.5 1.5-1.5h3l1.5 1.5h4.5c.8 0 1.5.7 1.5 1.5v6c0 .8-.7 1.5-1.5 1.5h-9c-.8 0-1.5-.7-1.5-1.5z"/>',
 };
 function ico(n, cls = '', size = 16) {
@@ -645,27 +646,80 @@ async function setSwitch(name, key, on) {
   }
 }
 
-/** One table cell per switch: a bare toggle, the column header names it. */
+/** One table cell per switch: a toggle. On wide screens the column header names it; on narrow ones its own label does. */
 function switchCells(r, ro) {
   return SWITCHES.map(([k, label, tip]) => {
     const lock = r.locked?.[k];
     const on = !lock && switchOn(r, k);
     const why = lock ? `${label}: ${tip}.\n${lock}.` : `${label}: ${tip}.\n${on ? 'On' : 'Off'}${ro ? '' : `. Click to turn ${on ? 'off' : 'on'}`}.`;
     return h('div', { class: 'sw-cell', 'data-col': k },
+      h('span', { class: 'cell-lab', 'aria-hidden': 'true' }, label),
       h('button', { type: 'button', role: 'switch', class: `sw${on ? ' on' : ''}${lock ? ' locked' : ''}`, 'data-switch': k, 'aria-checked': String(on), 'aria-label': `${label} for ${r.name}`, title: why, disabled: ro || !!lock || null,
         onclick: () => setSwitch(r.name, k, !on) },
         h('span', { class: 'sw-knob' })));
   });
 }
 
-/** The table's column headers, on the same grid as the rows below. */
+// What each project looks like from outside: its status, last deployment, CI with the latest error, and
+// open pull requests. The runner reads them from GitHub with gh every 5 minutes and maps them to cells
+// (src/projects.ts), so the page only draws: a badge, one detail line, a link and a tooltip per cell.
+const FACTS = [
+  ['status', 'Status', 'One word for the whole project: failing CI, a failed deploy or an offline site make it red. Hover a badge for every reason'],
+  ['deploy', 'Last deployment', 'The newest deploy: a deploy, release, publish or Pages workflow run on the default branch, a GitHub deployment, or a deploy autobots ran'],
+  ['ci', 'CI', 'The latest run of each workflow on the default branch, deploys aside. When one fails, its error line is shown; click to open the run'],
+  ['prs', 'PRs', 'Open pull requests on GitHub'],
+];
+const TONE_ICON = { ok: 'check', bad: 'blocked', info: 'running', warn: 'attention' };
+
+/** One fact: a badge (a link when there is somewhere to go), then a detail line with how long ago. */
+function factCell(r, key, label, c) {
+  if (!c) return h('div', { class: 'fact', 'data-col': key }, h('span', { class: 'cell-lab' }, label), h('span', { class: 'tb t-muted' }, 'unknown'));
+  const live = c.tone === 'info' && (c.label === 'running' || c.label === 'deploying');
+  const mark = key === 'prs' && c.count ? ico('pr', '', 12) : c.tone === 'muted' ? h('i', { class: 'tb-dot', 'aria-hidden': 'true' }) : ico(TONE_ICON[c.tone] || 'queued', live ? 'spin' : '', 12);
+  const badgeKids = [mark, c.label];
+  const tip = c.tip;
+  const badge = c.url
+    ? h('a', { class: `tb t-${c.tone}`, href: c.url, target: '_blank', rel: 'noopener', title: tip, 'aria-label': `${label} for ${r.name}: ${c.label}. ${c.tip}` }, badgeKids)
+    : h('span', { class: `tb t-${c.tone}`, title: tip, tabindex: '0', 'aria-label': `${label} for ${r.name}: ${c.label}. ${c.tip}` }, badgeKids);
+  const det = c.detail || c.at ? h('div', { class: `f-det${key === 'ci' && c.tone === 'bad' ? ' err' : ''}`, title: c.detail || null }, c.detail ? h('span', { class: 'f-txt' }, c.detail) : null, c.detail && c.at ? h('span', { class: 'f-sep', 'aria-hidden': 'true' }, '·') : null, c.at ? when(c.at) : null) : null;
+  return h('div', { class: 'fact', 'data-col': key }, h('span', { class: 'cell-lab', 'aria-hidden': 'true' }, label), h('div', { class: 'f-top' }, badge), det);
+}
+function factCells(r) {
+  return FACTS.map(([k, label]) => factCell(r, k, label, r.view?.[k]));
+}
+
+/** The table's column headers, on the same grid as the rows below. Hidden on narrow screens, where each cell has a label. */
 function projHeadRow(ro) {
   return h('div', { class: 'proj-row proj-th', 'aria-hidden': 'true' },
     ro ? null : h('span', { class: 'th-grip' }),
     h('span', { class: 'rank' }, '#'),
     h('span', { class: 'th-main' }, 'Project'),
-    SWITCHES.map(([k, label, tip]) => h('span', { class: 'sw-cell th-sw', title: `${tip}.`, 'data-col': k }, label)),
+    h('div', { class: 'facts' }, FACTS.map(([k, label, tip]) => h('span', { class: 'th-fact', title: `${tip}.`, 'data-col': k }, label))),
+    h('div', { class: 'sws' }, SWITCHES.map(([k, label, tip]) => h('span', { class: 'sw-cell th-sw', title: `${tip}.`, 'data-col': k }, label))),
     ro ? null : h('span', { class: 'proj-acts th-acts' }, 'Order'));
+}
+
+/** "Checked 3m ago" and a button to check every project again now. */
+function factsBar(ro) {
+  const f = S.facts || {};
+  const repos = S.repos || [];
+  const bad = repos.filter((r) => r.view?.status?.tone === 'bad').length;
+  const prs = repos.reduce((n, r) => n + (r.view?.prs?.count || 0), 0);
+  const summary = h('span', { class: 'facts-sum' },
+    bad ? h('span', { class: 'tb t-bad' }, ico('blocked', '', 12), `${bad} failing`) : repos.some((r) => r.view?.status?.tone === 'ok') ? h('span', { class: 'tb t-ok' }, ico('check', '', 12), 'nothing failing') : null,
+    prs ? h('span', { class: 'muted' }, `${prs} open PR${prs === 1 ? '' : 's'}`) : null);
+  const checked = f.busy ? h('span', { class: 'muted facts-at' }, spinner(12, 'Checking projects'), ' checking GitHub…') : f.at ? h('span', { class: 'muted facts-at' }, 'checked ', when(f.at)) : h('span', { class: 'muted facts-at' }, 'not checked yet');
+  const btn = ro ? null : h('button', { type: 'button', class: 'btn sm', disabled: f.busy || null, title: 'Read CI, deployments and pull requests from GitHub again now (it also happens every 5 minutes)',
+    onclick: (e) => busy(e.currentTarget, async () => {
+      try {
+        await api('/api/repos/facts', {});
+        S.facts = { ...(S.facts || {}), busy: true };
+        render(true);
+      } catch (err) {
+        toast(`Could not check the projects: ${err.message}`, true);
+      }
+    }) }, 'Check now');
+  return h('div', { class: 'facts-bar' }, summary, h('span', { class: 'grow' }), checked, btn);
 }
 
 function projectsView() {
@@ -683,16 +737,19 @@ function projectsView() {
         moveTo(r.name, to);
       } }, svg(GRIP, 16));
     const paused = !switchOn(r, 'run');
-    const row = h('div', { class: `proj-row${paused ? ' paused' : ''}`, role: 'listitem', 'data-name': r.name },
+    const v = r.view || {};
+    const origin = r.remote ? (v.htmlUrl ? h('a', { href: v.htmlUrl, target: '_blank', rel: 'noopener', class: 'remote', title: `Open ${r.remote} on GitHub` }, r.remote) : h('span', { class: 'remote' }, r.remote)) : h('span', null, r.hasOrigin ? 'origin' : 'local only');
+    const row = h('div', { class: `proj-row${paused ? ' paused' : ''}${v.status?.tone === 'bad' ? ' failing' : ''}`, role: 'listitem', 'data-name': r.name },
       ro ? null : grip,
       h('span', { class: 'rank', 'aria-hidden': 'true' }, i + 1),
       h('div', { class: 'grow proj-main' },
-        h('div', { class: 'proj-title' }, repoTag(r.name), S.manualOrder && !r.ranked ? h('span', { class: 'label', title: 'Found after you set the order. It sits below your placed projects until you move it.' }, 'new') : null, paused ? h('span', { class: 'label paused', title: 'Run tasks is off: queued tasks for this project wait until you turn it back on' }, 'Paused') : null),
-        h('div', { class: 'meta' },
-          h('span', null, r.remote || (r.hasOrigin ? 'origin' : 'local only')),
-          h('span', { class: 'deliver' }, { merge: 'merges when checks pass', pr: 'opens pull requests', branch: 'keeps a local branch' }[r.deliver] || r.deliver),
-          r.open ? h('a', { href: '#tasks', onclick: (e) => (e.preventDefault(), showRepo(r.name)) }, `${r.open} open task${r.open === 1 ? '' : 's'}`) : h('span', null, 'no open tasks'))),
-      switchCells(r, ro),
+        h('div', { class: 'proj-title' }, repoTag(r.name), v.version ? h('span', { class: 'label ver', title: 'Version: the latest release, else the latest tag, else package.json on the default branch' }, v.version) : null, S.manualOrder && !r.ranked ? h('span', { class: 'label', title: 'Found after you set the order. It sits below your placed projects until you move it.' }, 'new') : null, paused ? h('span', { class: 'label paused', title: 'Run tasks is off: queued tasks for this project wait until you turn it back on' }, 'Paused') : null),
+        h('div', { class: 'meta', title: `Delivery: ${{ merge: 'merges when checks pass', pr: 'opens pull requests', branch: 'keeps a local branch' }[r.deliver] || r.deliver}` },
+          origin,
+          v.pushedAt ? h('span', { class: 'pushed', title: 'Last push to GitHub' }, 'pushed ', when(v.pushedAt)) : null,
+          r.open ? h('a', { href: '#tasks', onclick: (e) => (e.preventDefault(), showRepo(r.name)) }, `${r.open} open task${r.open === 1 ? '' : 's'}`) : null)),
+      h('div', { class: 'facts' }, factCells(r)),
+      h('div', { class: 'sws' }, switchCells(r, ro)),
       ro ? null : h('div', { class: 'proj-acts' },
         btn('top', `Move ${r.name} to the top`, () => moveTo(r.name, 0), i === 0),
         btn('up', `Move ${r.name} up`, () => moveTo(r.name, i - 1), i === 0),
@@ -703,10 +760,10 @@ function projectsView() {
   return h('div', null,
     h('div', { class: 'proj-head' },
       h('div', { class: 'grow' },
-        h('h2', null, 'Project priority', h('span', { class: 'label', title: S.manualOrder ? 'You set this order by hand' : 'No custom order yet: projects are listed A to Z' }, S.manualOrder ? 'Custom order' : 'A to Z')),
-        h('p', { class: 'muted sm', style: 'margin:0' }, ro ? 'Projects higher up run first when tasks have the same priority, and get scouted first. Change the order from the dashboard on that computer.' : 'Drag a project by its handle, or use the arrows. When tasks share a priority, projects higher up run first and get scouted first. The switch columns choose what autobots does in each project on its own; hover a column name for details. Both are saved on the runner and survive reloads and restarts.')),
+        h('h2', null, 'Projects', h('span', { class: 'label', title: S.manualOrder ? 'You set this order by hand' : 'No custom order yet: projects are listed A to Z' }, S.manualOrder ? 'Custom order' : 'A to Z')),
+        h('p', { class: 'muted sm', style: 'margin:0' }, ro ? 'Each project’s status, last deployment, CI and open pull requests, read from GitHub, in priority order. Projects higher up run first when tasks have the same priority, and get scouted first.' : 'Each project’s status, last deployment, CI and open pull requests, read from GitHub every 5 minutes; hover a badge for details. Drag a project by its handle, or use the arrows, to set its priority: when tasks share a priority, projects higher up run first and get scouted first. The switches choose what autobots does in each project on its own.')),
       S.manualOrder && !ro ? h('button', { type: 'button', class: 'btn sm', title: 'Forget your order and list projects A to Z', onclick: () => confirm('Forget your project order and go back to A to Z?') && saveOrder(null, null, 'Back to A to Z') }, 'Reset to A to Z') : null),
-    repos.length ? h('div', { class: `box proj-table${ro ? ' ro' : ''}` }, projHeadRow(ro), list) : h('div', { class: 'box' }, h('div', { class: 'empty' },
+    repos.length ? h('div', { class: `box proj-table${ro ? ' ro' : ''}` }, factsBar(ro), projHeadRow(ro), list) : h('div', { class: 'box' }, h('div', { class: 'empty' },
       h('div', { class: 'empty-t' }, 'No projects yet'),
       h('p', { class: 'muted sm', style: 'margin:4px 0 0' }, 'autobots adds every git repo it finds in the folders it scans. Check those folders in ', h('a', { href: '#settings' }, 'Settings'), ', then come back here.'))));
 }
@@ -1737,6 +1794,7 @@ function render(force) {
   const changed = force || sig !== lastSig;
   lastSig = sig;
   $('#cmd').hidden = view.name !== 'home';
+  $('#app').classList.toggle('wide', view.name === 'projects'); // the Projects table needs the room
   // header
   const open = S.tasks.filter(isOpen).length;
   const blocked = S.tasks.filter((t) => t.status === 'blocked').length;
