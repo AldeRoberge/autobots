@@ -36,7 +36,7 @@ Then open http://127.0.0.1:4790.
 2. **Worktree.** The attempt creates a fresh worktree on branch `autobots/<taskId>` from the latest `origin/<default branch>` under `data/wt/`.
 3. **Engine.** The first available engine for that repo runs in the worktree with the task prompt. The engine's log goes to `data/runs/`.
 4. **Scan.** Added lines are checked for secret-looking strings (AWS, GitHub, OpenAI-style and private-key patterns) and for merge-conflict markers. A hit stops the attempt.
-5. **Repo checks.** The repo's `verify` commands, or detected ones (`typecheck`, `lint`, `test` scripts from `package.json`; `pytest`; `go test`; `cargo test`). Dependencies are reinstalled when package files changed.
+5. **Repo checks.** The repo's `verify` commands, or detected ones (`typecheck`, `lint`, `test` scripts from `package.json`; `pytest`; `go test`; `cargo test`). Dependencies are reinstalled only when the dependencies changed; bumping the project's own version does not count. A check that fails is run again on the base commit, without the change. If it fails there the same way (the same failing tests, when the output names them), the failure is pre-existing: the change is not blamed or retried for it, and the remaining checks still run. Otherwise the check is run once more, and a pass then counts as a flaky pass that the delivery reason mentions. A timeout is always a failure.
 6. **Screenshot (optional).** If the repo has a `preview`, the finished change is served and screenshotted. A failed screenshot never fails the task.
 7. **Deliver.** See the safety rules below.
 8. **Cleanup.** The worktree is removed. The `autobots/<taskId>` branch is deleted unless it was kept for delivery.
@@ -46,7 +46,7 @@ A failed attempt is retried with the failure details in the prompt, up to `maxAt
 ## Safety rules
 
 - **Your checkout is never touched.** Work happens in a separate worktree. autobots fetches from `origin`, adds and removes its own `autobots/<id>` branches, and never changes your working tree.
-- **Merge only when checks passed.** Straight to the default branch only when the repo has checks and they passed. Repos with no checks get a pull request (GitHub repos with `gh`) or a local branch instead.
+- **Merge only when checks passed.** Straight to the default branch only when the repo has checks and they passed. Repos with no checks, and changes whose only failures already fail on the default branch, get a pull request (GitHub repos with `gh`) or a local branch instead, with the pre-existing failures named in the reason. **Merge to main** on such a task still merges, since you asked for it and the change adds no new failures.
 - **Repos without an origin** deliver to a local branch.
 - **Re-verifies after rebasing.** Before pushing, the branch is rebased onto the newest default branch. If the base moved, the checks run again. A rebase conflict ends that attempt as `conflict`, which counts toward `maxAttempts`, and the task is retried from the latest base. Protected-branch rejections fall back to a pull request.
 - **Delivery is serialised per repo**, so two attempts cannot race each other's push.

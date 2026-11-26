@@ -6,7 +6,7 @@ import { capture } from './evidence.ts';
 import { git, gitRaw } from './git.ts';
 import type { Attempt, Deliver, Outcome, Repo, Task } from './types.ts';
 import { run, tail, which } from './util.ts';
-import { detectChecks, install, linkModules, runChecks, unlinkModules, usesNode } from './verify.ts';
+import { depsChanged, detectChecks, install, linkModules, unlinkModules, usesNode, verifyChange } from './verify.ts';
 
 export interface AttemptCtx {
   cfg: Config;
@@ -151,11 +151,15 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
     }
 
     // ── verify ──
+    // Failures the base already has (`known`) are not the change's fault, and are never retried as if they were.
+    let known: string[] = [];
+    let flaky: string[] = [];
     const verifyTree = async (): Promise<string | null> => {
       if (!checks.length) return null;
       c.phase('verifying');
       if (usesNode(checks)) {
-        if (!existsSync(join(wt, 'node_modules')) || (await git(wt, ['diff', '--name-only', installedAt, 'HEAD'])).split('\n').some((f) => /(^|\/)(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/.test(f))) {
+        // A version bump edits package.json but not the dependencies: the linked node_modules still fits.
+        if (!existsSync(join(wt, 'node_modules')) || (await depsChanged(wt, installedAt, 'HEAD'))) {
           installedAt = await git(wt, ['rev-parse', 'HEAD']);
           c.phase('installing dependencies');
           // Changed dependencies must install into the worktree itself, never into the linked user checkout.
@@ -165,14 +169,18 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
           c.phase('verifying');
         }
       }
-      const v = await runChecks(wt, checks, cfg.verifyTimeoutMs, signal, log);
+      const v = await verifyChange(wt, checks, baseSha, cfg.verifyTimeoutMs, signal, log);
+      known = v.known;
+      flaky = v.flaky;
       return v.ok ? null : (v.failure ?? 'checks failed');
     };
+    const knownWhy = () => `checks already fail on ${repo.defaultBranch} without this change (${known.join('; ')}), and the change adds no new failures, so it was not merged straight to ${repo.defaultBranch}`;
+    const flakyNote = () => (flaky.length ? ` Flaky: ${flaky.join('; ')} failed once and passed when run again.` : '');
     const fail = await verifyTree();
     const s2 = stopped();
     if (s2) return s2;
     if (fail) return { outcome: 'verify-failed', reason: 'the repo\'s checks failed', detail: fail, files, verified: false };
-    const verified = checks.length ? true : null;
+    const verified = checks.length ? !known.length : null;
 
     // ── evidence: a screenshot of the finished change, when the repo can be previewed ──
     const pv = cfg.repos[repo.name]?.preview;
@@ -191,8 +199,11 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
       why = 'no origin remote, so it stays on a local branch';
     } else if (mode === 'merge' && verified !== true) {
       mode = repo.github && which('gh') ? 'pr' : 'branch';
-      why = 'the repo has no checks, so it was not merged straight to main';
+      why = known.length ? knownWhy() : 'the repo has no checks, so it was not merged straight to main';
+    } else if (known.length) {
+      why = `checks already fail on ${repo.defaultBranch} without this change (${known.join('; ')}); the change adds no new failures`;
     }
+    why += flakyNote();
 
     const openPr = async (): Promise<AttemptResult> => {
       c.phase('opening a pull request');
@@ -200,11 +211,17 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
       if (push.code !== 0) return { outcome: 'engine-error', reason: 'could not push the branch', detail: tail(push.out, 1500), files, verified };
       const commit = await git(wt, ['rev-parse', 'HEAD']);
       if (!which('gh')) return { outcome: 'delivered', reason: `pushed ${branch}; install gh to open PRs. ${why}`.trim(), branch, commit, files, verified, delivered: 'pr' };
-      const body = `${tail(task.prompt, 3000)}\n\n— Autobots task \`${task.id}\`. ${verified ? 'Checks passed.' : 'Not verified: this repo has no checks.'}`;
+      const body = `${tail(task.prompt, 3000)}\n\n— Autobots task \`${task.id}\`. ${verified ? 'Checks passed.' : known.length ? `Checks already fail on ${repo.defaultBranch} without this change, and it adds no new failures: ${known.join('; ')}.` : 'Not verified: this repo has no checks.'}${flakyNote()}`;
       const r = await run('gh', ['pr', 'create', '--base', repo.defaultBranch, '--head', branch, '--title', task.title.slice(0, 200), '--body', body], { cwd: wt, timeoutMs: 60_000 });
       const url = r.stdout.trim().split('\n').pop() ?? '';
       return { outcome: 'delivered', reason: r.code === 0 ? `opened a pull request. ${why}`.trim() : `pushed ${branch}, but gh pr create failed`, branch, commit, files, verified, delivered: 'pr', ...(r.code === 0 ? { prUrl: url } : { detail: tail(r.out, 800) }) };
     };
+
+    const keepOnBranch = async (): Promise<AttemptResult> => {
+      keepBranch = true;
+      return { outcome: 'delivered', reason: `kept on branch ${branch}: ${why || 'delivery is set to branch'}`, branch, commit: await git(wt, ['rev-parse', 'HEAD']), files, verified, delivered: 'branch' };
+    };
+    const openPrOrBranch = () => (repo.github && which('gh') ? openPr() : keepOnBranch());
 
     if (mode === 'branch') {
       keepBranch = true;
@@ -228,11 +245,15 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
           baseSha = newBase;
           const f = await verifyTree();
           if (f) return { outcome: 'verify-failed', reason: `checks failed after rebasing onto newer ${repo.defaultBranch}`, detail: f, files, verified: false };
+          if (known.length) {
+            why = knownWhy() + flakyNote();
+            return { ...(await openPrOrBranch()), verified: false };
+          }
         }
         const late = stopped();
         if (late) return late;
         const push = await gitRaw(wt, ['push', '--no-verify', 'origin', `HEAD:${repo.defaultBranch}`]);
-        if (push.code === 0) return { outcome: 'delivered', reason: `merged to ${repo.defaultBranch}`, commit: await git(wt, ['rev-parse', 'HEAD']), files, verified, delivered: 'merge' };
+        if (push.code === 0) return { outcome: 'delivered', reason: `merged to ${repo.defaultBranch}.${flakyNote()}`.replace(/\.$/, ''), commit: await git(wt, ['rev-parse', 'HEAD']), files, verified, delivered: 'merge' };
         if (/protected|GH006|GH013|rule violations|not allowed/i.test(push.out)) {
           why = `${repo.defaultBranch} is protected`;
           return openPr();
