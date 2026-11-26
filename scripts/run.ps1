@@ -264,6 +264,30 @@ if ($Command -eq 'check') {
   exit 0
 }
 
+# The read-only copy at alderoberge.com/autobots: redeploy it when worker\ or ui\ changed since the last deploy.
+# Never blocks the start. Off with AUTOBOTS_SKIP_DEPLOY=1 (environment or .env).
+Step 'Hosted dashboard (alderoberge.com/autobots)'
+. (Join-Path $PSScriptRoot 'lib\worker-fingerprint.ps1')
+$skipDeploy = $env:AUTOBOTS_SKIP_DEPLOY
+if (-not $skipDeploy) { $skipDeploy = Get-DotEnv 'AUTOBOTS_SKIP_DEPLOY' }
+$deployState = Join-Path $repoRoot 'data\worker-deploy.json'
+$lastFp = ''
+if (Test-Path -LiteralPath $deployState) {
+  try {
+    $ds = [IO.File]::ReadAllText($deployState) | ConvertFrom-Json
+    # An unfinished setup (no Google sign-in yet) is retried on every start.
+    if ($ds.complete -ne $false) { $lastFp = [string]$ds.fingerprint }
+  } catch { }
+}
+if ($skipDeploy -eq '1') { Skip 'deploy' 'AUTOBOTS_SKIP_DEPLOY=1' }
+elseif ((Get-WorkerFingerprint $repoRoot) -eq $lastFp) { Ok 'up to date' }
+else {
+  Write-Host '         deploying (worker or ui changed)...' -ForegroundColor DarkGray
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'deploy-worker.ps1') -Auto
+  if ($LASTEXITCODE -eq 0) { Ok 'deployed' 'https://alderoberge.com/autobots' }
+  else { Warn 'not deployed' 'starting autobots anyway; the reason is above' }
+}
+
 Step 'Starting autobots'
 $proc = Start-Process -FilePath $node.Source -ArgumentList @('src\cli.ts', 'up') -NoNewWindow -PassThru
 $frames = @('|', '/', '-', '\')

@@ -60,11 +60,14 @@ export function enterPhase(a: Attempt, phase: string, now: number) {
     return;
   }
   const fresh: Step = { key: want.key, label: want.label, state: 'running', startedAt: now, ...(want.sub ? { sub: true } : {}) };
-  // Install runs during verify; a screenshot runs after the checks and before delivery.
+  // Install runs inside verify, after any sub-stage already there; a screenshot runs after the checks and before delivery.
   let at = steps.length;
-  if (want.key === 'install') {
+  if (want.sub) {
     const v = steps.findIndex((s) => s.key === 'verify');
-    if (v >= 0) at = v + 1;
+    if (v >= 0) {
+      at = v + 1;
+      while (steps[at]?.sub) at++;
+    }
   } else {
     const d = steps.findIndex((s) => s.key === 'deliver');
     if (d >= 0) at = d;

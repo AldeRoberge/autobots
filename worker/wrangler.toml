@@ -18,7 +18,8 @@ run_worker_first = true
 html_handling = "none"
 not_found_handling = "none"
 
-# The last state pushed by the runner. scripts/deploy-worker.ps1 creates the namespace and writes its id here.
+# The last state pushed by the runner. scripts/deploy-worker.ps1 finds or creates the namespace "autobots-snapshot"
+# and deploys with its id in wrangler.local.toml (gitignored), so this placeholder stays as it is.
 # Secrets (never committed; the deploy script sets them):
 #   INGEST_TOKEN                      the runner pushes with it (also saved as publish.token in data/config.json)
 #   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, ALLOWED_EMAILS, SESSION_SECRET   Google sign-in

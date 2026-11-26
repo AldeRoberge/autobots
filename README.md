@@ -36,12 +36,14 @@ Then open http://127.0.0.1:4790.
 2. **Worktree.** The attempt creates a fresh worktree on branch `autobots/<taskId>` from the latest `origin/<default branch>` under `data/wt/`.
 3. **Engine.** The first available engine for that repo runs in the worktree with the task prompt. The engine's log goes to `data/runs/`.
 4. **Scan.** Added lines are checked for secret-looking strings (AWS, GitHub, OpenAI-style and private-key patterns) and for merge-conflict markers. A hit stops the attempt.
-5. **Repo checks.** The repo's `verify` commands, or detected ones (`typecheck`, `lint`, `test` scripts from `package.json`; `pytest`; `go test`; `cargo test`). Dependencies are reinstalled when package files changed.
+5. **Repo checks.** The repo's `verify` commands, or detected ones (`typecheck`, `lint`, `test` scripts from `package.json`; `pytest`; `go test`; `cargo test`). Dependencies are reinstalled only when what gets installed changed: a version bump in `package.json` or `package-lock.json` keeps the linked dependencies. A failing check then runs on the base commit without the change (once per base commit), and the failing tests are compared one by one (vitest, jest, node --test/TAP, pytest, go, cargo, tsc). If the change adds no new failures, they are pre-existing: the change is delivered as a pull request or branch, never merged, and autobots queues one priority-1 `checks` task to make the default branch pass again (that task must make them pass; it is not excused by them, and it follows the project's CI fixes switch). Otherwise the check runs once more, and a pass then counts as flaky and is noted on the task.
 6. **Screenshot (optional).** If the repo has a `preview`, the finished change is served and screenshotted. A failed screenshot never fails the task.
 7. **Deliver.** See the safety rules below.
 8. **Cleanup.** The worktree is removed. The `autobots/<taskId>` branch is deleted unless it was kept for delivery.
 
-A failed attempt is retried with the failure details in the prompt, up to `maxAttempts`. Outcomes: `delivered`, `no-change`, `verify-failed`, `engine-error`, `conflict`, `interrupted`, `cancelled`. Task statuses: `inbox`, `queued`, `running`, `delivered`, `blocked`, `cancelled`.
+The engine's work is staged by explicit path (`git ls-files --modified --deleted --others --exclude-standard`), so ignored paths such as `node_modules` never reach `git add`, and task files are left out.
+
+A failed attempt is retried with the failure details in the prompt, up to `maxAttempts`. When the repo's checks are still failing after that, the task gets exactly one recovery attempt before it is blocked: the prompt names the failing check, includes its output, says whether the failure was caused by the change, and asks for the smallest change that makes it pass without deleting, skipping or loosening tests. A manual retry starts a new round with its own recovery attempt. Outcomes: `delivered`, `no-change`, `verify-failed`, `engine-error`, `conflict`, `interrupted`, `cancelled`. Task statuses: `inbox`, `queued`, `running`, `delivered`, `blocked`, `cancelled`.
 
 ## Safety rules
 
@@ -51,7 +53,7 @@ A failed attempt is retried with the failure details in the prompt, up to `maxAt
 - **Re-verifies after rebasing.** Before pushing, the branch is rebased onto the newest default branch. If the base moved, the checks run again. A rebase conflict ends that attempt as `conflict`, which counts toward `maxAttempts`, and the task is retried from the latest base. Protected-branch rejections fall back to a pull request.
 - **Delivery is serialised per repo**, so two attempts cannot race each other's push.
 - **Engine holds.** Three engine errors in a row pause that engine for 15 minutes. A usage or rate limit from a CLI engine pauses it for 30 minutes without counting the attempt. When every provider fails, the built-in `api` engine pauses for up to 15 minutes.
-- **Attempt limits.** A task is blocked after `maxAttempts` failed attempts. Blocked tasks retry automatically after `retryBlockedMin`, doubling each time, up to 3 times. `POST /api/tasks/:id/retry` tries again sooner.
+- **Attempt limits.** A task is blocked after `maxAttempts` failed attempts, plus the one recovery attempt when checks were what failed. Blocked tasks retry automatically after `retryBlockedMin`, doubling each time, up to 3 times. `POST /api/tasks/:id/retry` tries again sooner.
 - **Scouts are capped.** At most `scout.maxPerDay` scout tasks per rolling 24 hours, at most one scout pass per repo every `scout.repoHours`, and at least `scout.gapMin` minutes between passes. A repo with an open scout task is skipped.
 - **Local by default.** The server binds to `127.0.0.1` and rejects requests whose Host header is not loopback. Binding to anything else requires a token.
 
@@ -349,20 +351,21 @@ A read-only copy of the dashboard is served at **https://alderoberge.com/autobot
 - **Who can open it.** Google sign-in, only accounts in `ALLOWED_EMAILS` (code copied from management, cookie `autobots_session`, 7 days), with Cloudflare Access in front as a second lock. The UI files themselves are only served after sign-in.
 - **The UI is the same files** (`ui/`), served as Worker static assets. They use relative paths, so they work at `/` locally and under `/autobots/` hosted.
 
-Deploy or update (Windows PowerShell, from the repo root; resumable, skips what is done):
+**Deploying is automatic.** Every `run.bat` start checks whether `worker\` or `ui\` changed since the last deploy (`data\worker-deploy.json`) and, if so, runs `scripts\deploy-worker.ps1 -Auto` before starting the runner. It never prompts and never blocks the start. Turn it off with `AUTOBOTS_SKIP_DEPLOY=1` in the environment or `.env`.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\deploy-worker.ps1
-```
+The script finds or creates the KV namespace `autobots-snapshot` by name (the id goes into the gitignored `worker\wrangler.local.toml`, so the repo never changes), deploys, and sets only the secrets the Worker is missing:
 
-It signs in to Cloudflare if needed, creates the `SNAPSHOT` KV namespace (writes its id into `worker/wrangler.toml`; commit it), deploys, sets the secrets (`INGEST_TOKEN` and `SESSION_SECRET` generated; Google client id and secret read from your downloaded `client_secret*.json` or typed; `ALLOWED_EMAILS` typed), and saves `publish.url` and `publish.token` in `data/config.json`. Restart autobots afterwards so it starts pushing. `-DryRun` changes nothing, `-Rotate` sets the secrets again.
+- `INGEST_TOKEN`: generated, and saved with the site URL as `publish` in `data\config.json`, so the runner starts pushing.
+- `SESSION_SECRET`: generated.
+- `ALLOWED_EMAILS`: `publish.allowedEmails` in `data\config.json`, else the email of your Cloudflare login.
+- `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`: from the newest `client_secret*.json` in your Downloads folder (management's Google client works). Until one is there, the page says sign-in is not set up, and each start tries again.
 
-Once, by hand:
+It needs `wrangler login` once on the computer (management's deploy already did that). Run it by hand with `powershell -ExecutionPolicy Bypass -File scripts\deploy-worker.ps1` (`-DryRun` changes nothing, `-Rotate` replaces the secrets).
 
-1. Google console, the OAuth client (management's client is fine): add the redirect URI `https://alderoberge.com/autobots/auth/callback`.
-2. Cloudflare Zero Trust, Access: a self-hosted application for `alderoberge.com/autobots` and `/autobots/*` that allows only you, plus a **Bypass** policy for `/autobots/ingest` (the Worker still requires `INGEST_TOKEN` there).
+Two things only a console can do, both once:
 
-After a UI change, run the script again (or `npx wrangler deploy` in `worker/`) to update the hosted files.
+1. Google allows redirect URIs to be added only in its console: add `https://alderoberge.com/autobots/auth/callback` to the OAuth client. When run by hand, the script opens that page with the URI on your clipboard, and it reports when the client JSON does not list it.
+2. Optional second lock, as for management: a Cloudflare Access application for `alderoberge.com/autobots*`, with a Bypass policy for `/autobots/ingest` (the Worker still requires `INGEST_TOKEN` there).
 
 ## Running 24/7 on Windows
 
@@ -434,6 +437,7 @@ Errors return `{ "error": { "code", "message" } }`.
 - **`csrf` (403)**: a POST was sent without the `x-autobots: 1` header. The dashboard sends it; custom scripts must add it.
 - **Tasks say `Cancelled: this project is no longer on disk`** (or `is ignored in the config`): the repo was deleted, moved or set to `ignore`, so its open tasks were cancelled instead of waiting forever. They cannot be retried until the repo is back.
 - **Only one task runs at a time**: tasks wait in the inbox until approved when `autoqueue` (task files) or `scout.autoQueue` is `false`. Use **Approve all** on the Tasks page, or raise `concurrency`/`perRepo` if they are set low.
+- **A goal item or scout says `reply JSON did not parse`**: a model's reply could not be read even after repairing the usual slips (line breaks or quotes inside strings, stray escapes, trailing commas). autobots asks the next provider once more; if that also fails, the item shows both providers. Every unreadable reply is saved whole in `data/replies/` (the newest 50) and named in the activity log, so you can see what the model sent. `it was cut off` means the model stopped mid-reply.
 - **A task is `blocked`**: it hit `maxAttempts`. Check its log (`GET /api/tasks/:id/log`), then retry with `POST /api/tasks/:id/retry`.
 - **Screenshots missing**: a `preview` needs Edge or Chrome installed. A failed screenshot never fails the task.
 
