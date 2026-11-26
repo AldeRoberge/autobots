@@ -54,6 +54,7 @@ export interface Sandbox {
 //   FILE=<name>  write <name> with fixed content
 //   CLAIM=<name> report "I created `<name>`" without writing it (an engine whose report is wrong)
 //   WAITFOR=<f>  wait until origin main contains <f>; argv[2] is the origin path
+//   DEPLOYFIX=<f> when the prompt is a deploy fix ("The deploy of ..."), also write <f>
 const FAKE_ENGINE = `import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 const origin = process.argv[2];
@@ -79,6 +80,8 @@ function run(prompt) {
   if (prompt.includes('BREAK') && existsSync('ok.txt')) unlinkSync('ok.txt');
   const file = /FILE=(\\S+)/.exec(prompt);
   if (file) writeFileSync(file[1], 'written by the fake engine\\n');
+  const dfix = /DEPLOYFIX=([\\w.-]+)/.exec(prompt);
+  if (dfix && prompt.includes('The deploy of')) writeFileSync(dfix[1], 'fixed\\n');
   const claim = /CLAIM=(\\S+)/.exec(prompt);
   if (claim) console.log('Done. I created \`' + claim[1] + '\` as asked.');
   process.exit(0);
