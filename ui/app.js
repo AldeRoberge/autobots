@@ -615,12 +615,65 @@ function startDrag(e, row, list) {
   grip.addEventListener('pointercancel', end);
 }
 
+// What autobots may do on its own in each project. Every switch is on until you turn it off;
+// the runner keeps them in state.json, next to the order. Keys match ProjectSwitch in src/types.ts.
+const SWITCHES = [
+  ['ideas', 'Ideas', 'Generate ideas: scouts propose changes for this project and queue the best one'],
+  ['goals', 'Goals', 'Goals you type in the chat box are planned for this project'],
+  ['files', 'Task files', 'Unchecked items in this project’s task files become tasks'],
+  ['ci', 'CI fixes', 'A failing CI workflow on the default branch becomes a fix task'],
+  ['run', 'Run tasks', 'Queued tasks start. Off pauses the project: tasks wait, running ones finish'],
+];
+const SWITCH_SAID = { ideas: 'Idea generation', goals: 'Goal planning', files: 'Task files', ci: 'CI fixes', run: 'Running tasks' };
+const switchOn = (r, k) => r.switches?.[k] !== false;
+
+/** Flip one switch: show it at once, then tell the runner; put it back if the runner says no. */
+async function setSwitch(name, key, on) {
+  const r = S.repos.find((x) => x.name === name);
+  if (!r) return;
+  const prev = r.switches;
+  r.switches = { ...(prev || {}), [key]: on };
+  render(true);
+  $(`.proj-row[data-name="${CSS.escape(name)}"] [data-switch="${key}"]`)?.focus({ preventScroll: true });
+  try {
+    await api('/api/repos/switch', { repo: name, key, on });
+    toast(`${SWITCH_SAID[key]} ${on ? 'on' : 'off'} for ${name}`);
+  } catch (e) {
+    r.switches = prev;
+    render(true);
+    toast(`Could not change ${name}: ${e.message}`, true);
+  }
+}
+
+/** One table cell per switch: a bare toggle, the column header names it. */
+function switchCells(r, ro) {
+  return SWITCHES.map(([k, label, tip]) => {
+    const lock = r.locked?.[k];
+    const on = !lock && switchOn(r, k);
+    const why = lock ? `${label}: ${tip}.\n${lock}.` : `${label}: ${tip}.\n${on ? 'On' : 'Off'}${ro ? '' : `. Click to turn ${on ? 'off' : 'on'}`}.`;
+    return h('div', { class: 'sw-cell', 'data-col': k },
+      h('button', { type: 'button', role: 'switch', class: `sw${on ? ' on' : ''}${lock ? ' locked' : ''}`, 'data-switch': k, 'aria-checked': String(on), 'aria-label': `${label} for ${r.name}`, title: why, disabled: ro || !!lock || null,
+        onclick: () => setSwitch(r.name, k, !on) },
+        h('span', { class: 'sw-knob' })));
+  });
+}
+
+/** The table's column headers, on the same grid as the rows below. */
+function projHeadRow(ro) {
+  return h('div', { class: 'proj-row proj-th', 'aria-hidden': 'true' },
+    ro ? null : h('span', { class: 'th-grip' }),
+    h('span', { class: 'rank' }, '#'),
+    h('span', { class: 'th-main' }, 'Project'),
+    SWITCHES.map(([k, label, tip]) => h('span', { class: 'sw-cell th-sw', title: `${tip}.`, 'data-col': k }, label)),
+    ro ? null : h('span', { class: 'proj-acts th-acts' }, 'Order'));
+}
+
 function projectsView() {
   const repos = S.repos || [];
   const last = repos.length - 1;
   const ro = !!S.hosted; // the read-only copy shows the order but cannot change it
   const btn = (kind, label, onclick, disabled) => h('button', { type: 'button', class: 'btn sm icon', title: label, 'aria-label': label, disabled, onclick }, svg(ARROW[kind]));
-  const list = h('div', { class: 'box proj-list', role: 'list', 'aria-label': 'Projects, highest priority first' });
+  const list = h('div', { class: 'proj-list', role: 'list', 'aria-label': 'Projects, highest priority first' });
   repos.forEach((r, i) => {
     const grip = h('button', { type: 'button', class: 'grip', title: 'Drag to reorder (or focus and use ↑ ↓, Home, End)', 'aria-label': `Reorder ${r.name}, priority ${i + 1} of ${repos.length}`,
       onkeydown: (e) => {
@@ -629,15 +682,17 @@ function projectsView() {
         e.preventDefault();
         moveTo(r.name, to);
       } }, svg(GRIP, 16));
-    const row = h('div', { class: 'proj-row', role: 'listitem', 'data-name': r.name },
+    const paused = !switchOn(r, 'run');
+    const row = h('div', { class: `proj-row${paused ? ' paused' : ''}`, role: 'listitem', 'data-name': r.name },
       ro ? null : grip,
       h('span', { class: 'rank', 'aria-hidden': 'true' }, i + 1),
-      h('div', { class: 'grow' },
-        h('div', { class: 'proj-title' }, repoTag(r.name), S.manualOrder && !r.ranked ? h('span', { class: 'label', title: 'Found after you set the order. It sits below your placed projects until you move it.' }, 'new') : null),
+      h('div', { class: 'grow proj-main' },
+        h('div', { class: 'proj-title' }, repoTag(r.name), S.manualOrder && !r.ranked ? h('span', { class: 'label', title: 'Found after you set the order. It sits below your placed projects until you move it.' }, 'new') : null, paused ? h('span', { class: 'label paused', title: 'Run tasks is off: queued tasks for this project wait until you turn it back on' }, 'Paused') : null),
         h('div', { class: 'meta' },
           h('span', null, r.remote || (r.hasOrigin ? 'origin' : 'local only')),
           h('span', { class: 'deliver' }, { merge: 'merges when checks pass', pr: 'opens pull requests', branch: 'keeps a local branch' }[r.deliver] || r.deliver),
           r.open ? h('a', { href: '#tasks', onclick: (e) => (e.preventDefault(), showRepo(r.name)) }, `${r.open} open task${r.open === 1 ? '' : 's'}`) : h('span', null, 'no open tasks'))),
+      switchCells(r, ro),
       ro ? null : h('div', { class: 'proj-acts' },
         btn('top', `Move ${r.name} to the top`, () => moveTo(r.name, 0), i === 0),
         btn('up', `Move ${r.name} up`, () => moveTo(r.name, i - 1), i === 0),
@@ -649,9 +704,9 @@ function projectsView() {
     h('div', { class: 'proj-head' },
       h('div', { class: 'grow' },
         h('h2', null, 'Project priority', h('span', { class: 'label', title: S.manualOrder ? 'You set this order by hand' : 'No custom order yet: projects are listed A to Z' }, S.manualOrder ? 'Custom order' : 'A to Z')),
-        h('p', { class: 'muted sm', style: 'margin:0' }, ro ? 'Projects higher up run first when tasks have the same priority, and get scouted first. Change the order from the dashboard on that computer.' : 'Drag a project by its handle, or use the arrows. When tasks share a priority, projects higher up run first and get scouted first. The order is saved on the runner and survives reloads and restarts.')),
+        h('p', { class: 'muted sm', style: 'margin:0' }, ro ? 'Projects higher up run first when tasks have the same priority, and get scouted first. Change the order from the dashboard on that computer.' : 'Drag a project by its handle, or use the arrows. When tasks share a priority, projects higher up run first and get scouted first. The switch columns choose what autobots does in each project on its own; hover a column name for details. Both are saved on the runner and survive reloads and restarts.')),
       S.manualOrder && !ro ? h('button', { type: 'button', class: 'btn sm', title: 'Forget your order and list projects A to Z', onclick: () => confirm('Forget your project order and go back to A to Z?') && saveOrder(null, null, 'Back to A to Z') }, 'Reset to A to Z') : null),
-    repos.length ? list : h('div', { class: 'box' }, h('div', { class: 'empty' },
+    repos.length ? h('div', { class: `box proj-table${ro ? ' ro' : ''}` }, projHeadRow(ro), list) : h('div', { class: 'box' }, h('div', { class: 'empty' },
       h('div', { class: 'empty-t' }, 'No projects yet'),
       h('p', { class: 'muted sm', style: 'margin:4px 0 0' }, 'autobots adds every git repo it finds in the folders it scans. Check those folders in ', h('a', { href: '#settings' }, 'Settings'), ', then come back here.'))));
 }
@@ -681,6 +736,13 @@ const sortFn = (k) => (SORTS[k].find((x) => x[0] === sortKey(k)) || SORTS[k][0])
 const sortPicker = (k) => h('select', { class: 'repo-pick', 'aria-label': 'Sort', title: 'Sort order', onchange: (e) => { try { localStorage.setItem('sort:' + k, e.target.value); } catch {} render(true); } },
   SORTS[k].map(([v, label]) => h('option', { value: v, selected: sortKey(k) === v }, label)));
 const IDEA_STATUS = { debating: ['active', 'Under review'], picked: ['delivered', 'Picked'], rejected: ['cancelled', 'Dropped'] };
+/** Which projects have idea generation off, said once above the list, with a way to change it. */
+function ideasOffNote() {
+  const off = (S.repos || []).filter((r) => !switchOn(r, 'ideas') || r.locked?.ideas).map((r) => r.name).filter((n) => !view.repo || n === view.repo);
+  if (!off.length) return null;
+  const names = off.length > 4 ? `${off.slice(0, 4).join(', ')} and ${off.length - 4} more` : off.join(', ');
+  return h('p', { class: 'muted sm ideas-off' }, `Idea generation is off for ${names}. `, h('a', { href: '#projects' }, 'Change it in Projects'), '.');
+}
 function ideasView() {
   const list = S.ideas.filter((i) => !view.repo || i.repo === view.repo).sort(sortFn('ideas'));
   return h(
@@ -689,6 +751,7 @@ function ideasView() {
     h('h2', null, 'Ideas', h('span', { class: 'cnt' }, S.ideas.length)),
     h('div', { class: 'ideas-toolbar-top' }, scoutsNow(), h('button', { class: 'btn', onclick: () => act('/api/scout', { on: !S.computer.scouting }, S.computer.scouting ? 'Scouts paused' : 'Scouts resumed') }, S.computer.scouting ? 'Pause scouts' : 'Resume scouts')),
     S.ideas.length ? h('div', { class: 'ideas-toolbar' }, repoPicker(S.ideas), sortPicker('ideas')) : null,
+    ideasOffNote(),
     list.length
       ? h('div', { class: 'stack' }, list.map((i) => {
           const key = `idea:${i.id}`;

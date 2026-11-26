@@ -10,8 +10,8 @@ import { STATS_CAP, summarizeStats } from './store.ts';
 import { estimateSpend } from './usage.ts';
 import { stageAverages } from './progress.ts';
 import { startPublisher } from './publish.ts';
-import type { Goal, Task } from './types.ts';
-import { now, oneLine } from './util.ts';
+import type { Goal, ProjectSwitch, Repo, Task } from './types.ts';
+import { PROJECT_SWITCHES, now, oneLine } from './util.ts';
 
 const UI = join(PROJECT_ROOT, 'ui');
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
@@ -78,6 +78,12 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     return { ...g, status, planned, done };
   };
 
+  /** Switches the config file decides for a project, with why: the Projects tab shows them greyed out. */
+  const lockedSwitches = (x: Repo): Partial<Record<ProjectSwitch, string>> => ({
+    ...(cfg.repos[x.name]?.scout === false ? { ideas: 'Turned off in the config file (scout: false)' } : {}),
+    ...(!x.github ? { ci: 'Needs a GitHub origin to read CI' } : !x.ci ? { ci: 'CI checks are off in the config file' } : {}),
+  });
+
   const view = () => {
     const t0 = now();
     const days: number[] = Array(14).fill(0);
@@ -98,7 +104,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       scouts: r.council.live(),
       /** true once you set a project order by hand; `repos` is listed in that order (A to Z otherwise). */
       manualOrder: !!store.state.repoOrder?.length,
-      repos: r.repos.map((x) => ({ ranked: !!store.state.repoOrder?.includes(x.name), name: x.name, defaultBranch: x.defaultBranch, deliver: x.deliver, github: x.github, hasOrigin: x.hasOrigin, remote: x.remote, preview: !!cfg.repos[x.name]?.preview, deploy: !!x.deploy, open: store.state.tasks.filter((t) => t.repo === x.name && ['inbox', 'queued', 'running'].includes(t.status)).length })),
+      repos: r.repos.map((x) => ({ ranked: !!store.state.repoOrder?.includes(x.name), name: x.name, defaultBranch: x.defaultBranch, deliver: x.deliver, github: x.github, hasOrigin: x.hasOrigin, remote: x.remote, preview: !!cfg.repos[x.name]?.preview, deploy: !!x.deploy, open: store.state.tasks.filter((t) => t.repo === x.name && ['inbox', 'queued', 'running'].includes(t.status)).length, switches: r.projectSwitches(x.name), locked: lockedSwitches(x) })),
       engines: r.engineStatus(),
       providers: r.registry.list().map((p) => ({ ...p, stats: summarizeStats(store.state.providerStats?.[p.id], t0), spendEstimate: estimateSpend(p, store.state.providerStats?.[p.id], t0) })),
       pluginErrors: r.registry.loadErrors,
@@ -398,6 +404,16 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const order = r.setRepoOrder(o ?? []);
         push();
         return json(res, 200, { order, repos: r.repos.map((x) => x.name) });
+      }
+      if (path === '/api/repos/switch') {
+        const name = String(b.repo ?? '');
+        const key = String(b.key ?? '') as ProjectSwitch;
+        if (!PROJECT_SWITCHES.includes(key)) throw new HttpError(400, 'bad_switch', `switch must be one of ${PROJECT_SWITCHES.join(', ')}`);
+        if (typeof b.on !== 'boolean') throw new HttpError(400, 'bad_switch', 'on must be true or false');
+        if (!r.repos.some((x) => x.name === name)) throw new HttpError(404, 'no_project', `no project named "${name}"`);
+        const switches = r.setProjectSwitch(name, key, b.on);
+        push();
+        return json(res, 200, { repo: name, switches });
       }
       if (path === '/api/scout') {
         store.mutate((s) => void (s.scouting = !!b.on));
