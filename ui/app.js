@@ -645,16 +645,27 @@ async function setSwitch(name, key, on) {
   }
 }
 
-function switchRow(r, ro) {
-  return h('div', { class: 'proj-switches', role: 'group', 'aria-label': `What autobots does in ${r.name}` },
-    SWITCHES.map(([k, label, tip]) => {
-      const lock = r.locked?.[k];
-      const on = !lock && switchOn(r, k);
-      const why = lock ? `${tip}.\n${lock}.` : `${tip}.\n${on ? 'On' : 'Off'}${ro ? '' : `: click to turn ${on ? 'off' : 'on'}`}.`;
-      return h('button', { type: 'button', role: 'switch', class: `sw${on ? ' on' : ''}${lock ? ' locked' : ''}`, 'data-switch': k, 'aria-checked': String(on), 'aria-label': `${label} for ${r.name}`, title: why, disabled: ro || !!lock || null,
+/** One table cell per switch: a bare toggle, the column header names it. */
+function switchCells(r, ro) {
+  return SWITCHES.map(([k, label, tip]) => {
+    const lock = r.locked?.[k];
+    const on = !lock && switchOn(r, k);
+    const why = lock ? `${label}: ${tip}.\n${lock}.` : `${label}: ${tip}.\n${on ? 'On' : 'Off'}${ro ? '' : `. Click to turn ${on ? 'off' : 'on'}`}.`;
+    return h('div', { class: 'sw-cell', 'data-col': k },
+      h('button', { type: 'button', role: 'switch', class: `sw${on ? ' on' : ''}${lock ? ' locked' : ''}`, 'data-switch': k, 'aria-checked': String(on), 'aria-label': `${label} for ${r.name}`, title: why, disabled: ro || !!lock || null,
         onclick: () => setSwitch(r.name, k, !on) },
-        h('span', { class: 'sw-track', 'aria-hidden': 'true' }, h('span', { class: 'sw-knob' })), label);
-    }));
+        h('span', { class: 'sw-knob' })));
+  });
+}
+
+/** The table's column headers, on the same grid as the rows below. */
+function projHeadRow(ro) {
+  return h('div', { class: 'proj-row proj-th', 'aria-hidden': 'true' },
+    ro ? null : h('span', { class: 'th-grip' }),
+    h('span', { class: 'rank' }, '#'),
+    h('span', { class: 'th-main' }, 'Project'),
+    SWITCHES.map(([k, label, tip]) => h('span', { class: 'sw-cell th-sw', title: `${tip}.`, 'data-col': k }, label)),
+    ro ? null : h('span', { class: 'proj-acts th-acts' }, 'Order'));
 }
 
 function projectsView() {
@@ -662,7 +673,7 @@ function projectsView() {
   const last = repos.length - 1;
   const ro = !!S.hosted; // the read-only copy shows the order but cannot change it
   const btn = (kind, label, onclick, disabled) => h('button', { type: 'button', class: 'btn sm icon', title: label, 'aria-label': label, disabled, onclick }, svg(ARROW[kind]));
-  const list = h('div', { class: `box proj-list${ro ? ' ro' : ''}`, role: 'list', 'aria-label': 'Projects, highest priority first' });
+  const list = h('div', { class: 'proj-list', role: 'list', 'aria-label': 'Projects, highest priority first' });
   repos.forEach((r, i) => {
     const grip = h('button', { type: 'button', class: 'grip', title: 'Drag to reorder (or focus and use ↑ ↓, Home, End)', 'aria-label': `Reorder ${r.name}, priority ${i + 1} of ${repos.length}`,
       onkeydown: (e) => {
@@ -675,17 +686,17 @@ function projectsView() {
     const row = h('div', { class: `proj-row${paused ? ' paused' : ''}`, role: 'listitem', 'data-name': r.name },
       ro ? null : grip,
       h('span', { class: 'rank', 'aria-hidden': 'true' }, i + 1),
-      h('div', { class: 'grow' },
+      h('div', { class: 'grow proj-main' },
         h('div', { class: 'proj-title' }, repoTag(r.name), S.manualOrder && !r.ranked ? h('span', { class: 'label', title: 'Found after you set the order. It sits below your placed projects until you move it.' }, 'new') : null, paused ? h('span', { class: 'label paused', title: 'Run tasks is off: queued tasks for this project wait until you turn it back on' }, 'Paused') : null),
         h('div', { class: 'meta' },
           h('span', null, r.remote || (r.hasOrigin ? 'origin' : 'local only')),
           h('span', { class: 'deliver' }, { merge: 'merges when checks pass', pr: 'opens pull requests', branch: 'keeps a local branch' }[r.deliver] || r.deliver),
           r.open ? h('a', { href: '#tasks', onclick: (e) => (e.preventDefault(), showRepo(r.name)) }, `${r.open} open task${r.open === 1 ? '' : 's'}`) : h('span', null, 'no open tasks'))),
+      switchCells(r, ro),
       ro ? null : h('div', { class: 'proj-acts' },
         btn('top', `Move ${r.name} to the top`, () => moveTo(r.name, 0), i === 0),
         btn('up', `Move ${r.name} up`, () => moveTo(r.name, i - 1), i === 0),
-        btn('down', `Move ${r.name} down`, () => moveTo(r.name, i + 1), i === last)),
-      switchRow(r, ro));
+        btn('down', `Move ${r.name} down`, () => moveTo(r.name, i + 1), i === last)));
     grip.addEventListener('pointerdown', (e) => startDrag(e, row, list));
     list.append(row);
   });
@@ -693,9 +704,9 @@ function projectsView() {
     h('div', { class: 'proj-head' },
       h('div', { class: 'grow' },
         h('h2', null, 'Project priority', h('span', { class: 'label', title: S.manualOrder ? 'You set this order by hand' : 'No custom order yet: projects are listed A to Z' }, S.manualOrder ? 'Custom order' : 'A to Z')),
-        h('p', { class: 'muted sm', style: 'margin:0' }, ro ? 'Projects higher up run first when tasks have the same priority, and get scouted first. Change the order from the dashboard on that computer.' : 'Drag a project by its handle, or use the arrows. When tasks share a priority, projects higher up run first and get scouted first. The switches under each project choose what autobots does there on its own. Both are saved on the runner and survive reloads and restarts.')),
+        h('p', { class: 'muted sm', style: 'margin:0' }, ro ? 'Projects higher up run first when tasks have the same priority, and get scouted first. Change the order from the dashboard on that computer.' : 'Drag a project by its handle, or use the arrows. When tasks share a priority, projects higher up run first and get scouted first. The switch columns choose what autobots does in each project on its own; hover a column name for details. Both are saved on the runner and survive reloads and restarts.')),
       S.manualOrder && !ro ? h('button', { type: 'button', class: 'btn sm', title: 'Forget your order and list projects A to Z', onclick: () => confirm('Forget your project order and go back to A to Z?') && saveOrder(null, null, 'Back to A to Z') }, 'Reset to A to Z') : null),
-    repos.length ? list : h('div', { class: 'box' }, h('div', { class: 'empty' },
+    repos.length ? h('div', { class: `box proj-table${ro ? ' ro' : ''}` }, projHeadRow(ro), list) : h('div', { class: 'box' }, h('div', { class: 'empty' },
       h('div', { class: 'empty-t' }, 'No projects yet'),
       h('p', { class: 'muted sm', style: 'margin:4px 0 0' }, 'autobots adds every git repo it finds in the folders it scans. Check those folders in ', h('a', { href: '#settings' }, 'Settings'), ', then come back here.'))));
 }

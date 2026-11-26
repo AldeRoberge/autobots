@@ -72,7 +72,7 @@ The **Projects** tab lists every project autobots found. Drag a project by its h
 
 ## Per-project switches
 
-Under each project on the **Projects** tab, five switches choose what autobots does there on its own. All are on by default. They are saved in `data/state.json` under `projects`, which only records the switches you turned off (for example `{ "Chess": { "ideas": false } }`), so they survive reloads and restarts. `POST /api/repos/switch` with `{ "repo": "Chess", "key": "ideas", "on": false }` does the same.
+On the **Projects** tab, the table has one column per switch; five switches per project choose what autobots does there on its own. All are on by default. They are saved in `data/state.json` under `projects`, which only records the switches you turned off (for example `{ "Chess": { "ideas": false } }`), so they survive reloads and restarts. `POST /api/repos/switch` with `{ "repo": "Chess", "key": "ideas", "on": false }` does the same.
 
 | Switch | Key | When off |
 | --- | --- | --- |
