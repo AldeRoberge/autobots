@@ -496,21 +496,26 @@ function ideasView() {
   const list = S.ideas.filter((i) => !view.repo || i.repo === view.repo);
   return h(
     'div',
-    null,
-    h('div', { style: 'display:flex;align-items:flex-start;gap:12px;margin-bottom:12px' }, scoutsNow(), h('button', { class: 'btn', onclick: () => act('/api/scout', { on: !S.computer.scouting }, S.computer.scouting ? 'Scouts paused' : 'Scouts resumed') }, S.computer.scouting ? 'Pause scouts' : 'Resume scouts')),
-    S.ideas.length ? h('div', { style: 'display:flex;gap:8px;align-items:center;margin-bottom:12px' }, repoPicker(S.ideas)) : null,
+    { class: 'ideas-view' },
+    h('h2', null, 'Ideas', h('span', { class: 'cnt' }, S.ideas.length)),
+    h('div', { class: 'ideas-toolbar-top' }, scoutsNow(), h('button', { class: 'btn', onclick: () => act('/api/scout', { on: !S.computer.scouting }, S.computer.scouting ? 'Scouts paused' : 'Scouts resumed') }, S.computer.scouting ? 'Pause scouts' : 'Resume scouts')),
+    S.ideas.length ? h('div', { class: 'ideas-toolbar' }, repoPicker(S.ideas)) : null,
     list.length
       ? h('div', { class: 'stack' }, list.map((i) => {
           const key = `idea:${i.id}`;
           const d = h('details', { class: 'box', 'data-k': key, open: openKeys.has(key) },
             h('summary', { class: 'box-h' }, ico('chev', 'chev'), h('span', { class: 'grow' }, repoTag(i.repo), ' ', i.title), i.score != null ? h('span', { class: 'score', title: 'Score = average value − 0.7 × average risk − 0.3 × average effort' }, `score ${i.score}`) : null, h('span', { class: `st s-${(IDEA_STATUS[i.status] || [])[0] || 'active'}` }, (IDEA_STATUS[i.status] || [])[1] || i.status)),
-            h('div', { class: 'row', style: 'display:block' }, h('div', { class: 'prompt' }, i.prompt), h('div', { class: 'meta' }, 'proposed by ', h('b', null, i.proposedBy), ' for ', h('b', null, i.repo), ' · ', when(i.created), i.taskId && task(i.taskId) ? [' · ', h('a', { href: '#', onclick: (e) => (e.preventDefault(), openTask(i.taskId)) }, 'view task')] : null),
-              i.opinions.map((o) => h('div', { class: 'op' }, h('b', null, o.agent), o.provider ? h('span', { class: 'label', style: 'margin-left:6px' }, o.provider) : null, o.value != null ? h('span', { class: 'score', style: 'margin-left:8px' }, `value ${o.value} · risk ${o.risk} · effort ${o.effort}`) : null, h('div', null, o.text)))),
+            h('div', { class: 'row idea-body' }, h('div', { class: 'idea-prompt' }, i.prompt), h('div', { class: 'meta idea-meta' }, 'proposed by ', h('b', null, i.proposedBy), ' for ', h('b', null, i.repo), ' · ', when(i.created), i.taskId && task(i.taskId) ? [' · ', h('a', { href: '#', onclick: (e) => (e.preventDefault(), openTask(i.taskId)) }, 'view task')] : null),
+              i.opinions.map((o) => h('div', { class: 'op idea-op' }, h('b', null, o.agent), o.provider ? h('span', { class: 'label', style: 'margin-left:6px' }, o.provider) : null, o.value != null ? h('span', { class: 'score', style: 'margin-left:8px' }, `value ${o.value} · risk ${o.risk} · effort ${o.effort}`) : null, h('div', null, o.text)))),
           );
           d.addEventListener('toggle', () => (d.open ? openKeys.add(key) : openKeys.delete(key)));
           return d;
         }))
-      : h('div', { class: 'box' }, h('div', { class: 'empty' }, S.ideas.length && view.repo ? `No ideas for ${view.repo} yet.` : S.computer.scouting ? 'Scouts have not proposed anything yet. The first pass starts shortly after the runner boots.' : 'Scouts are paused.')),
+      : h('div', { class: 'box' }, h('div', { class: 'empty ideas-empty' }, S.ideas.length && view.repo
+          ? [h('b', null, 'No ideas yet'), h('div', { class: 'muted sm' }, `No ideas for ${view.repo} yet.`)]
+          : S.computer.scouting
+            ? [h('b', null, 'Waiting for the first pass'), h('div', { class: 'muted sm' }, 'Scouts have not proposed anything yet. The first pass starts shortly after the runner boots.')]
+            : [h('b', null, 'Scouts are paused'), h('div', { class: 'muted sm' }, 'Resume scouts to get new ideas.')])),
   );
 }
 
