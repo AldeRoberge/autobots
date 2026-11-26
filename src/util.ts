@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
+import type { ProjectSwitch, State } from './types.ts';
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export const now = () => Date.now();
@@ -150,4 +151,24 @@ export function replyText(content: unknown): string {
       .map((p) => (typeof p === 'string' ? p : p && typeof p === 'object' && !/think|reason/i.test(String((p as { type?: unknown }).type ?? '')) && typeof (p as { text?: unknown }).text === 'string' ? (p as { text: string }).text : ''))
       .join('');
   return content == null ? '' : String(content);
+}
+
+/** A project's place in the manual priority order (0 = top), or after every placed project when it has none. */
+export function repoRank(order: readonly string[] | undefined, name: string): number {
+  const i = order ? order.indexOf(name) : -1;
+  return i < 0 ? Number.MAX_SAFE_INTEGER : i;
+}
+
+/** Projects in manual priority order. Projects without a place keep their current (A to Z) order, after the placed ones. */
+export function sortByOrder<T extends { name: string }>(items: readonly T[], order: readonly string[] | undefined): T[] {
+  if (!order?.length) return [...items];
+  return [...items].sort((a, b) => repoRank(order, a.name) - repoRank(order, b.name));
+}
+
+/** Every per-project switch, in the order the Projects tab shows them. */
+export const PROJECT_SWITCHES: readonly ProjectSwitch[] = ['ideas', 'goals', 'files', 'ci', 'run'];
+
+/** Whether `name` has switch `key` on. Everything is on until it is turned off. */
+export function projectOn(state: Pick<State, 'projects'>, name: string, key: ProjectSwitch): boolean {
+  return state.projects?.[name]?.[key] !== false;
 }

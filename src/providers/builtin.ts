@@ -16,6 +16,21 @@ export const builtin: ProviderPlugin[] = [
     limits: 'none (your hardware)',
   },
   {
+    // The 4090's model, reached through Bionic. LM Link joins the computers and Bionic's local API answers for
+    // all of them, so this is the same server as `bionic`, pinned to the model that runs on the 4090 instead of
+    // whatever happens to be loaded here. Uses BIONIC_BASE_URL too, so one setting moves both.
+    id: 'lmlink',
+    name: 'LM Link (4090, via Bionic)',
+    vars: [],
+    keyless: true,
+    baseUrl: 'http://localhost:1235/v1',
+    urlVar: ['LMLINK_BASE_URL', 'BIONIC_BASE_URL'],
+    modelVar: 'LMLINK_MODEL',
+    model: 'qwen/qwen3.8-27b',
+    priority: 8,
+    limits: 'none (your 4090)',
+  },
+  {
     id: 'groq',
     name: 'Groq',
     vars: ['GROQ_API_KEY'],
@@ -23,6 +38,7 @@ export const builtin: ProviderPlugin[] = [
     model: 'openai/gpt-oss-120b',
     priority: 40,
     limits: 'free tier, per-minute and per-day limits',
+    quota: { requestsPerMinute: 30, requestsPerDay: 1000, tokensPerMinute: 8000, tokensPerDay: 200_000 },
     signup: 'https://console.groq.com/keys',
   },
   {
@@ -33,6 +49,7 @@ export const builtin: ProviderPlugin[] = [
     model: 'gpt-oss-120b',
     priority: 42,
     limits: 'free tier',
+    quota: { requestsPerMinute: 30, requestsPerDay: 14_400, tokensPerDay: 1_000_000 },
     signup: 'https://cloud.cerebras.ai',
   },
   {
@@ -43,6 +60,7 @@ export const builtin: ProviderPlugin[] = [
     model: 'nvidia/nemotron-3-ultra-550b-a55b',
     priority: 45,
     limits: 'free with Developer Program, rate-limited per model',
+    quota: { requestsPerMinute: 40 },
     signup: 'https://build.nvidia.com/settings/api-keys',
   },
   {
@@ -54,6 +72,7 @@ export const builtin: ProviderPlugin[] = [
     fallbackModels: ['gemini-2.5-flash', 'gemini-2.5-flash-lite'],
     priority: 50,
     limits: 'free tier on selected models',
+    quota: { requestsPerMinute: 10, requestsPerDay: 250 },
     signup: 'https://aistudio.google.com/apikey',
   },
   {
@@ -64,6 +83,7 @@ export const builtin: ProviderPlugin[] = [
     model: 'codestral-latest',
     priority: 52,
     limits: 'free experiment tier',
+    quota: { requestsPerMinute: 60 },
     signup: 'https://console.mistral.ai/api-keys',
   },
   {

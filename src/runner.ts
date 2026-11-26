@@ -13,9 +13,13 @@ import { mergeDelivered, pendingDelivery } from './merge.ts';
 import { enterPhase, finishSteps, planSteps } from './progress.ts';
 import { Registry } from './providers/registry.ts';
 import type { Log, Store } from './store.ts';
-import type { Deploy, DeployConfig, Repo, Source, Task } from './types.ts';
-import { hash, newId, now, oneLine } from './util.ts';
+import type { Deploy, DeployConfig, ProjectSwitch, Repo, Source, Task } from './types.ts';
+import { PROJECT_SWITCHES, hash, newId, now, oneLine, projectOn, repoRank, sortByOrder } from './util.ts';
 import { unlinkModules } from './verify.ts';
+
+/** Shown on a queued task while its project has "Run tasks" off. */
+export const PROJECT_PAUSED = 'waiting: this project is paused';
+const SWITCH_LOG: Record<ProjectSwitch, string> = { ideas: 'idea generation', goals: 'goal planning', files: 'task files', ci: 'CI fixes', run: 'running tasks' };
 
 export interface NewTask {
   repo: string;
@@ -168,16 +172,71 @@ export class Runner {
   // ───────────── intake ─────────────
 
   async refresh() {
-    this.repos = await discoverRepos(this.cfg);
+    this.repos = sortByOrder(await discoverRepos(this.cfg), this.store.state.repoOrder);
     this.lastScanAt = now();
     // Read every repo's task files at once: one slow repo must not hold up the rest.
-    const perRepo = await Promise.all(this.repos.map(async (repo) => ({ repo, tasks: await readTaskFiles(repo) })));
+    // Projects with task files turned off are not even read: their unchecked items stay unseen until it is back on.
+    const perRepo = await Promise.all(this.repos.filter((repo) => this.projectOn(repo.name, 'files')).map(async (repo) => ({ repo, tasks: await readTaskFiles(repo) })));
     for (const { repo, tasks } of perRepo) {
       for (const ft of tasks) {
         this.add({ repo: repo.name, prompt: ft.prompt, priority: ft.priority, source: 'file', key: `file:${repo.name}:${hash(ft.title)}`, status: this.cfg.autoqueue ? 'queued' : 'inbox' });
       }
     }
     this.closeOrphans();
+  }
+
+  /**
+   * Set the manual priority order of the projects, top first. An empty list goes back to A to Z.
+   * Names not on disk are dropped, except projects already in the order that are missing right now
+   * (an unplugged drive): they keep a place after the given ones, so they come back where they were.
+   */
+  setRepoOrder(names: readonly string[]): string[] {
+    const onDisk = new Set(this.repos.map((r) => r.name));
+    const given = [...new Set(names)].filter((n) => onDisk.has(n));
+    const away = given.length ? (this.store.state.repoOrder ?? []).filter((n) => !onDisk.has(n) && !given.includes(n)) : [];
+    const order = [...given, ...away];
+    this.store.mutate((s) => {
+      if (order.length) s.repoOrder = order;
+      else delete s.repoOrder;
+    });
+    // Start from the scan order (A to Z), so a reset really goes back to it.
+    this.repos = sortByOrder([...this.repos].sort((a, b) => a.name.localeCompare(b.name)), this.store.state.repoOrder);
+    this.log.add('info', order.length ? `project order set: ${given.slice(0, 5).join(', ')}${given.length > 5 ? ', …' : ''}` : 'project order reset to A to Z');
+    return this.store.state.repoOrder ?? [];
+  }
+
+  /** Whether project `name` has switch `key` on (see ProjectSwitch). */
+  projectOn(name: string, key: ProjectSwitch): boolean {
+    return projectOn(this.store.state, name, key);
+  }
+
+  /**
+   * Turn one per-project switch on or off. Only `false` is stored, so a project with every switch on
+   * leaves no trace in state.json. Returns the project's switches after the change.
+   */
+  setProjectSwitch(name: string, key: ProjectSwitch, on: boolean): Record<ProjectSwitch, boolean> {
+    if (!this.repos.some((r) => r.name === name)) throw new Error(`unknown project "${name}"`);
+    if (!PROJECT_SWITCHES.includes(key)) throw new Error(`unknown switch "${key}"`);
+    const was = this.projectOn(name, key);
+    this.store.mutate((s) => {
+      const all = (s.projects ??= {});
+      const mine = (all[name] ??= {});
+      if (on) delete mine[key];
+      else mine[key] = false;
+      if (!Object.keys(mine).length) delete all[name];
+      if (!Object.keys(all).length) delete s.projects;
+    });
+    if (was !== on) this.log.add('info', `${name}: ${SWITCH_LOG[key]} ${on ? 'on' : 'off'}`);
+    if (key === 'run' && on) {
+      for (const t of this.store.state.tasks) if (t.repo === name && t.phase === PROJECT_PAUSED) this.set(t, (x) => void delete x.phase);
+      void this.tick();
+    }
+    return this.projectSwitches(name);
+  }
+
+  /** All of a project's switches, on or off. */
+  projectSwitches(name: string): Record<ProjectSwitch, boolean> {
+    return Object.fromEntries(PROJECT_SWITCHES.map((k) => [k, this.projectOn(name, k)])) as Record<ProjectSwitch, boolean>;
   }
 
   /**
@@ -288,7 +347,7 @@ export class Runner {
 
   private async scanCi() {
     this.lastCiAt = now();
-    for (const repo of this.repos.filter((r) => r.ci && r.github)) {
+    for (const repo of this.repos.filter((r) => r.ci && r.github && this.projectOn(r.name, 'ci'))) {
       const wfs = await ciStatus(repo);
       if (!wfs) {
         this.ciGh = 'missing';
@@ -406,12 +465,16 @@ export class Runner {
       this.council.maybe();
       const queued = this.store.state.tasks
         .filter((t) => t.status === 'queued')
-        .sort((a, b) => a.priority - b.priority || a.created - b.created);
+        .sort((a, b) => a.priority - b.priority || repoRank(this.store.state.repoOrder, a.repo) - repoRank(this.store.state.repoOrder, b.repo) || a.created - b.created);
       for (const t of queued) {
         if (this.running.size >= this.cfg.concurrency) break;
         const repo = this.repos.find((r) => r.name === t.repo);
         if (!repo) {
           this.closeOrphans();
+          continue;
+        }
+        if (!this.projectOn(repo.name, 'run')) {
+          if (t.phase !== PROJECT_PAUSED) this.set(t, (x) => (x.phase = PROJECT_PAUSED));
           continue;
         }
         const inRepo = [...this.running.keys()].filter((id) => this.store.state.tasks.find((x) => x.id === id)?.repo === repo.name).length;

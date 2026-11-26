@@ -8,12 +8,9 @@ on:
 
 jobs:
   check:
-    name: typecheck and test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
+    name: typecheck and test
+    # The self-hosted runner on the dev PC, set up by start-runner.bat.
+    runs-on: [self-hosted, windows, autobots]
     steps:
       - uses: actions/checkout@v4
 
@@ -29,3 +26,21 @@ jobs:
 
       - name: Test
         run: npm test
+
+  worker:
+    name: hosted dashboard Worker bundles
+    runs-on: [self-hosted, windows, autobots]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install wrangler
+        working-directory: worker
+        run: npm ci
+
+      - name: Bundle without deploying
+        working-directory: worker
+        run: npx wrangler deploy --dry-run --outdir dist

@@ -1,3 +1,5 @@
+import type { QuotaHint } from '../usage.ts';
+
 /**
  * Provider plugin contract. A plugin is a plain object (default export of a .ts/.js file, or an array of them).
  * Built-ins live in ./builtin.ts; your own go in `<data>/plugins/*.js` and are loaded at start.
@@ -11,8 +13,8 @@ export interface ProviderPlugin {
   keyless?: boolean;
   /** OpenAI-compatible base URL. `{VAR}` placeholders are filled from vars. */
   baseUrl: string;
-  /** Optional env / keys.json var that overrides `baseUrl` when set (e.g. a custom host or port). */
-  urlVar?: string;
+  /** Optional env / keys.json var that overrides `baseUrl` when set (e.g. a custom host or port). With a list, the first one set wins. */
+  urlVar?: string | string[];
   /** Optional env / keys.json var that overrides `model` when set (e.g. BIONIC_MODEL). */
   modelVar?: string;
   /** Ask the server (GET /models) which model is loaded and use that, unless a `modelVar` override is set. For local servers. */
@@ -25,6 +27,8 @@ export interface ProviderPlugin {
   priority?: number;
   /** Human-readable limits, shown in the UI. */
   limits?: string;
+  /** Published limits as numbers, for estimating what is left when responses carry no rate-limit headers. Numbers in `limits` ("20 req/min") are read too. */
+  quota?: QuotaHint;
   signup?: string;
   /** Liveness-check path relative to baseUrl (default "/models"), for providers whose /models rejects GET. */
   pingPath?: string;
@@ -67,13 +71,19 @@ export class ProviderError extends Error {
   readonly provider: string;
   readonly status?: number;
   readonly retryAfterMs?: number;
-  constructor(kind: ErrorKind, provider: string, message: string, extra: { status?: number; retryAfterMs?: number } = {}) {
+  /** The response body as received (trimmed), for "show raw error". */
+  readonly raw?: string;
+  /** A link the provider sent with the error (billing page, docs). */
+  readonly link?: string;
+  constructor(kind: ErrorKind, provider: string, message: string, extra: { status?: number; retryAfterMs?: number; raw?: string; link?: string } = {}) {
     super(message);
     this.name = 'ProviderError';
     this.kind = kind;
     this.provider = provider;
     if (extra.status !== undefined) this.status = extra.status;
     if (extra.retryAfterMs !== undefined) this.retryAfterMs = extra.retryAfterMs;
+    if (extra.raw) this.raw = extra.raw;
+    if (extra.link) this.link = extra.link;
   }
   /** Worth trying the same request on a different provider. */
   get failover(): boolean {

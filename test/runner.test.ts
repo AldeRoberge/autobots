@@ -170,7 +170,9 @@ describe('runner', { concurrency: true }, () => {
       const tb = hx.taskOf(b.id);
       assert.equal(ta.status, 'delivered');
       assert.equal(tb.status, 'delivered');
-      assert.equal(tb.attempts.length, 1);
+      // On a failure, say why the first attempt did not deliver, so a CI-only failure can be traced.
+      const why = tb.attempts.map((x) => `${x.outcome}: ${x.reason ?? ''} ${(x.detail ?? '').slice(-600)}`).join('\n');
+      assert.equal(tb.attempts.length, 1, `b took ${tb.attempts.length} attempts:\n${why}`);
       assert.equal(tb.attempts[0]!.delivered, 'merge');
 
       assert.equal(fileAt(demo.origin, 'main', 'a.txt'), 'written by the fake engine');

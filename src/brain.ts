@@ -1,7 +1,7 @@
 import { gitRaw } from './git.ts';
 import type { Runner } from './runner.ts';
 import type { Goal, Idea, Opinion, Repo } from './types.ts';
-import { newId, now, oneLine, replyText, tail } from './util.ts';
+import { newId, now, oneLine, projectOn, repoRank, replyText, tail } from './util.ts';
 
 export { replyText };
 
@@ -109,7 +109,7 @@ interface Plan {
 
 /** Fan a goal out across every repo. One small, parallel LLM judgement per repo; the result is a task tree. */
 export async function planGoal(r: Runner, goal: Goal, signal: AbortSignal) {
-  const queue = [...goal.items];
+  const queue = goal.items.filter((it) => it.state === 'planning');
   const worker = async (i: number) => {
     for (let item = queue.shift(); item; item = queue.shift()) {
       const repo = r.repos.find((x) => x.name === item!.repo);
@@ -149,11 +149,16 @@ export async function planGoal(r: Runner, goal: Goal, signal: AbortSignal) {
   r.log.add('ok', `goal planned: ${n} change(s) across ${goal.items.length} repos — "${oneLine(goal.text, 60)}"`);
 }
 
+/** Why a goal skipped a project whose goals switch is off. */
+export const GOALS_OFF = 'goals are turned off for this project';
+
 export function createGoal(r: Runner, text: string): Goal {
   if (!text.trim()) throw new Error('say what you want done');
   const reason = r.registry.unavailable();
   if (reason) throw new Error(`cannot plan without a provider: ${reason}`);
-  const goal: Goal = { id: newId(), text: text.trim(), created: now(), status: 'planning', items: r.repos.map((x) => ({ repo: x.name, state: 'planning' as const })) };
+  // Projects with goals turned off are listed as skipped, so the goal card says why nothing was planned there.
+  const items: Goal['items'] = r.repos.map((x) => (projectOn(r.store.state, x.name, 'goals') ? { repo: x.name, state: 'planning' } : { repo: x.name, state: 'skipped', reason: GOALS_OFF }));
+  const goal: Goal = { id: newId(), text: text.trim(), created: now(), status: 'planning', items };
   r.store.mutate((s) => void s.goals.unshift(goal));
   const ac = new AbortController();
   void planGoal(r, goal, ac.signal).catch((e) => {
@@ -225,6 +230,14 @@ interface Review {
   comment: string;
 }
 
+/**
+ * Whether scouts may generate ideas for a project: not turned off in the config file (`repos.<name>.scout: false`)
+ * nor with its "Generate ideas" switch on the Projects tab.
+ */
+export function scoutable(r: Runner, name: string): boolean {
+  return r.cfg.repos?.[name]?.scout !== false && projectOn(r.store.state, name, 'ideas');
+}
+
 /** What one scout persona is doing right now, for the dashboard. */
 export interface ScoutAgentLive {
   name: string;
@@ -274,8 +287,8 @@ export class Council {
     const gap = this.lastRun + sc.gapMin * 60_000 - now();
     if (gap > 0) return `Resting; next pass in about ${Math.ceil(gap / 60_000)} min.`;
     const open = (name: string) => r.store.state.tasks.some((t) => t.repo === name && ['queued', 'running', 'inbox'].includes(t.status) && t.source === 'scout');
-    const eligible = r.repos.filter((x) => r.cfg.repos[x.name]?.scout !== false && !open(x.name));
-    if (!eligible.length) return 'Every project already has an open scout task.';
+    const eligible = r.repos.filter((x) => scoutable(r, x.name) && !open(x.name));
+    if (!eligible.length) return r.repos.some((x) => scoutable(r, x.name)) ? 'Every project already has an open scout task.' : 'Idea generation is turned off for every project.';
     const next = Math.min(...eligible.map((x) => (r.store.state.scoutedAt[x.name] ?? 0) + sc.repoHours * 3_600_000));
     if (next > now()) return `Every project was scouted recently; next one due in about ${Math.ceil((next - now()) / 60_000)} min.`;
     return 'Starting shortly.';
@@ -296,8 +309,9 @@ export class Council {
     if (r.store.state.tasks.filter((t) => t.source === 'scout' && t.created > day).length >= sc.maxPerDay) return;
     const open = (name: string) => r.store.state.tasks.some((t) => t.repo === name && ['queued', 'running', 'inbox'].includes(t.status) && t.source === 'scout');
     const candidates = r.repos
-      .filter((x) => r.cfg.repos[x.name]?.scout !== false && !open(x.name) && now() - (r.store.state.scoutedAt[x.name] ?? 0) > sc.repoHours * 3_600_000)
-      .sort((a, b) => (r.store.state.scoutedAt[a.name] ?? 0) - (r.store.state.scoutedAt[b.name] ?? 0));
+      .filter((x) => scoutable(r, x.name) && !open(x.name) && now() - (r.store.state.scoutedAt[x.name] ?? 0) > sc.repoHours * 3_600_000)
+      // Your order first (higher projects get scouted first), then the one scouted longest ago.
+      .sort((a, b) => repoRank(r.store.state.repoOrder, a.name) - repoRank(r.store.state.repoOrder, b.name) || (r.store.state.scoutedAt[a.name] ?? 0) - (r.store.state.scoutedAt[b.name] ?? 0));
     const repo = candidates[0];
     if (!repo) return;
     this.busy = true;
@@ -312,6 +326,7 @@ export class Council {
   }
 
   async scout(repo: Repo, signal = new AbortController().signal): Promise<Idea | null> {
+    if (!scoutable(this.r, repo.name)) return null;
     const { r } = this;
     r.log.add('info', `scouts are reading ${repo.name}`);
     this.stage(repo.name, 'reading');
@@ -320,8 +335,9 @@ export class Council {
     this.stage(repo.name, 'proposing');
     const known = [...r.store.state.ideas.filter((i) => i.repo === repo.name).map((i) => i.title), ...r.store.state.tasks.filter((t) => t.repo === repo.name).map((t) => t.title)].slice(-25);
 
-    // 1. propose
-    const proposals: { by: number; p: Proposal }[] = [];
+    // 1. propose. Each persona's ideas are saved as soon as it replies, so the Ideas list matches
+    // the "proposed N ideas" status instead of staying empty until the slowest persona is done.
+    const ideas: Idea[] = [];
     await Promise.all(
       PERSONAS.map(async (pe, i) => {
         this.set(pe.name, 'working', `looking for ${pe.name === 'UX designer' ? 'user experience' : pe.name === 'Power user' ? 'quality-of-life' : 'feature'} ideas in ${repo.name}`);
@@ -333,8 +349,29 @@ export class Council {
             signal,
             i,
           );
-          let n = 0;
-          for (const p of extractList<Proposal>(text, 'ideas').slice(0, 2)) if (p.title && p.prompt) (proposals.push({ by: i, p }), n++);
+          const mine: Idea[] = extractList<Proposal>(text, 'ideas')
+            .slice(0, 2)
+            .filter((p) => p.title && p.prompt)
+            .map((p) => ({
+              id: newId(),
+              repo: repo.name,
+              title: oneLine(p.title, 90),
+              prompt: p.prompt,
+              proposedBy: pe.name,
+              created: now(),
+              status: 'debating',
+              opinions: [{ agent: pe.name, provider: '', text: p.why ?? 'proposed' }],
+            }));
+          // Some ideas are refused outright, before anyone spends a review on them.
+          for (const idea of mine) {
+            const why = riskyIdea(`${idea.title}\n${idea.prompt}`) ?? humanIdea(`${idea.title}\n${idea.prompt}`) ?? choreIdea(idea.title);
+            if (!why) continue;
+            idea.status = 'rejected';
+            idea.opinions.push({ agent: 'Safety rule', provider: '', text: `Rejected: ${why}.` });
+          }
+          ideas.push(...mine);
+          if (mine.length) r.store.mutate((s) => void s.ideas.unshift(...mine));
+          const n = mine.length;
           this.set(pe.name, 'done', n ? `proposed ${n} idea${n > 1 ? 's' : ''} for ${repo.name}` : `found nothing worth doing in ${repo.name}`, provider);
         } catch (e) {
           this.set(pe.name, 'failed', `could not propose for ${repo.name}: ${oneLine(String((e as Error).message), 80)}`);
@@ -342,30 +379,10 @@ export class Council {
         }
       }),
     );
-    if (!proposals.length) {
+    if (!ideas.length) {
       r.log.add('info', `scouts found nothing worth doing in ${repo.name}`);
       return null;
     }
-    const ideas: Idea[] = proposals.map(({ by, p }) => ({
-      id: newId(),
-      repo: repo.name,
-      title: oneLine(p.title, 90),
-      prompt: p.prompt,
-      proposedBy: PERSONAS[by]!.name,
-      created: now(),
-      status: 'debating',
-      opinions: [{ agent: PERSONAS[by]!.name, provider: '', text: p.why ?? 'proposed', }],
-    }));
-    r.store.mutate((s) => void s.ideas.unshift(...ideas));
-    // Some ideas are refused outright, before anyone spends a review on them.
-    r.store.mutate(() => {
-      for (const idea of ideas) {
-        const why = riskyIdea(`${idea.title}\n${idea.prompt}`) ?? humanIdea(`${idea.title}\n${idea.prompt}`) ?? choreIdea(idea.title);
-        if (!why) continue;
-        idea.status = 'rejected';
-        idea.opinions.push({ agent: 'Safety rule', provider: '', text: `Rejected: ${why}.` });
-      }
-    });
     const live = ideas.filter((i) => i.status === 'debating');
     if (!live.length) {
       r.log.add('info', `scouts' ideas for ${repo.name} were all refused by the safety rules`);
@@ -415,6 +432,14 @@ export class Council {
     });
     if (!best) {
       r.log.add('info', `scouts debated ${ideas.length} idea(s) for ${repo.name}; none was good enough`);
+      return null;
+    }
+    if (!scoutable(r, repo.name)) {
+      // Turned off while the scouts were debating: queue nothing, and close the debate.
+      r.store.mutate(() => {
+        for (const i of ideas) if (i.status === 'debating') i.status = 'rejected';
+      });
+      r.log.add('info', `idea generation was turned off for ${repo.name} during the pass; nothing was queued`);
       return null;
     }
     const picked = best;
