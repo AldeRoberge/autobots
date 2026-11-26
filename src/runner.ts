@@ -10,6 +10,7 @@ import { buildEngines, type Engine } from './engines.ts';
 import { gitRaw } from './git.ts';
 import { fixPrompt, runDeploy } from './deploy.ts';
 import { mergeDelivered, pendingDelivery } from './merge.ts';
+import { Ops, type OpHandle } from './ops.ts';
 import { enterPhase, finishSteps, planSteps } from './progress.ts';
 import { Registry } from './providers/registry.ts';
 import type { Log, Store } from './store.ts';
@@ -58,6 +59,10 @@ export class Runner {
   startedAt = now();
   ciGh: 'ok' | 'missing' | 'unknown' = 'unknown';
   readonly council = new Council(this);
+  /** Every operation in flight right now, for the Activity page. */
+  readonly ops = new Ops();
+  /** The runner loop itself, listed while start() has it running. */
+  private loopOp?: OpHandle;
   private busy = false;
   private timer?: NodeJS.Timeout;
   private locks = new Map<string, Promise<unknown>>();
@@ -76,12 +81,17 @@ export class Runner {
     this.store = store;
     this.log = log;
     this.registry = registry;
+    registry.ops = this.ops;
     this.engines = buildEngines(cfg, registry, () => this.index, () => this.repos);
   }
 
   // ───────────── lifecycle ─────────────
 
   async boot() {
+    await this.ops.run({ kind: 'runner', title: 'Start the runner', step: 'recovering work cut short by the last stop', root: true }, (op) => this.bootIn(op));
+  }
+
+  private async bootIn(op: OpHandle) {
     mkdirSync(join(this.cfg.home, 'runs'), { recursive: true });
     // A crash or restart mid-attempt must not lose or double-count work.
     this.store.mutate((s) => {
@@ -95,8 +105,11 @@ export class Runner {
       // A deploy cut short by a restart is picked up again; a known workflow run is watched, not started twice.
       for (const t of s.tasks) if (t.deploy?.state === 'running') (t.deploy.state = 'pending'), (t.deploy.phase = 'restarted');
     });
+    op.step('loading the model providers');
     await this.registry.load();
+    op.step('scanning the projects');
     await this.refresh();
+    op.step('removing worktrees left by a crash');
     // Remove worktrees left by a crash. Safe: they only ever hold throwaway branches.
     const wt = join(this.cfg.home, 'wt');
     try {
@@ -113,6 +126,7 @@ export class Runner {
   start() {
     void this.boot().catch((e) => this.log.add('err', `boot failed: ${oneLine(String((e as Error)?.message ?? e), 160)}`)).then(() => {
       this.log.add('info', `runner started on ${this.cfg.name}: ${this.repos.length} repos`);
+      this.loopOp ??= this.ops.start({ kind: 'runner', title: 'Runner loop', step: 'starting', detail: `checks for work every ${Math.round(this.cfg.pollMs / 1000)}s`, root: true });
       void this.registry.probe();
       this.startIndex();
       setInterval(() => void this.registry.probe(), 5 * MIN).unref();
@@ -123,6 +137,7 @@ export class Runner {
 
   async stop() {
     this.stopping = true;
+    this.loopOp?.step('stopping: waiting for running work to wind down');
     clearInterval(this.timer);
     clearInterval(this.indexTimer);
     this.indexAc.abort();
@@ -132,6 +147,8 @@ export class Runner {
     this.store.flush();
     this.index?.close();
     this.index = null;
+    this.loopOp?.end('ok', 'stopped');
+    this.loopOp = undefined;
   }
 
   /** Open the code index and keep it fresh: once now, then every 10 minutes. Only changed files are re-read. */
@@ -146,9 +163,16 @@ export class Runner {
     const pass = async () => {
       const idx = this.index;
       if (!idx || this.stopping) return;
+      const repos = this.repos.map((r) => ({ name: r.name, path: r.path }));
+      const op = this.ops.start({ kind: 'index', title: 'Update the code index', step: `reading ${repos.length} projects`, root: true });
       try {
-        await idx.indexAll(this.repos.map((r) => ({ name: r.name, path: r.path })), this.indexAc.signal);
-      } catch {
+        await idx.indexAll(repos, this.indexAc.signal, (name, i) => {
+          op.project(name);
+          op.step(`indexing changed files (${i + 1} of ${repos.length})`);
+        });
+        op.end('ok');
+      } catch (e) {
+        op.end('failed', String((e as Error)?.message ?? e));
         /* retried on the next pass */
       }
     };
@@ -172,7 +196,12 @@ export class Runner {
   // ───────────── intake ─────────────
 
   async refresh() {
+    await this.ops.run({ kind: 'scan', title: 'Scan for projects', step: 'looking for git repos under the roots' }, (op) => this.refreshIn(op));
+  }
+
+  private async refreshIn(op: OpHandle) {
     this.repos = sortByOrder(await discoverRepos(this.cfg), this.store.state.repoOrder);
+    op.step(`reading task files in ${this.repos.length} projects`);
     this.lastScanAt = now();
     // Read every repo's task files at once: one slow repo must not hold up the rest.
     // Projects with task files turned off are not even read: their unchecked items stay unseen until it is back on.
@@ -346,7 +375,15 @@ export class Runner {
 
   private async scanCi() {
     this.lastCiAt = now();
-    for (const repo of this.repos.filter((r) => r.ci && r.github && this.projectOn(r.name, 'ci'))) {
+    const repos = this.repos.filter((r) => r.ci && r.github && this.projectOn(r.name, 'ci'));
+    if (!repos.length) return;
+    await this.ops.run({ kind: 'ci', title: 'Check CI on GitHub', step: 'starting', detail: `${repos.length} project${repos.length === 1 ? '' : 's'}`, root: true }, (op) => this.scanCiIn(repos, op));
+  }
+
+  private async scanCiIn(repos: Repo[], op: OpHandle) {
+    for (const [i, repo] of repos.entries()) {
+      op.project(repo.name);
+      op.step(`reading the latest workflow runs (${i + 1} of ${repos.length})`);
       const wfs = await ciStatus(repo);
       if (!wfs) {
         this.ciGh = 'missing';
@@ -365,6 +402,7 @@ export class Runner {
         if (w.conclusion !== 'failure') continue;
         const openOrRecent = mine.some((t) => ['inbox', 'queued', 'running', 'blocked'].includes(t.status) || now() - t.created < 30 * MIN);
         if (openOrRecent || mine.some((t) => t.key === `${ref}:${w.runId}`)) continue;
+        op.step(`fetching the failed log of "${w.workflow}"`);
         const logText = await failedLog(repo, w.runId);
         this.add({
           repo: repo.name,
@@ -417,7 +455,21 @@ export class Runner {
     return { wait: why.length ? `waiting for an engine (${why.join('; ')})` : 'no engine configured' };
   }
 
-  async tick() {
+  /** One pass of the scheduler. Runs outside any operation, so the work it starts is listed at the top level. */
+  tick(): Promise<void> {
+    return this.ops.detached(() => this.tickIn());
+  }
+
+  /** The runner loop's live step: what it is waiting on. */
+  private loopStep() {
+    if (!this.loopOp) return;
+    const q = this.store.state.tasks.filter((t) => t.status === 'queued').length;
+    const n = this.running.size;
+    const busy = n ? `${n} task${n === 1 ? '' : 's'} running` : 'no task running';
+    this.loopOp.step(this.store.state.paused ? `paused: no new work starts (${busy})` : `${busy}, ${q} queued`);
+  }
+
+  private async tickIn() {
     if (this.busy || this.stopping) return;
     this.busy = true;
     try {
@@ -436,6 +488,7 @@ export class Runner {
         }
       }
       this.deployTick();
+      this.loopStep();
       if (this.store.state.paused) return;
       this.council.maybe();
       const queued = this.store.state.tasks
@@ -461,6 +514,7 @@ export class Runner {
         }
         this.launch(t, repo, p.engine);
       }
+      this.loopStep();
     } catch (e) {
       this.log.add('err', `scheduler error (continuing): ${oneLine(String((e as Error)?.message ?? e), 160)}`);
     } finally {
@@ -487,7 +541,9 @@ export class Runner {
       x.attempts.push({ n, engine: engine.name, startedAt: now(), steps: planSteps(engine.name) });
     });
     this.log.add('info', `attempt ${n} on ${repo.name} with ${engine.name}: ${task.title}`, task.id);
-    const done = attempt({
+    const op = this.ops.start({ kind: 'task', title: task.title, project: repo.name, task: task.id, step: 'starting', detail: `attempt ${n} · ${engine.name}`, root: true });
+    let outcome: AttemptResult | undefined;
+    const done = this.ops.within(op, () => attempt({
       cfg: this.cfg,
       // A deploy fix has to reach the default branch to be deployed, so it merges (still only when the checks pass).
       repo: task.source === 'deploy' && repo.deliver !== 'merge' ? { ...repo, deliver: 'merge' } : repo,
@@ -497,6 +553,7 @@ export class Runner {
       logFile,
       signal: ac.signal,
       phase: (p) => this.set(task, (x) => {
+        op.step(p);
         x.phase = p;
         const a = x.attempts.at(-1);
         if (a && !a.endedAt) enterPhase(a, p, now());
@@ -506,11 +563,16 @@ export class Runner {
       lock: this.lock(repo.name),
     })
       .catch((e): AttemptResult => ({ outcome: 'engine-error', reason: 'runner error', detail: String(e?.message ?? e) }))
-      .then((r) => this.finish(task, engine, r, repo))
+      .then((r) => {
+        outcome = r;
+        return this.finish(task, engine, r, repo);
+      })
       .finally(() => {
+        const o = outcome?.outcome;
+        op.end(o === 'delivered' || o === 'no-change' ? 'ok' : o === 'cancelled' || o === 'interrupted' ? 'cancelled' : 'failed', o ? `${o}${outcome?.reason ? `: ${outcome.reason}` : ''}` : undefined);
         this.running.delete(task.id);
         if (!this.stopping) void this.tick();
-      });
+      }));
     this.running.set(task.id, { ac, done });
   }
 
@@ -529,6 +591,9 @@ export class Runner {
     this.merging.add(t.id);
     const ac = new AbortController();
     const logFile = join(this.cfg.home, 'runs', `${t.id}-merge.log`);
+    const op = this.ops.start({ kind: 'merge', title: `Merge "${t.title}"`, project: repo.name, task: t.id, step: `waiting for other work on ${repo.name}`, detail: `into ${repo.defaultBranch}`, root: true });
+    let ok = false;
+    let why = '';
     try {
       this.log.add('info', `merging "${t.title}" into ${repo.defaultBranch}`, t.id);
       const r = await this.lock(repo.name)(() =>
@@ -538,10 +603,15 @@ export class Runner {
           task: t,
           verifyTimeoutMs: this.cfg.verifyTimeoutMs,
           signal: ac.signal,
-          phase: (p) => this.set(t, (x) => void (x.phase = p)),
+          phase: (p) => {
+            op.step(p);
+            this.set(t, (x) => void (x.phase = p));
+          },
           log: (s) => appendLog(logFile, s),
         }),
       );
+      ok = r.ok;
+      why = r.ok ? r.how : r.reason;
       this.set(t, (x) => {
         delete x.phase;
         if (!r.ok) return void (x.note = `Merge failed: ${r.reason}`);
@@ -553,6 +623,7 @@ export class Runner {
       void this.tick();
       return r.ok ? { ok: true, reason: r.how } : r;
     } finally {
+      op.end(ok ? 'ok' : 'failed', why || undefined);
       this.merging.delete(t.id);
     }
   }
@@ -591,7 +662,11 @@ export class Runner {
     const ac = new AbortController();
     const dep = task.deploy!;
     const logFile = join(this.cfg.home, 'runs', `${task.id}-deploy.log`);
-    const upd = (p: Partial<Deploy>) => this.set(task, (x) => void Object.assign(x.deploy!, p));
+    const op = this.ops.start({ kind: 'deploy', title: `Deploy ${repo.name}`, project: repo.name, task: task.id, step: 'starting', detail: `at ${dep.commit.slice(0, 7)}`, root: true });
+    const upd = (p: Partial<Deploy>) => {
+      if (p.phase) op.step(p.phase);
+      this.set(task, (x) => void Object.assign(x.deploy!, p));
+    };
     upd({ state: 'running', startedAt: now() });
     this.log.add('info', `deploying ${repo.name} at ${dep.commit.slice(0, 7)}`, task.id);
     const done = runDeploy({
@@ -616,6 +691,8 @@ export class Runner {
       })
       .catch((e) => upd({ state: 'failed', endedAt: now(), reason: 'deploy crashed', detail: String((e as Error)?.message ?? e) }))
       .finally(() => {
+        const d = task.deploy;
+        op.end(d?.state === 'succeeded' ? 'ok' : d?.state === 'failed' ? 'failed' : 'cancelled', d?.reason);
         this.deploying.delete(repo.name);
         if (!this.stopping) void this.tick();
       });

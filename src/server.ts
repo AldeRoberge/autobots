@@ -109,6 +109,9 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       providers: r.registry.list().map((p) => ({ ...p, stats: summarizeStats(store.state.providerStats?.[p.id], t0), spendEstimate: estimateSpend(p, store.state.providerStats?.[p.id], t0) })),
       pluginErrors: r.registry.loadErrors,
       activity: r.log.ring.slice(-120),
+      /** Every operation in flight right now (nested ones follow their parent), and the last ones that finished. */
+      ops: r.ops.list(),
+      opsDone: r.ops.recent(),
       computers: [{ name: cfg.name, self: true, online: true, seenAt: t0, data: summary() }, ...[...peers.values()].map((p) => ({ name: p.name, self: false, url: p.url, online: p.online, seenAt: p.seenAt, error: p.error, data: p.data }))],
     };
   };
@@ -133,6 +136,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
   };
   store.on('change', changed);
   r.log.on('activity', changed);
+  r.ops.on('change', changed);
   const beat = setInterval(() => {
     push();
     for (const c of clients) c.write(': keepalive\n\n');
@@ -261,6 +265,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     if (req.method === 'GET') {
       if (path === '/api/state') return json(res, 200, view());
       if (path === '/api/summary') return json(res, 200, summary());
+      if (path === '/api/ops') return json(res, 200, { now: now(), ops: r.ops.list(), recent: r.ops.recent() });
       const pm = /^\/api\/providers\/([\w-]+)\/models$/.exec(path);
       if (pm) {
         try {
@@ -492,6 +497,9 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
           new Promise<void>((done) => {
             clearInterval(beat);
             clearInterval(peerTimer);
+            store.off('change', changed);
+            r.log.off('activity', changed);
+            r.ops.off('change', changed);
             publisher?.stop();
             for (const c of clients) c.end();
             server.close(() => done());

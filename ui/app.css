@@ -520,3 +520,25 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
   .row-acts { flex: 1 1 0; min-width: 0; margin-left: 26px; justify-content: flex-start; }
 }
 .ideas-off { margin: 0 0 12px; }
+
+/* Activity: every operation in flight, nested ones indented under their parent */
+.ops .row.opr { align-items: center; }
+.ops .row.opr.sub { padding-left: calc(16px + var(--d, 1) * 22px); background: var(--subtle); position: relative; }
+.ops .row.opr.sub::before { content: ""; position: absolute; left: calc(8px + var(--d, 1) * 22px); top: 0; bottom: 0; border-left: 2px solid var(--border); }
+.ops .row.opr.sub .op-title { font-weight: 400; }
+.op-ic { flex: none; display: inline-flex; width: 16px; justify-content: center; }
+.op-t { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
+.op-title { font-weight: 600; overflow-wrap: anywhere; }
+.op-step { color: var(--fg); overflow-wrap: anywhere; }
+.op-when { flex: none; text-align: right; font-variant-numeric: tabular-nums; line-height: 1.5; }
+.live-dot { font-size: 11px; font-weight: 500; color: var(--success); display: inline-flex; align-items: center; gap: 5px; text-transform: uppercase; letter-spacing: .04em; }
+.live-dot::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--success); animation: pulse 2s infinite; box-shadow: 0 0 0 0 #3fb95066; }
+@media (max-width: 600px) {
+  .ops .box-h { flex-wrap: wrap; row-gap: 2px; }
+  .ops .box-h .op-sum { order: 3; flex-basis: 100%; padding-left: 26px; }
+  .ops .row.opr { flex-wrap: wrap; }
+  .ops .row.opr .grow { flex-basis: calc(100% - 40px); }
+  .op-when { margin-left: 28px; text-align: left; display: flex; gap: 8px; }
+  .ops .row.opr.sub { padding-left: calc(12px + var(--d, 1) * 14px); }
+  .ops .row.opr.sub::before { left: calc(4px + var(--d, 1) * 14px); }
+}

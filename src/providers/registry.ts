@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type { Ops } from '../ops.ts';
 import { oneLine } from '../util.ts';
 import { builtin } from './builtin.ts';
 import { chat, listModels, ping, type QuotaWindow } from './client.ts';
@@ -63,6 +64,8 @@ export class Registry {
 
   /** Sink for per-request stats (wired to Store.recordStat at boot). Never throws into the call path. */
   onStat?: (id: string, stat: ProviderStat) => void;
+  /** Where calls and probes show up as live operations (wired by the Runner). */
+  ops?: Ops;
   private home: string;
   private disabled: string[];
   constructor(home: string, disabled: string[] = []) {
@@ -135,7 +138,15 @@ export class Registry {
     const e = this.entries.get(id);
     const { r } = e ? this.resolve(e) : {};
     if (!e || !r) throw new ProviderError('auth', id, e ? "add this provider's key first" : `no provider called "${id}"`);
-    const models = await listModels(r, AbortSignal.timeout(10_000));
+    const op = this.ops?.start({ kind: 'provider', title: `List the models of ${r.name}`, step: `asking ${r.name} which models it serves`, root: true });
+    let models: string[];
+    try {
+      models = await listModels(r, AbortSignal.timeout(10_000));
+      op?.end('ok');
+    } catch (e) {
+      op?.end('failed', String((e as Error)?.message ?? e));
+      throw e;
+    }
     return { models, current: r.model, auto: !!r.autoModel, overridden: !!this.modelOverride(e.plugin) };
   }
 
@@ -250,15 +261,34 @@ export class Registry {
 
   /** One completion with failover down the priority list. Only throws ProviderError('unknown'|last error) when all fail. */
   async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}, prefer?: number, only?: string): Promise<{ message: ChatMessage; provider: string }> {
-    let last: ProviderError | undefined;
     let order = only ? this.usable().filter((p) => p.id === only) : this.usable();
     // `prefer` rotates the start so different agents are served by different models when several are available.
     if (prefer !== undefined && order.length > 1) {
       const k = prefer % order.length;
       order = [...order.slice(k), ...order.slice(0, k)];
     }
+    // Shown live on the Activity page, nested under whatever asked (a scout, a task, a goal).
+    const op = this.ops?.start({ kind: 'provider', title: 'Ask a model', step: order.length ? `waiting for ${order[0]!.name} (${order[0]!.model})` : 'no provider available', ...(order.length > 1 ? { detail: `${order.length} providers to try in turn` } : {}) });
+    try {
+      const res = await this.chatIn(order, messages, tools, signal, onNote, (s) => op?.step(s));
+      op?.end('ok', `answered by ${res.provider}`);
+      return res;
+    } catch (e) {
+      op?.end((e as ProviderError)?.kind === 'aborted' ? 'cancelled' : 'failed', String((e as Error)?.message ?? e));
+      throw e;
+    }
+  }
+
+  private async chatIn(order: Resolved[], messages: ChatMessage[], tools: unknown[], signal: AbortSignal, note: (s: string) => void, step: (s: string) => void): Promise<{ message: ChatMessage; provider: string }> {
+    let last: ProviderError | undefined;
+    // Failover notes go to the caller's log and also become the live step.
+    const onNote = (s: string) => {
+      note(s);
+      step(s);
+    };
     for (const p of order) {
       const t0 = Date.now();
+      step(`waiting for ${p.name} (${p.model})`);
       this.record(p.id, (h) => h.calls++);
       try {
         const usage: { tokensIn?: number; tokensOut?: number; quota?: QuotaWindow[] } = {};
@@ -309,7 +339,21 @@ export class Registry {
 
   /** Liveness-check one provider (or all). Measured results land in health. */
   async probe(id?: string): Promise<void> {
-    const targets = [...this.entries.values()].filter((e) => (!id || e.plugin.id === id) && !this.disabled.includes(e.plugin.id));
+    const targets = [...this.entries.values()].filter((e) => (!id || e.plugin.id === id) && !this.disabled.includes(e.plugin.id) && this.resolve(e).r);
+    if (!targets.length) return;
+    const waiting = new Set(targets.map((e) => e.plugin.name));
+    const left = () => `waiting for ${[...waiting].slice(0, 4).join(', ')}${waiting.size > 4 ? ` and ${waiting.size - 4} more` : ''}`;
+    const op = this.ops?.start({ kind: 'probe', title: id ? `Check ${targets[0]!.plugin.name}` : 'Check the model providers', step: left(), detail: `${targets.length} provider${targets.length === 1 ? '' : 's'}`, root: true });
+    try {
+      await this.probeAll(targets, () => {
+        op?.step(left());
+      }, waiting);
+    } finally {
+      op?.end('ok');
+    }
+  }
+
+  private async probeAll(targets: Entry[], tick: () => void, waiting: Set<string>) {
     await Promise.all(
       targets.map(async (e) => {
         const { r } = this.resolve(e);
@@ -329,6 +373,9 @@ export class Registry {
           const err = x instanceof ProviderError ? x : new ProviderError('unknown', e.plugin.id, String((x as Error)?.message ?? x));
           this.fail(e.plugin.id, err);
           this.record(e.plugin.id, (h) => (h.checkedAt = Date.now()));
+        } finally {
+          waiting.delete(e.plugin.name);
+          if (waiting.size) tick();
         }
       }),
     );

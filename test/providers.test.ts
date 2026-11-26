@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { extractJson, extractList } from '../src/brain.ts';
 import { tomlValue } from '../src/engines.ts';
+import { builtin } from '../src/providers/builtin.ts';
 import { chat, ping } from '../src/providers/client.ts';
+import { Ops } from '../src/ops.ts';
 import { Registry } from '../src/providers/registry.ts';
 import { ProviderError, type Resolved } from '../src/providers/types.ts';
 import { scanDiff } from '../src/attempt.ts';
@@ -233,6 +235,62 @@ describe('registry.chat failover', () => {
     const usable = reg.usable().map((r) => r.id);
     assert.ok(!usable.includes('fake'), 'held provider must not be usable');
     assert.ok(usable.includes('fake2'));
+  });
+});
+
+describe('registry calls on the Activity page', () => {
+  test('a model call is listed while it waits, nested under the work that asked, and ends with who answered', async () => {
+    const home = makeHome({
+      'test.mjs': plugin({ id: 'fake', name: 'Fake', vars: [], keyless: true, baseUrl: url('rate'), model: 'm', priority: 1 }),
+      'second.mjs': plugin({ id: 'fake2', name: 'Fake 2', vars: [], keyless: true, baseUrl: url('ok'), model: 'm', priority: 2 }),
+    });
+    const reg = new Registry(home);
+    await reg.load();
+    const ops = (reg.ops = new Ops());
+    const steps: string[] = [];
+    ops.on('change', () => {
+      const call = ops.list().find((o) => o.kind === 'provider');
+      if (call && steps.at(-1) !== call.step) steps.push(call.step);
+    });
+    await ops.run({ kind: 'scout', title: 'Scout for ideas', project: 'Hexalt', step: 'proposing' }, async (scout) => {
+      await reg.chat(msgs, [], new AbortController().signal);
+      const [done] = ops.recent();
+      assert.equal(done!.kind, 'provider');
+      assert.equal(done!.parent, scout.id);
+      assert.equal(done!.project, 'Hexalt');
+      assert.equal(done!.outcome, 'ok');
+      assert.equal(done!.note, 'answered by fake2');
+    });
+    assert.equal(steps[0], 'waiting for Fake (m)');
+    assert.ok(steps.some((s) => s.startsWith('fake: rate_limit')), steps.join(' | '));
+    assert.ok(steps.includes('waiting for Fake 2 (m)'), steps.join(' | '));
+  });
+
+  test('a call that hangs stays listed until it is aborted, then ends as cancelled', async () => {
+    const home = makeHome({ 'test.mjs': plugin({ id: 'slow', name: 'Slow', vars: [], keyless: true, baseUrl: url('hang'), model: 'm', priority: 1 }) });
+    const reg = new Registry(home, builtin.map((b) => b.id));
+    await reg.load();
+    const ops = (reg.ops = new Ops());
+    const ac = new AbortController();
+    const call = reg.chat(msgs, [], ac.signal).catch((e) => e);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(ops.list().map((o) => [o.kind, o.step]), [['provider', 'waiting for Slow (m)']]);
+    ac.abort();
+    await call;
+    assert.deepEqual(ops.list(), []);
+    assert.equal(ops.recent()[0]!.outcome, 'cancelled');
+  });
+
+  test('a probe is listed with the providers it still waits for', async () => {
+    const home = makeHome({ 'test.mjs': plugin({ id: 'okp', name: 'Okay', vars: [], keyless: true, baseUrl: url('ok'), model: 'm', priority: 1 }) });
+    const reg = new Registry(home, builtin.map((b) => b.id));
+    await reg.load();
+    const ops = (reg.ops = new Ops());
+    const seen: string[] = [];
+    ops.on('change', () => seen.push(...ops.list().map((o) => `${o.title}: ${o.step}`)));
+    await reg.probe();
+    assert.equal(seen[0], 'Check the model providers: waiting for Okay');
+    assert.equal(ops.recent()[0]!.kind, 'probe');
   });
 });
 

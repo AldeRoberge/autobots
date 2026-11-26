@@ -121,7 +121,7 @@ export async function askAssistant(r: Runner, t: Task, turns: ChatTurn[], signal
   const history = turns.slice(-12).map((m) => ({ role: m.role, content: tail(m.content, 4000) }));
   if (!history.length || history.at(-1)!.role !== 'user') throw new Error('say what you want to ask');
   const messages: ChatMessage[] = [{ role: 'system', content: `${SYSTEM}\n\n${taskContext(r, t)}` }, ...history];
-  const { message, provider } = await r.registry.chat(messages, [], signal);
+  const { message, provider } = await r.ops.run({ kind: 'assistant', title: 'Answer a question about a task', project: t.repo, task: t.id, step: 'asking a model', root: true }, () => r.registry.chat(messages, [], signal));
   const { reply, actions } = parse(message.content ?? '');
   return { reply: reply || 'No answer came back. Try again.', actions: validActions(r, t, actions), provider };
 }
