@@ -703,11 +703,12 @@ function ideasView() {
 
 /**
  * How each engine is shown. The id stays what config and retries use; this is only the label.
- * `api` and `bionic` are both autobots' own agent loop (file tools, code search, tests); they differ in which models they call.
+ * `api`, `lmlink` and `bionic` are all autobots' own agent loop (file tools, code search, tests); they differ in which models they call.
  */
 const ENGINES = {
   claude: { icon: '✳️', name: 'Claude Code', what: 'Anthropic’s CLI on this computer' },
   codex: { icon: '📘', name: 'Codex', what: 'OpenAI’s CLI on this computer' },
+  lmlink: { icon: '🔗', name: 'LM Link', what: 'built-in agent on the 4090’s model, through Bionic and LM Link' },
   bionic: { icon: '🖥️', name: 'Bionic', what: 'built-in agent on this computer’s own model' },
   api: { icon: '🌐', name: 'Autobots agent', what: 'built-in agent on the model providers below' },
 };
@@ -715,7 +716,7 @@ const engineInfo = (id) => ENGINES[id] || { icon: '🛠️', name: id ? id[0].to
 const engineName = (id) => engineInfo(id).name;
 const cap = (t) => (t ? t[0].toUpperCase() + t.slice(1) : t);
 
-const PROVIDER_ICONS = { bionic: '🖥️', groq: '⚡', cerebras: '🧠', nvidia: '🟩', gemini: '✨', mistral: '🌬️', zai: '🔷',openrouter: '🔀', cloudflare: '☁️', deepseek: '🐋', github: '🐙' };
+const PROVIDER_ICONS = { lmlink: '🔗', bionic: '🖥️', groq: '⚡', cerebras: '🧠', nvidia: '🟩', gemini: '✨', mistral: '🌬️', zai: '🔷',openrouter: '🔀', cloudflare: '☁️', deepseek: '🐋', github: '🐙' };
 
 /** Tiny inline-SVG line chart. `vals` may hold nulls (gaps). Built with DOM calls only. */
 function sparkline(vals, title, opts = {}) {
@@ -929,6 +930,10 @@ function engineReadyDetail(e) {
     const first = ps.slice(0, 3).map((p) => h('span', { class: 'eng-p' }, h('span', { 'aria-hidden': 'true' }, PROVIDER_ICONS[p.id] || '🔌'), ' ', short(p)));
     const chain = first.flatMap((x, i) => (i ? [h('span', { class: 'eng-arrow', 'aria-label': 'then' }, '→'), x] : [x]));
     return h('span', { class: 'eng-chain', title: 'Tries these in order and moves to the next when one is limited or failing' }, 'tries ', ...chain, ps.length > 3 ? h('span', { class: 'muted' }, `+${ps.length - 3} more`) : null);
+  }
+  if (e.name === 'lmlink') {
+    const b = S.providers.find((p) => p.id === 'lmlink');
+    return b ? h('span', null, 'runs ', h('span', { class: 'mono' }, b.model), ' on the linked 4090, no limits') : null;
   }
   if (e.name === 'bionic') {
     const b = S.providers.find((p) => p.id === 'bionic');

@@ -150,7 +150,8 @@ export class Registry {
       else missing.push(v);
     }
     if (missing.length && !p.keyless) return { missing };
-    const baseUrl = ((p.urlVar && this.varOf(p.id, p.urlVar)) || p.baseUrl).replace(/\{(\w+)\}/g, (_, k: string) => vals[k] ?? '');
+    const urlOverride = [p.urlVar ?? []].flat().map((v) => this.varOf(p.id, v)).find(Boolean);
+    const baseUrl = (urlOverride || p.baseUrl).replace(/\{(\w+)\}/g, (_, k: string) => vals[k] ?? '');
     const modelOverride = this.modelOverride(p);
     const r: Resolved = {
       id: p.id,
