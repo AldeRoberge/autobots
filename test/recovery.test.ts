@@ -29,18 +29,18 @@ describe('staging', () => {
       mkdirSync(join(dir, 'dist'));
       writeFileSync(join(dir, 'dist', 'out.js'), 'built\n');
       writeFileSync(join(dir, 'debug.log'), 'noise\n');
-      // The engine's real work, including a name with pathspec magic characters.
+      // The engine's real work, including a name with glob characters (valid on Windows too).
       writeFileSync(join(dir, 'keep.txt'), 'changed\n');
       rmSync(join(dir, 'gone.txt'));
-      writeFileSync(join(dir, 'a*b [x].txt'), 'new\n');
+      writeFileSync(join(dir, 'new [x].txt'), 'new\n');
       mkdirSync(join(dir, 'src'));
       writeFileSync(join(dir, 'src', 'new.ts'), 'export {};\n');
       writeFileSync(join(dir, 'TASKS.md'), '- [x] something\n');
 
-      assert.deepEqual((await changedPaths(dir)).sort(), ['a*b [x].txt', 'gone.txt', 'keep.txt', 'src/new.ts']);
+      assert.deepEqual((await changedPaths(dir)).sort(), ['gone.txt', 'keep.txt', 'new [x].txt', 'src/new.ts']);
       assert.equal(await stageChanges(dir), 4);
       const staged = git(dir, 'diff', '--cached', '--name-status').split('\n').sort();
-      assert.deepEqual(staged, ['A\ta*b [x].txt', 'A\tsrc/new.ts', 'D\tgone.txt', 'M\tkeep.txt']);
+      assert.deepEqual(staged, ['A\tnew [x].txt', 'A\tsrc/new.ts', 'D\tgone.txt', 'M\tkeep.txt']);
     } finally {
       rmSync(join(dir, 'node_modules'), { force: true });
       rmSync(dir, { recursive: true, force: true });
