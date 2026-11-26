@@ -11,17 +11,10 @@ export interface ProviderPlugin {
   keyless?: boolean;
   /** OpenAI-compatible base URL. `{VAR}` placeholders are filled from vars. */
   baseUrl: string;
-  /** Optional env / keys.json var that overrides `baseUrl` when set (e.g. a custom host or port). */
-  urlVar?: string;
+  /** Optional env / keys.json var that overrides `baseUrl` when set (e.g. a custom host or port). With a list, the first one set wins. */
+  urlVar?: string | string[];
   /** Optional env / keys.json var that overrides `model` when set (e.g. BIONIC_MODEL). */
   modelVar?: string;
-  /**
-   * Settings (env / keys.json vars) that must be set before the provider is used, even when `keyless`.
-   * Unlike `vars` they are never sent as the bearer token. E.g. LMLINK_MODEL: which remote model to ask for.
-   */
-  needs?: string[];
-  /** Optional env / keys.json var sent as the bearer token when set, for keyless servers that can be locked with one. */
-  tokenVar?: string;
   /** Ask the server (GET /models) which model is loaded and use that, unless a `modelVar` override is set. For local servers. */
   autoModel?: boolean;
   /** Model used for coding tasks. */

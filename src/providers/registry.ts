@@ -148,11 +148,8 @@ export class Registry {
       else missing.push(v);
     }
     if (missing.length && !p.keyless) return { missing };
-    // Required settings (not credentials): without them the provider cannot run, keyless or not.
-    // A model picked in the UI (keys.json `model`) satisfies the model setting.
-    const needed = (p.needs ?? []).filter((v) => !this.varOf(p.id, v) && !(v === p.modelVar && this.modelOverride(p)));
-    if (needed.length) return { missing: [...missing, ...needed] };
-    const baseUrl = ((p.urlVar && this.varOf(p.id, p.urlVar)) || p.baseUrl).replace(/\{(\w+)\}/g, (_, k: string) => vals[k] ?? '');
+    const urlOverride = [p.urlVar ?? []].flat().map((v) => this.varOf(p.id, v)).find(Boolean);
+    const baseUrl = (urlOverride || p.baseUrl).replace(/\{(\w+)\}/g, (_, k: string) => vals[k] ?? '');
     const modelOverride = this.modelOverride(p);
     const r: Resolved = {
       id: p.id,
@@ -161,7 +158,7 @@ export class Registry {
       model: modelOverride || p.model,
       ...(!modelOverride && p.autoModel ? { autoModel: true } : {}),
       ...(p.fallbackModels?.length ? { fallbackModels: p.fallbackModels } : {}),
-      key: p.vars[0] ? (vals[p.vars[0]] ?? '') : (p.tokenVar && this.varOf(p.id, p.tokenVar)) || '',
+      key: p.vars[0] ? (vals[p.vars[0]] ?? '') : '',
       priority: p.priority ?? 50,
       ...(p.limits ? { limits: p.limits } : {}),
       ...(p.signup ? { signup: p.signup } : {}),
@@ -175,7 +172,6 @@ export class Registry {
   private status(e: Entry, missing: string[]): Health['status'] {
     if (this.disabled.includes(e.plugin.id)) return 'disabled';
     if (missing.length && !e.plugin.keyless) return 'no-key';
-    if (e.plugin.needs?.some((v) => missing.includes(v))) return 'no-key';
     return e.health.status === 'no-key' || e.health.status === 'disabled' ? 'unchecked' : e.health.status;
   }
 
@@ -216,7 +212,7 @@ export class Registry {
     const v = this.list().find((p) => p.id === id);
     if (!v) return `provider ${id} is not installed`;
     if (v.health.status === 'disabled') return `${v.name} is disabled`;
-    if (v.health.status === 'no-key') return v.missing.length ? `${v.name} needs ${v.missing.join(', ')} in data/keys.json or env` : `${v.name} has no key`;
+    if (v.health.status === 'no-key') return `${v.name} has no key`;
     return `${v.name} is paused after errors (see Providers)`;
   }
 

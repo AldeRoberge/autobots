@@ -8,13 +8,13 @@ import { loadConfig } from '../src/config.ts';
 import { buildEngines } from '../src/engines.ts';
 import { Registry } from '../src/providers/registry.ts';
 
-// A stand-in for LM Studio's server with an LM Link device attached: lists models and answers chats,
-// recording what each request asked for so the test can check the model and token that were sent.
+// A stand-in for Bionic's local model API, which answers for every computer joined by LM Link: lists models and answers chats,
+// recording what each request asked for so the test can check the model and headers that were sent.
 let server: http.Server;
 let base = '';
 const seen: { url: string; model?: string; auth?: string }[] = [];
 
-const VARS = ['LMLINK_BASE_URL', 'LMLINK_MODEL', 'LMLINK_API_KEY'];
+const VARS = ['LMLINK_BASE_URL', 'LMLINK_MODEL', 'BIONIC_BASE_URL', 'BIONIC_MODEL'];
 const savedEnv = Object.fromEntries(VARS.map((k) => [k, process.env[k]]));
 const homes: string[] = [];
 
@@ -66,62 +66,64 @@ async function registry(keys?: unknown): Promise<Registry> {
 
 const sig = () => new AbortController().signal;
 
-test('lmlink is built in, but stays off until LMLINK_MODEL names the 4090 model', async () => {
+test('lmlink defaults to Bionic\'s server and the 4090 model, with nothing to configure', async () => {
   const reg = await registry();
-  const v = reg.list().find((p) => p.id === 'lmlink');
-  assert.ok(v, 'lmlink provider is registered');
-  assert.equal(v.health.status, 'no-key');
-  assert.deepEqual(v.missing, ['LMLINK_MODEL']);
-  assert.ok(!reg.usable().some((p) => p.id === 'lmlink'));
-  assert.match(reg.unavailableFor('lmlink') ?? '', /needs LMLINK_MODEL/);
-});
-
-test('defaults to the local LM Studio server, which forwards to the linked device', async () => {
-  const reg = await registry({ lmlink: { vars: { LMLINK_MODEL: 'qwen3-coder-30b' } } });
   const p = reg.usable().find((x) => x.id === 'lmlink');
-  assert.ok(p);
-  assert.equal(p.baseUrl, 'http://localhost:1234/v1');
-  assert.equal(p.model, 'qwen3-coder-30b');
-  assert.equal(p.key, '');
-  assert.ok(!p.autoModel, 'never guesses the model from whatever is loaded locally');
+  const b = reg.usable().find((x) => x.id === 'bionic');
+  assert.ok(p && b, 'both providers are usable out of the box');
+  assert.equal(p.baseUrl, b.baseUrl, 'same Bionic server as the bionic provider');
+  assert.equal(p.baseUrl, 'http://localhost:1235/v1');
+  assert.equal(p.model, 'qwen/qwen3.8-27b');
+  assert.ok(!p.autoModel, 'never takes whatever model this computer has loaded');
+  assert.ok(p.priority < b.priority, 'the 4090 is tried before the local model');
 });
 
-test('chats with the configured model at the configured endpoint, sending the optional token', async () => {
-  const reg = await registry({ lmlink: { vars: { LMLINK_BASE_URL: base, LMLINK_MODEL: 'qwen3-coder-30b', LMLINK_API_KEY: 'tok-123' } } });
+test('BIONIC_BASE_URL moves lmlink too; LMLINK_BASE_URL wins over it', async () => {
+  process.env.BIONIC_BASE_URL = base;
+  try {
+    let reg = await registry();
+    assert.equal(reg.usable().find((x) => x.id === 'lmlink')?.baseUrl, base);
+    reg = await registry({ lmlink: { vars: { LMLINK_BASE_URL: 'http://127.0.0.1:9/v1' } } });
+    assert.equal(reg.usable().find((x) => x.id === 'lmlink')?.baseUrl, 'http://127.0.0.1:9/v1');
+  } finally {
+    delete process.env.BIONIC_BASE_URL;
+  }
+});
+
+test('chats through Bionic asking for the 4090 model, with no auth header', async () => {
+  const reg = await registry({ lmlink: { vars: { LMLINK_BASE_URL: base } } });
   const { message, provider } = await reg.chat([{ role: 'user', content: 'hi' }], [], sig(), undefined, undefined, 'lmlink');
   assert.equal(provider, 'lmlink');
-  assert.equal(message.content, 'from qwen3-coder-30b');
-  assert.deepEqual(seen, [{ url: '/v1/chat/completions', model: 'qwen3-coder-30b', auth: 'Bearer tok-123' }]);
+  assert.equal(message.content, 'from qwen/qwen3.8-27b');
+  assert.deepEqual(seen, [{ url: '/v1/chat/completions', model: 'qwen/qwen3.8-27b' }]);
 });
 
-test('environment variables override keys.json, and no token means no auth header', async () => {
-  process.env.LMLINK_BASE_URL = base;
+test('LMLINK_MODEL in the environment overrides keys.json and the default', async () => {
   process.env.LMLINK_MODEL = 'env-model';
   try {
-    const reg = await registry({ lmlink: { vars: { LMLINK_BASE_URL: 'http://nowhere.invalid/v1', LMLINK_MODEL: 'file-model' } } });
+    const reg = await registry({ lmlink: { vars: { LMLINK_BASE_URL: base, LMLINK_MODEL: 'file-model' } } });
     const { message } = await reg.chat([{ role: 'user', content: 'hi' }], [], sig(), undefined, undefined, 'lmlink');
     assert.equal(message.content, 'from env-model');
-    assert.equal(seen[0]?.auth, undefined);
   } finally {
-    delete process.env.LMLINK_BASE_URL;
     delete process.env.LMLINK_MODEL;
   }
 });
 
-test('a model picked in the dashboard also turns it on', async () => {
+test('a model picked in the dashboard is used, from the list Bionic serves', async () => {
   const reg = await registry({ lmlink: { vars: { LMLINK_BASE_URL: base }, model: 'qwen3-coder-30b' } });
-  assert.ok(reg.usable().some((p) => p.id === 'lmlink'));
+  assert.equal(reg.usable().find((x) => x.id === 'lmlink')?.model, 'qwen3-coder-30b');
   assert.deepEqual((await reg.models('lmlink')).models, ['local-small', 'qwen3-coder-30b']);
 });
 
 test('the lmlink engine is in the default order and is pinned to the lmlink provider', async () => {
   const cfg = loadConfig(home());
   assert.deepEqual(cfg.engines.order, ['claude', 'codex', 'lmlink', 'bionic', 'api']);
-
-  const off = buildEngines(cfg, await registry()).get('lmlink');
-  assert.ok(off);
-  assert.match(off.unavailable() ?? '', /needs LMLINK_MODEL/);
-
-  const on = buildEngines(cfg, await registry({ lmlink: { vars: { LMLINK_BASE_URL: base, LMLINK_MODEL: 'qwen3-coder-30b' } } })).get('lmlink');
-  assert.equal(on?.unavailable(), null);
+  const engine = buildEngines(cfg, await registry({ lmlink: { vars: { LMLINK_BASE_URL: base } } })).get('lmlink');
+  assert.equal(engine?.unavailable(), null);
+  const off = buildEngines(cfg, await (async () => {
+    const r = new Registry(home(), ['lmlink']);
+    await r.load();
+    return r;
+  })()).get('lmlink');
+  assert.match(off?.unavailable() ?? '', /disabled/);
 });

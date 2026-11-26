@@ -16,18 +16,17 @@ export const builtin: ProviderPlugin[] = [
     limits: 'none (your hardware)',
   },
   {
-    // LM Studio's LM Link: a model on another of your machines (the 4090 box), reached through this computer's
-    // LM Studio server, which forwards the request over the link. Off until LMLINK_MODEL names the remote model.
+    // The 4090's model, reached through Bionic. LM Link joins the computers and Bionic's local API answers for
+    // all of them, so this is the same server as `bionic`, pinned to the model that runs on the 4090 instead of
+    // whatever happens to be loaded here. Uses BIONIC_BASE_URL too, so one setting moves both.
     id: 'lmlink',
-    name: 'LM Link (4090)',
+    name: 'LM Link (4090, via Bionic)',
     vars: [],
     keyless: true,
-    needs: ['LMLINK_MODEL'],
-    tokenVar: 'LMLINK_API_KEY',
-    baseUrl: 'http://localhost:1234/v1',
-    urlVar: 'LMLINK_BASE_URL',
+    baseUrl: 'http://localhost:1235/v1',
+    urlVar: ['LMLINK_BASE_URL', 'BIONIC_BASE_URL'],
     modelVar: 'LMLINK_MODEL',
-    model: '',
+    model: 'qwen/qwen3.8-27b',
     priority: 8,
     limits: 'none (your 4090)',
   },

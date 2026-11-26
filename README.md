@@ -79,29 +79,28 @@ Then every persona scores each remaining proposal it did not write on value, ris
 
 ## Providers
 
-Providers are OpenAI-compatible chat endpoints. The registry tries usable providers in priority order (lower runs first), and fails over on any error. A provider that fails is held for a time chosen by its error kind. `lmlink` at priority 8 is the 4090 over LM Link (once configured), `bionic` at priority 10 is the local model; hosted free tiers follow.
+Providers are OpenAI-compatible chat endpoints. The registry tries usable providers in priority order (lower runs first), and fails over on any error. A provider that fails is held for a time chosen by its error kind. `lmlink` at priority 8 is the 4090's model through Bionic and LM Link, `bionic` at priority 10 is the local model; hosted free tiers follow.
 
 Built-in providers: `lmlink` (see below), `bionic` (keyless, `http://localhost:1235/v1` by default; override with the `BIONIC_BASE_URL` env var or `vars.BIONIC_BASE_URL` for `bionic` in `data/keys.json`; it uses whichever model the local server has loaded, or the one you name with `BIONIC_MODEL`), `groq`, `cerebras`, `nvidia`, `gemini`, `mistral`, `zai`, `openrouter`, `cloudflare`, `deepseek`, `sambanova`, `vercel`, `llm7`.
 
 ### LM Link (the 4090)
 
-`lmlink` calls a model that runs on another of your machines (the 4090 box) through [LM Studio's LM Link](https://lmstudio.ai/docs/lmlink). LM Link makes the remote model answer on this computer's own LM Studio server, so autobots talks to `http://localhost:1234/v1` and LM Studio forwards the request over the link. There is a matching `lmlink` engine, which runs autobots' agent loop on that model only (like `bionic` does for the local model); it comes before `bionic` in the default engine order.
+`lmlink` runs the model on the 4090 computer through Bionic. LM Link joins your computers, and Bionic's local model API (Settings > Local Model API > Local API Server) answers for all of them, so `lmlink` talks to the same Bionic server as `bionic` (`http://localhost:1235/v1`). The difference is the model: `bionic` uses whatever this computer has loaded, while `lmlink` always asks for the 4090's model, and Bionic routes the request over LM Link. There is a matching `lmlink` engine, which runs autobots' agent loop on that model only. It comes before `bionic` in the default engine order.
 
-It stays off until you name the model. Set these in `.env`, the environment, or `data/keys.json`:
+Nothing needs to be set if the defaults match. To change them, use `.env`, the environment, or `data/keys.json`:
 
-| variable | required | default | what it is |
-| --- | --- | --- | --- |
-| `LMLINK_MODEL` | yes | none | the model key on the 4090, as LM Studio shows it (e.g. from `lms ls` on that machine) |
-| `LMLINK_BASE_URL` | no | `http://localhost:1234/v1` | the OpenAI-compatible endpoint; change it if your LM Studio server uses another port or you reach the 4090 box directly |
-| `LMLINK_API_KEY` | no | none | sent as a bearer token, if you turned on API tokens in LM Studio |
+| variable | default | what it is |
+| --- | --- | --- |
+| `LMLINK_MODEL` | `qwen/qwen3.8-27b` | the model on the 4090, as Bionic lists it at `/v1/models` |
+| `LMLINK_BASE_URL` | `BIONIC_BASE_URL`, else `http://localhost:1235/v1` | Bionic's OpenAI-compatible endpoint |
 
 ```json
 {
-  "lmlink": { "vars": { "LMLINK_MODEL": "qwen3-coder-30b", "LMLINK_BASE_URL": "http://localhost:1234/v1" } }
+  "lmlink": { "vars": { "LMLINK_MODEL": "qwen/qwen3.8-27b" } }
 }
 ```
 
-The model is never guessed from what the server lists, because the local server lists this computer's models too. Picking a model for LM Link in the dashboard also works once `LMLINK_BASE_URL` points at a reachable server. If you already have `engines.order` in `data/config.json`, add `"lmlink"` to it to use the engine.
+You can also pick the model from the dashboard. If your `data/config.json` already sets `engines.order`, add `"lmlink"` to it to use the engine.
 
 ### Giving a provider its key
 
