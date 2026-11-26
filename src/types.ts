@@ -146,6 +146,8 @@ export interface Repo {
   path: string;
   defaultBranch: string;
   hasOrigin: boolean;
+  /** "owner/repo" parsed from the origin URL, for display. Empty when there is no origin. */
+  remote?: string;
   github: boolean;
   deliver: Deliver;
   verify?: string[];

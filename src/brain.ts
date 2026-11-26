@@ -127,9 +127,61 @@ interface Review {
   comment: string;
 }
 
+/** What one scout persona is doing right now, for the dashboard. */
+export interface ScoutAgentLive {
+  name: string;
+  state: 'idle' | 'working' | 'done' | 'failed';
+  doing: string;
+  since: number;
+  provider?: string;
+}
+export interface ScoutLive {
+  /** Repo being scouted, or null when idle. */
+  repo: string | null;
+  stage: 'idle' | 'reading' | 'proposing' | 'reviewing' | 'picking';
+  since: number;
+  /** Why no pass is running, when idle. */
+  waiting?: string;
+  agents: ScoutAgentLive[];
+}
+
 export class Council {
   private busy = false;
   private lastRun = 0;
+  private cur: { repo: string; stage: ScoutLive['stage']; since: number } | null = null;
+  private agents = new Map<string, ScoutAgentLive>(PERSONAS.map((p) => [p.name, { name: p.name, state: 'idle', doing: 'waiting for the next pass', since: now() }]));
+  private set(name: string, state: ScoutAgentLive['state'], doing: string, provider?: string) {
+    this.agents.set(name, { name, state, doing, since: now(), ...(provider ? { provider } : {}) });
+  }
+  private stage(repo: string, stage: ScoutLive['stage']) {
+    this.cur = { repo, stage, since: now() };
+  }
+
+  /** Live view of the scouts: what each persona is doing, or why none is running. */
+  live(): ScoutLive {
+    const agents = [...this.agents.values()];
+    if (this.cur) return { repo: this.cur.repo, stage: this.cur.stage, since: this.cur.since, agents };
+    return { repo: null, stage: 'idle', since: this.lastRun, waiting: this.waiting(), agents };
+  }
+
+  /** The reason maybe() would not start a pass right now, in plain words. */
+  private waiting(): string {
+    const { r } = this;
+    const sc = r.cfg.scout;
+    if (!r.store.state.scouting) return 'Scouts are paused.';
+    if (r.store.state.paused) return 'All work is paused.';
+    if (r.registry.unavailable()) return 'Waiting for a working model provider.';
+    const day = now() - 86_400_000;
+    if (r.store.state.tasks.filter((t) => t.source === 'scout' && t.created > day).length >= sc.maxPerDay) return `Daily limit reached (${sc.maxPerDay} scout tasks in 24 hours).`;
+    const gap = this.lastRun + sc.gapMin * 60_000 - now();
+    if (gap > 0) return `Resting; next pass in about ${Math.ceil(gap / 60_000)} min.`;
+    const open = (name: string) => r.store.state.tasks.some((t) => t.repo === name && ['queued', 'running', 'inbox'].includes(t.status) && t.source === 'scout');
+    const eligible = r.repos.filter((x) => r.cfg.repos[x.name]?.scout !== false && !open(x.name));
+    if (!eligible.length) return 'Every project already has an open scout task.';
+    const next = Math.min(...eligible.map((x) => (r.store.state.scoutedAt[x.name] ?? 0) + sc.repoHours * 3_600_000));
+    if (next > now()) return `Every project was scouted recently; next one due in about ${Math.ceil((next - now()) / 60_000)} min.`;
+    return 'Starting shortly.';
+  }
   private r: Runner;
   constructor(r: Runner) {
     this.r = r;
@@ -157,29 +209,37 @@ export class Council {
       .finally(() => {
         r.store.mutate((s) => void (s.scoutedAt[repo.name] = now()));
         this.busy = false;
+        this.cur = null;
       });
   }
 
   async scout(repo: Repo, signal = new AbortController().signal): Promise<Idea | null> {
     const { r } = this;
     r.log.add('info', `scouts are reading ${repo.name}`);
+    this.stage(repo.name, 'reading');
+    for (const pe of PERSONAS) this.set(pe.name, 'working', `reading ${repo.name}`);
     const ctx = await repoContext(repo);
+    this.stage(repo.name, 'proposing');
     const known = [...r.store.state.ideas.filter((i) => i.repo === repo.name).map((i) => i.title), ...r.store.state.tasks.filter((t) => t.repo === repo.name).map((t) => t.title)].slice(-25);
 
     // 1. propose
     const proposals: { by: number; p: Proposal }[] = [];
     await Promise.all(
       PERSONAS.map(async (pe, i) => {
+        this.set(pe.name, 'working', `looking for ${pe.name === 'Bug hunter' ? 'bugs' : pe.name === 'Maintainer' ? 'upkeep work' : 'improvements'} in ${repo.name}`);
         try {
-          const { text } = await ask(
+          const { text, provider } = await ask(
             r,
             `You are the "${pe.name}" on a team that improves software repos. You look for ${pe.focus} Propose only changes a coding agent can finish in one sitting, that are safe, small and verifiable. Reply with JSON only.`,
             `${ctx}\n\nAlready done or proposed (do not repeat): ${known.join(' | ') || 'none'}\n\nReply: {"ideas":[{"title":"short imperative","prompt":"precise instructions for the coding agent","why":"one sentence"}]} with at most 2 ideas. {"ideas":[]} if nothing is clearly worth doing.`,
             signal,
             i,
           );
-          for (const p of extractJson<{ ideas: Proposal[] }>(text).ideas.slice(0, 2)) if (p.title && p.prompt) proposals.push({ by: i, p });
+          let n = 0;
+          for (const p of extractJson<{ ideas: Proposal[] }>(text).ideas.slice(0, 2)) if (p.title && p.prompt) (proposals.push({ by: i, p }), n++);
+          this.set(pe.name, 'done', n ? `proposed ${n} idea${n > 1 ? 's' : ''} for ${repo.name}` : `found nothing worth doing in ${repo.name}`, provider);
         } catch (e) {
+          this.set(pe.name, 'failed', `could not propose for ${repo.name}: ${oneLine(String((e as Error).message), 80)}`);
           r.log.add('warn', `${pe.name} could not propose: ${oneLine(String((e as Error).message), 100)}`);
         }
       }),
@@ -201,9 +261,12 @@ export class Council {
     r.store.mutate((s) => void s.ideas.unshift(...ideas));
 
     // 2. debate: every persona scores every idea it did not write
+    this.stage(repo.name, 'reviewing');
     const listing = ideas.map((x, i) => `#${i}: ${x.title}\n${oneLine(x.prompt, 400)}`).join('\n\n');
     await Promise.all(
       PERSONAS.map(async (pe, pi) => {
+        const mine = ideas.filter((x) => x.proposedBy !== pe.name).length;
+        this.set(pe.name, 'working', `reviewing ${mine} proposal${mine === 1 ? '' : 's'} for ${repo.name}`);
         try {
           const { text, provider } = await ask(
             r,
@@ -218,12 +281,15 @@ export class Council {
             const op: Opinion = { agent: pe.name, provider, text: oneLine(rv.comment ?? '', 200), value: clamp(rv.value), risk: clamp(rv.risk), effort: clamp(rv.effort) };
             r.store.mutate(() => void idea.opinions.push(op));
           }
+          this.set(pe.name, 'done', `reviewed proposals for ${repo.name}`, provider);
         } catch (e) {
+          this.set(pe.name, 'failed', `could not review for ${repo.name}: ${oneLine(String((e as Error).message), 80)}`);
           r.log.add('warn', `${pe.name} could not review: ${oneLine(String((e as Error).message), 100)}`);
         }
       }),
     );
 
+    this.stage(repo.name, 'picking');
     // 3. pick: reward value, punish risk harder than effort; refuse anything risky
     let best: Idea | null = null;
     for (const idea of ideas) {

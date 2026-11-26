@@ -70,3 +70,11 @@ test('which finds an executable on the given PATH and returns null when absent',
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('remoteSlug reads owner/repo from origin URLs', async () => {
+  const { remoteSlug } = await import('../src/discover.ts');
+  assert.equal(remoteSlug('https://github.com/AldeRoberge/autobots.git'), 'AldeRoberge/autobots');
+  assert.equal(remoteSlug('git@github.com:AldeRoberge/autobots.git'), 'AldeRoberge/autobots');
+  assert.equal(remoteSlug('https://gitlab.com/a/b/'), 'a/b');
+  assert.equal(remoteSlug(''), '');
+});
