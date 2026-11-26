@@ -1,0 +1,129 @@
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { Deliver } from './types.ts';
+
+export interface CustomEngine {
+  command: string;
+  args: string[];
+}
+export interface RepoConfig {
+  ignore?: boolean;
+  verify?: string[];
+  deliver?: Deliver;
+  engines?: string[];
+  ci?: boolean;
+}
+export interface Config {
+  home: string;
+  roots: string[];
+  deliver: Deliver;
+  concurrency: number;
+  perRepo: number;
+  maxAttempts: number;
+  engineTimeoutMs: number;
+  verifyTimeoutMs: number;
+  pollMs: number;
+  retryBlockedMin: number;
+  autoqueue: boolean;
+  ci: boolean;
+  port: number;
+  /** Name shown for this computer in every dashboard. */
+  name: string;
+  /** 127.0.0.1 by default. Anything else requires `token`. */
+  host: string;
+  /** One shared secret (env AUTOBOTS_TOKEN). The browser stores it once; there is no sign-in flow. */
+  token: string;
+  /** Other computers running autobots; their state is merged into this dashboard. */
+  peers: { name: string; url: string; token?: string }[];
+  /** Provider plugin ids to leave alone. */
+  disabledProviders: string[];
+  engines: { order: string[]; custom: Record<string, CustomEngine> };
+  repos: Record<string, RepoConfig>;
+}
+
+export const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+type Partialish = Partial<Omit<Config, 'engines'>> & {
+  engineTimeoutMinutes?: number;
+  verifyTimeoutMinutes?: number;
+  pollSeconds?: number;
+  engines?: Partial<Config['engines']>;
+};
+
+export function defaults(home: string): Config {
+  return {
+    home,
+    roots: [dirname(PROJECT_ROOT)],
+    deliver: 'merge',
+    concurrency: 3,
+    perRepo: 2,
+    maxAttempts: 2,
+    engineTimeoutMs: 20 * 60_000,
+    verifyTimeoutMs: 10 * 60_000,
+    pollMs: 5_000,
+    retryBlockedMin: 60,
+    autoqueue: true,
+    ci: true,
+    port: 4790,
+    name: hostname(),
+    host: '127.0.0.1',
+    token: process.env.AUTOBOTS_TOKEN ?? '',
+    peers: [],
+    disabledProviders: [],
+    engines: { order: ['claude', 'codex', 'api'], custom: {} },
+    repos: {},
+  };
+}
+
+/** Load `<home>/config.json` over the defaults. Bad values fall back to defaults. */
+export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT, 'data'), over: Partialish = {}): Config {
+  mkdirSync(home, { recursive: true });
+  const base = defaults(home);
+  let file: Partialish = {};
+  const p = join(home, 'config.json');
+  if (existsSync(p)) {
+    try {
+      file = JSON.parse(readFileSync(p, 'utf8'));
+    } catch (e) {
+      console.warn(`config.json ignored: ${(e as Error).message}`);
+    }
+  }
+  const m = { ...file, ...over };
+  const num = (v: unknown, d: number, min = 1) => (typeof v === 'number' && v >= min ? v : d);
+  return {
+    ...base,
+    roots: Array.isArray(m.roots) && m.roots.length ? m.roots.map((r) => resolve(r)) : base.roots,
+    deliver: m.deliver && ['merge', 'pr', 'branch'].includes(m.deliver) ? m.deliver : base.deliver,
+    concurrency: Math.min(num(m.concurrency, base.concurrency), 32),
+    perRepo: num(m.perRepo, base.perRepo),
+    maxAttempts: num(m.maxAttempts, base.maxAttempts),
+    engineTimeoutMs: num(m.engineTimeoutMinutes, 20) * 60_000,
+    verifyTimeoutMs: num(m.verifyTimeoutMinutes, 10) * 60_000,
+    pollMs: m.pollMs ?? num(m.pollSeconds, 5) * 1000,
+    retryBlockedMin: num(m.retryBlockedMin, base.retryBlockedMin, 0),
+    autoqueue: m.autoqueue ?? base.autoqueue,
+    ci: m.ci ?? base.ci,
+    port: num(m.port, base.port),
+    name: m.name || base.name,
+    host: m.host || base.host,
+    token: m.token || base.token,
+    peers: Array.isArray(m.peers) ? m.peers.filter((p) => p && p.url && p.name) : [],
+    disabledProviders: Array.isArray(m.disabledProviders) ? m.disabledProviders : [],
+    engines: {
+      order: m.engines?.order ?? base.engines.order,
+      custom: m.engines?.custom ?? {},
+    },
+    repos: m.repos ?? {},
+  };
+}
+
+/** Load KEY=VALUE pairs from `.env` into process.env (never overrides). */
+export function loadEnv(file = join(PROJECT_ROOT, '.env')) {
+  if (!existsSync(file)) return;
+  for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
+    if (m && m[1] && process.env[m[1]] === undefined) process.env[m[1]] = m[2]!.replace(/^["']|["']$/g, '');
+  }
+}

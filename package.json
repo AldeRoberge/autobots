@@ -1,0 +1,20 @@
+{
+  "name": "autobots",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A 24/7 runner that turns tasks into verified, delivered code changes across all your repos.",
+  "engines": { "node": ">=22.18" },
+  "bin": { "autobots": "src/cli.ts" },
+  "scripts": {
+    "up": "node src/cli.ts up",
+    "dev": "node --watch src/cli.ts up",
+    "doctor": "node src/cli.ts doctor",
+    "test": "node --test \"test/*.test.ts\"",
+    "typecheck": "tsc -p ."
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.9.0"
+  }
+}

@@ -1,0 +1,92 @@
+/**
+ * Provider plugin contract. A plugin is a plain object (default export of a .ts/.js file, or an array of them).
+ * Built-ins live in ./builtin.ts; your own go in `<data>/plugins/*.js` and are loaded at start.
+ */
+export interface ProviderPlugin {
+  /** Unique, lowercase, e.g. "groq". */
+  id: string;
+  name: string;
+  /** Env vars / keys.json vars that hold credentials. All must be present unless `keyless`. */
+  vars: string[];
+  keyless?: boolean;
+  /** OpenAI-compatible base URL. `{VAR}` placeholders are filled from vars. */
+  baseUrl: string;
+  /** Model used for coding tasks. */
+  model: string;
+  /** Lower runs first. Local = 10, free hosted = 50. */
+  priority?: number;
+  /** Human-readable limits, shown in the UI. */
+  limits?: string;
+  signup?: string;
+  /** Extra JSON merged into every chat request body (e.g. provider routing hints). */
+  extraBody?: Record<string, unknown>;
+  /** Extra headers. */
+  headers?: Record<string, string>;
+}
+
+export interface Resolved {
+  id: string;
+  name: string;
+  baseUrl: string;
+  model: string;
+  key: string;
+  priority: number;
+  limits?: string;
+  signup?: string;
+  extraBody?: Record<string, unknown>;
+  headers?: Record<string, string>;
+}
+
+export type ErrorKind =
+  | 'auth' // 401/403: key invalid or revoked; do not retry until the key changes
+  | 'rate_limit' // 429: retry after a pause
+  | 'quota' // out of free credits for the period
+  | 'timeout'
+  | 'network'
+  | 'server' // 5xx
+  | 'bad_request' // 400/404/422: our request or model id is wrong
+  | 'aborted'
+  | 'unknown';
+
+/** Every failure from a provider is one of these, so callers branch on `kind`, never on strings. */
+export class ProviderError extends Error {
+  readonly kind: ErrorKind;
+  readonly provider: string;
+  readonly status?: number;
+  readonly retryAfterMs?: number;
+  constructor(kind: ErrorKind, provider: string, message: string, extra: { status?: number; retryAfterMs?: number } = {}) {
+    super(message);
+    this.name = 'ProviderError';
+    this.kind = kind;
+    this.provider = provider;
+    if (extra.status !== undefined) this.status = extra.status;
+    if (extra.retryAfterMs !== undefined) this.retryAfterMs = extra.retryAfterMs;
+  }
+  /** Worth trying the same request on a different provider. */
+  get failover(): boolean {
+    return this.kind !== 'aborted';
+  }
+  /** How long this provider should be left alone. */
+  get holdMs(): number {
+    if (this.retryAfterMs) return Math.min(this.retryAfterMs, 6 * 3_600_000);
+    switch (this.kind) {
+      case 'auth':
+        return 6 * 3_600_000;
+      case 'quota':
+        return 3_600_000;
+      case 'rate_limit':
+        return 10 * 60_000;
+      case 'bad_request':
+        return 30 * 60_000;
+      default:
+        return 2 * 60_000;
+    }
+  }
+}
+
+export interface ChatMessage {
+  role: string;
+  content?: string | null;
+  tool_calls?: { id: string; function: { name: string; arguments: string } }[];
+  tool_call_id?: string;
+}

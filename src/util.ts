@@ -1,0 +1,125 @@
+import { spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { statSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
+
+export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+export const now = () => Date.now();
+export const newId = () => randomBytes(4).toString('hex');
+export const hash = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 10);
+export const tail = (s: string, n: number) => (s.length > n ? '…' + s.slice(-n) : s);
+export const oneLine = (s: string, n = 120) => {
+  const t = s.replace(/\s+/g, ' ').trim();
+  return t.length > n ? t.slice(0, n - 1) + '…' : t;
+};
+
+/** Resolve an executable on PATH (honours PATHEXT on Windows). */
+export function which(cmd: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const win = process.platform === 'win32';
+  const exts = win ? (env.PATHEXT ?? '.EXE;.CMD;.BAT').split(';') : [''];
+  for (const dir of (env.PATH ?? '').split(delimiter)) {
+    if (!dir) continue;
+    for (const e of exts) {
+      const p = join(dir, cmd + e);
+      try {
+        if (statSync(p).isFile()) return p;
+      } catch {
+        /* next */
+      }
+    }
+  }
+  return null;
+}
+
+export interface RunOpts {
+  cwd?: string;
+  input?: string;
+  timeoutMs?: number;
+  env?: NodeJS.ProcessEnv;
+  onData?: (chunk: string) => void;
+  signal?: AbortSignal;
+  /** Run `cmd` as a shell command line (args ignored). */
+  shell?: boolean;
+}
+export interface RunResult {
+  code: number | null;
+  out: string;
+  stdout: string;
+  timedOut: boolean;
+  aborted: boolean;
+}
+
+function killTree(pid: number | undefined) {
+  if (!pid) return;
+  try {
+    if (process.platform === 'win32') {
+      spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    } else {
+      process.kill(-pid, 'SIGKILL');
+    }
+  } catch {
+    /* already gone */
+  }
+}
+
+const CAP = 1_000_000;
+
+/** Spawn a process, capture output, enforce timeout / abort by killing the whole tree. */
+export function run(cmd: string, args: string[] = [], o: RunOpts = {}): Promise<RunResult> {
+  return new Promise((resolve) => {
+    const win = process.platform === 'win32';
+    const shim = win && /\.(cmd|bat)$/i.test(cmd);
+    const shell = o.shell ?? shim;
+    const file = !o.shell && shim && /\s/.test(cmd) ? `"${cmd}"` : cmd;
+    const child = spawn(file, o.shell ? [] : args, {
+      cwd: o.cwd,
+      env: o.env ?? process.env,
+      shell,
+      windowsHide: true,
+      detached: !win,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let out = '';
+    let stdout = '';
+    let timedOut = false;
+    let aborted = false;
+    let done = false;
+    const push = (b: Buffer, isOut: boolean) => {
+      const s = b.toString('utf8');
+      out += s;
+      if (isOut) stdout += s;
+      if (out.length > CAP) out = out.slice(-CAP / 2);
+      if (stdout.length > CAP) stdout = stdout.slice(-CAP / 2);
+      o.onData?.(s);
+    };
+    child.stdout.on('data', (b) => push(b, true));
+    child.stderr.on('data', (b) => push(b, false));
+    const kill = () => killTree(child.pid);
+    const timer = o.timeoutMs
+      ? setTimeout(() => {
+          timedOut = true;
+          kill();
+        }, o.timeoutMs)
+      : undefined;
+    const onAbort = () => {
+      aborted = true;
+      kill();
+    };
+    o.signal?.addEventListener('abort', onAbort, { once: true });
+    if (o.signal?.aborted) onAbort();
+    const finish = (code: number | null) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      o.signal?.removeEventListener('abort', onAbort);
+      resolve({ code, out, stdout, timedOut, aborted });
+    };
+    child.on('error', (e) => {
+      push(Buffer.from(String(e)), false);
+      finish(null);
+    });
+    child.on('close', (code) => finish(code));
+    child.stdin.on('error', () => {});
+    child.stdin.end(o.input ?? '');
+  });
+}
