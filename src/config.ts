@@ -98,7 +98,7 @@ export function defaults(home: string): Config {
     token: process.env.AUTOBOTS_TOKEN ?? '',
     peers: [],
     disabledProviders: [],
-    engines: { order: ['claude', 'codex', 'bionic', 'api'], custom: {} },
+    engines: { order: ['claude', 'codex', 'lmlink', 'bionic', 'api'], custom: {} },
     repos: {},
     codeIndex: true,
     mcpServers: {},

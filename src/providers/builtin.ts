@@ -16,6 +16,22 @@ export const builtin: ProviderPlugin[] = [
     limits: 'none (your hardware)',
   },
   {
+    // LM Studio's LM Link: a model on another of your machines (the 4090 box), reached through this computer's
+    // LM Studio server, which forwards the request over the link. Off until LMLINK_MODEL names the remote model.
+    id: 'lmlink',
+    name: 'LM Link (4090)',
+    vars: [],
+    keyless: true,
+    needs: ['LMLINK_MODEL'],
+    tokenVar: 'LMLINK_API_KEY',
+    baseUrl: 'http://localhost:1234/v1',
+    urlVar: 'LMLINK_BASE_URL',
+    modelVar: 'LMLINK_MODEL',
+    model: '',
+    priority: 8,
+    limits: 'none (your 4090)',
+  },
+  {
     id: 'groq',
     name: 'Groq',
     vars: ['GROQ_API_KEY'],
