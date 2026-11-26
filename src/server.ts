@@ -104,7 +104,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       scouts: r.council.live(),
       /** true once you set a project order by hand; `repos` is listed in that order (A to Z otherwise). */
       manualOrder: !!store.state.repoOrder?.length,
-      repos: r.repos.map((x) => ({ ranked: !!store.state.repoOrder?.includes(x.name), name: x.name, defaultBranch: x.defaultBranch, deliver: x.deliver, github: x.github, hasOrigin: x.hasOrigin, remote: x.remote, preview: !!cfg.repos[x.name]?.preview, deploy: !!x.deploy, open: store.state.tasks.filter((t) => t.repo === x.name && ['inbox', 'queued', 'running'].includes(t.status)).length, switches: r.projectSwitches(x.name), locked: lockedSwitches(x) })),
+      repos: r.repos.map((x) => ({ ranked: !!store.state.repoOrder?.includes(x.name), name: x.name, defaultBranch: x.defaultBranch, deliver: r.deliverFor(x), github: x.github, hasOrigin: x.hasOrigin, remote: x.remote, preview: !!cfg.repos[x.name]?.preview, deploy: !!x.deploy, open: store.state.tasks.filter((t) => t.repo === x.name && ['inbox', 'queued', 'running'].includes(t.status)).length, switches: r.projectSwitches(x.name), locked: lockedSwitches(x) })),
       engines: r.engineStatus(),
       providers: r.registry.list().map((p) => ({ ...p, stats: summarizeStats(store.state.providerStats?.[p.id], t0), spendEstimate: estimateSpend(p, store.state.providerStats?.[p.id], t0) })),
       pluginErrors: r.registry.loadErrors,

@@ -13,13 +13,13 @@ import { mergeDelivered, pendingDelivery } from './merge.ts';
 import { enterPhase, finishSteps, planSteps } from './progress.ts';
 import { Registry } from './providers/registry.ts';
 import type { Log, Store } from './store.ts';
-import type { Deploy, DeployConfig, ProjectSwitch, Repo, Source, Task } from './types.ts';
+import type { Deliver, Deploy, DeployConfig, ProjectSwitch, Repo, Source, Task } from './types.ts';
 import { PROJECT_SWITCHES, hash, newId, now, oneLine, projectOn, repoRank, sortByOrder } from './util.ts';
 import { unlinkModules } from './verify.ts';
 
 /** Shown on a queued task while its project has "Run tasks" off. */
 export const PROJECT_PAUSED = 'waiting: this project is paused';
-const SWITCH_LOG: Record<ProjectSwitch, string> = { ideas: 'idea generation', goals: 'goal planning', files: 'task files', ci: 'CI fixes', run: 'running tasks' };
+const SWITCH_LOG: Record<ProjectSwitch, string> = { ideas: 'idea generation', goals: 'goal planning', files: 'task files', ci: 'CI fixes', run: 'running tasks', merge: 'merging to main when checks pass' };
 
 export interface NewTask {
   repo: string;
@@ -207,12 +207,30 @@ export class Runner {
 
   /** Whether project `name` has switch `key` on (see ProjectSwitch). */
   projectOn(name: string, key: ProjectSwitch): boolean {
-    return projectOn(this.store.state, name, key);
+    return projectOn(this.store.state, name, key, this.switchDefault(name, key));
   }
 
   /**
-   * Turn one per-project switch on or off. Only `false` is stored, so a project with every switch on
-   * leaves no trace in state.json. Returns the project's switches after the change.
+   * What a switch is before anyone flips it. Every switch starts on, except "merge", which follows the config
+   * file's delivery mode for the project: `deliver: "merge"` (the default) starts it on, `pr` or `branch` off.
+   */
+  switchDefault(name: string, key: ProjectSwitch): boolean {
+    if (key !== 'merge') return true;
+    return (this.repos.find((r) => r.name === name)?.deliver ?? this.cfg.deliver) === 'merge';
+  }
+
+  /**
+   * How a finished task in this project is delivered. "Merge to main" on merges it once the checks pass;
+   * off keeps the config file's mode, or a branch when that mode is merge.
+   */
+  deliverFor(repo: Repo): Deliver {
+    if (this.projectOn(repo.name, 'merge')) return 'merge';
+    return repo.deliver === 'merge' ? 'branch' : repo.deliver;
+  }
+
+  /**
+   * Turn one per-project switch on or off. Only a value that differs from the switch's default is stored,
+   * so a project left as it was leaves no trace in state.json. Returns the project's switches after the change.
    */
   setProjectSwitch(name: string, key: ProjectSwitch, on: boolean): Record<ProjectSwitch, boolean> {
     if (!this.repos.some((r) => r.name === name)) throw new Error(`unknown project "${name}"`);
@@ -221,8 +239,8 @@ export class Runner {
     this.store.mutate((s) => {
       const all = (s.projects ??= {});
       const mine = (all[name] ??= {});
-      if (on) delete mine[key];
-      else mine[key] = false;
+      if (on === this.switchDefault(name, key)) delete mine[key];
+      else mine[key] = on;
       if (!Object.keys(mine).length) delete all[name];
       if (!Object.keys(all).length) delete s.projects;
     });
@@ -514,8 +532,9 @@ export class Runner {
     this.log.add('info', `attempt ${n} on ${repo.name} with ${engine.name}: ${task.title}`, task.id);
     const done = attempt({
       cfg: this.cfg,
-      // A deploy fix has to reach the default branch to be deployed, so it merges (still only when the checks pass).
-      repo: task.source === 'deploy' && repo.deliver !== 'merge' ? { ...repo, deliver: 'merge' } : repo,
+      // The project's "Merge to main" switch picks the delivery. A deploy fix has to reach the default branch
+      // to be deployed, so it always merges (still only when the checks pass).
+      repo: { ...repo, deliver: task.source === 'deploy' ? 'merge' : this.deliverFor(repo) },
       task,
       engine,
       prompt: this.promptFor(task, repo),

@@ -194,8 +194,9 @@ export interface State {
  * - files: unchecked items in its task files become tasks
  * - ci: a failing CI workflow on its default branch becomes a fix task
  * - run: its queued tasks start (off = the project is paused; running tasks finish)
+ * - merge: a finished task is merged to the default branch once its checks pass (default from config `deliver`)
  */
-export type ProjectSwitch = 'ideas' | 'goals' | 'files' | 'ci' | 'run';
+export type ProjectSwitch = 'ideas' | 'goals' | 'files' | 'ci' | 'run' | 'merge';
 export type ProjectSwitches = Partial<Record<ProjectSwitch, boolean>>;
 
 export interface ProviderStat {

@@ -166,9 +166,12 @@ export function sortByOrder<T extends { name: string }>(items: readonly T[], ord
 }
 
 /** Every per-project switch, in the order the Projects tab shows them. */
-export const PROJECT_SWITCHES: readonly ProjectSwitch[] = ['ideas', 'goals', 'files', 'ci', 'run'];
+export const PROJECT_SWITCHES: readonly ProjectSwitch[] = ['ideas', 'goals', 'files', 'ci', 'run', 'merge'];
 
-/** Whether `name` has switch `key` on. Everything is on until it is turned off. */
-export function projectOn(state: Pick<State, 'projects'>, name: string, key: ProjectSwitch): boolean {
-  return state.projects?.[name]?.[key] !== false;
+/**
+ * Whether `name` has switch `key` on. A switch nobody flipped takes its default: on, except "merge",
+ * whose default comes from the config file's `deliver` (see Runner.projectOn).
+ */
+export function projectOn(state: Pick<State, 'projects'>, name: string, key: ProjectSwitch, dflt = true): boolean {
+  return state.projects?.[name]?.[key] ?? dflt;
 }
