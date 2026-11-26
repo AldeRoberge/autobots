@@ -112,6 +112,7 @@ async function main() {
       const srv = await startServer(runner);
       runner.start();
       console.log(`autobots · ${cfg.name} · http://${cfg.host === '0.0.0.0' ? '127.0.0.1' : cfg.host}:${srv.port}${cfg.token ? '  (token required)' : ''}`);
+console.log('Dashboard started at http://127.0.0.1:4790');
       const bye = async () => {
         console.log('stopping, finishing the state write…');
         await runner.stop();
