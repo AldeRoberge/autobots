@@ -3,3 +3,8 @@ data/
 .env
 *.log
 /autobots/
+
+# Cloudflare Worker build output
+.wrangler/
+worker/dist/
+worker/.dev.vars
