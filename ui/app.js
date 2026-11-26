@@ -465,13 +465,13 @@ function tasksView() {
   const f = view.filter || 'open';
   const q = (view.q || '').toLowerCase();
   const sets = { open: (t) => isOpen(t), running: (t) => t.status === 'running', queued: (t) => t.status === 'queued' || t.status === 'inbox', blocked: (t) => t.status === 'blocked', done: (t) => t.status === 'delivered' || t.status === 'cancelled', all: () => true };
-  const list = S.tasks.filter(sets[f]).filter((t) => !view.repo || t.repo === view.repo).filter((t) => !q || `${t.title} ${t.repo} ${t.id} ${t.source}`.toLowerCase().includes(q)).sort((a, b) => (isOpen(b) - isOpen(a)) || a.priority - b.priority || byNew(a, b));
+  const list = S.tasks.filter(sets[f]).filter((t) => !view.repo || t.repo === view.repo).filter((t) => !q || `${t.title} ${t.repo} ${t.id} ${t.source}`.toLowerCase().includes(q)).sort(sortFn('tasks'));
   const inRepo = (t) => !view.repo || t.repo === view.repo;
   const seg = (k, label) => h('button', { class: `btn sm${f === k ? ' primary' : ''}`, onclick: () => ((view.filter = k), render(true)) }, label, ' ', h('span', { class: 'cnt' }, S.tasks.filter(inRepo).filter(sets[k]).length));
   return h(
     'div',
     null,
-    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center' }, seg('open', 'Open'), seg('running', 'Running'), seg('queued', 'Queued'), seg('blocked', 'Blocked'), seg('done', 'Done'), seg('all', 'All'), repoPicker(S.tasks.filter(sets[f])), h('input', { id: 'tq', placeholder: 'Filter tasks… (press / to focus)',value: view.q || '', style: 'flex:1;min-width:140px;width:auto', oninput: (e) => ((view.q = e.target.value), render(true), $('#tq')?.focus(), $('#tq')?.setSelectionRange(99, 99)) }), h('button', { class: 'btn primary', onclick: () => newTask(view.repo || undefined) }, 'New task')),
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center' }, seg('open', 'Open'), seg('running', 'Running'), seg('queued', 'Queued'), seg('blocked', 'Blocked'), seg('done', 'Done'), seg('all', 'All'), repoPicker(S.tasks.filter(sets[f])), sortPicker('tasks'), h('input', { id: 'tq', placeholder: 'Filter… (press /)', title: 'Filter by title, project, id or source',value: view.q || '', style: 'flex:1;min-width:140px;width:auto', oninput: (e) => ((view.q = e.target.value), render(true), $('#tq')?.focus(), $('#tq')?.setSelectionRange(99, 99)) }), h('button', { class: 'btn primary', onclick: () => newTask(view.repo || undefined) }, 'New task')),
     h('div', { class: 'box' }, list.length ? list.map((t) => taskRow(t)) : h('div', { class: 'empty' }, S.tasks.length ? (view.repo ? `No ${f === 'all' ? '' : f + ' '}tasks for ${view.repo}.` : 'No tasks match this filter.') : 'No tasks yet. Click "New task" above to queue one.')),
   );
 }
@@ -491,14 +491,23 @@ function scoutsNow() {
       a.provider ? h('span', { class: 'label' }, a.provider) : null,
       h('span', { class: 'muted sm' }, when(a.since, a.state === 'working' ? 'elapsed' : 'ago')))));
 }
+// Sort control shared by Tasks and Ideas. Newest first by default.
+const SORTS = {
+  tasks: [['new', 'Newest first', (a, b) => b.created - a.created], ['updated', 'Recently updated', (a, b) => b.updated - a.updated], ['old', 'Oldest first', (a, b) => a.created - b.created], ['priority', 'Priority', (a, b) => a.priority - b.priority || b.created - a.created]],
+  ideas: [['new', 'Newest first', (a, b) => b.created - a.created], ['old', 'Oldest first', (a, b) => a.created - b.created], ['score', 'Highest score', (a, b) => (b.score ?? -99) - (a.score ?? -99) || b.created - a.created]],
+};
+const sortKey = (k) => { try { return localStorage.getItem('sort:' + k) || 'new'; } catch { return 'new'; } };
+const sortFn = (k) => (SORTS[k].find((x) => x[0] === sortKey(k)) || SORTS[k][0])[2];
+const sortPicker = (k) => h('select', { class: 'repo-pick', 'aria-label': 'Sort', title: 'Sort order', onchange: (e) => { try { localStorage.setItem('sort:' + k, e.target.value); } catch {} render(true); } },
+  SORTS[k].map(([v, label]) => h('option', { value: v, selected: sortKey(k) === v }, label)));
 const IDEA_STATUS = { debating: ['active', 'Under review'], picked: ['delivered', 'Picked'], rejected: ['cancelled', 'Dropped'] };
 function ideasView() {
-  const list = S.ideas.filter((i) => !view.repo || i.repo === view.repo);
+  const list = S.ideas.filter((i) => !view.repo || i.repo === view.repo).sort(sortFn('ideas'));
   return h(
     'div',
     null,
     h('div', { style: 'display:flex;align-items:flex-start;gap:12px;margin-bottom:12px' }, scoutsNow(), h('button', { class: 'btn', onclick: () => act('/api/scout', { on: !S.computer.scouting }, S.computer.scouting ? 'Scouts paused' : 'Scouts resumed') }, S.computer.scouting ? 'Pause scouts' : 'Resume scouts')),
-    S.ideas.length ? h('div', { style: 'display:flex;gap:8px;align-items:center;margin-bottom:12px' }, repoPicker(S.ideas)) : null,
+    S.ideas.length ? h('div', { style: 'display:flex;gap:8px;align-items:center;margin-bottom:12px' }, repoPicker(S.ideas), sortPicker('ideas')) : null,
     list.length
       ? h('div', { class: 'stack' }, list.map((i) => {
           const key = `idea:${i.id}`;
@@ -713,11 +722,87 @@ function providerBadge(hl) {
   return h('div', { class: 'meta', 'data-health': 'never' }, 'never used');
 }
 
+const ENGINE_ABOUT = {
+  claude: 'Claude Code CLI (the `claude` command) runs in the task worktree.',
+  codex: 'OpenAI Codex CLI (the `codex` command) runs in the task worktree.',
+  bionic: 'Built-in coding agent driven by the local model server on this computer.',
+  api: 'Built-in coding agent driven by the hosted model providers below, with failover.',
+};
+// One engine as a collapsible row: status in the header, recent attempts and stats inside.
+function engineRow(e) {
+  const key = `eng:${e.name}`;
+  const runs = S.tasks.flatMap((t) => t.attempts.filter((a) => a.engine === e.name).map((a) => ({ t, a }))).sort((x, y) => y.a.startedAt - x.a.startedAt);
+  const week = runs.filter((x) => x.a.startedAt > Date.now() - 7 * 86400000);
+  const ok = week.filter((x) => x.a.outcome === 'delivered').length;
+  const bad = week.filter((x) => x.a.outcome && !['delivered', 'no-change', 'cancelled', 'interrupted'].includes(x.a.outcome)).length;
+  const live = runs.filter((x) => !x.a.outcome).length;
+  const repos = (S.repos || []).filter((r) => r.engines?.includes?.(e.name)).map((r) => r.name);
+  const d = h('details', { class: 'box prow', 'data-k': key, open: openKeys.has(key) },
+    h('summary', { class: 'box-h prow-h' }, ico('chev', 'chev'), h('span', { class: `dot ${e.ready ? 'ok' : 'error'}`, style: 'margin:0' }), h('b', { class: 'prow-name', style: 'min-width:90px' }, e.name),
+      h('span', { class: `prow-state${e.ready ? '' : ' s-failed'}` }, e.ready ? 'Ready' : e.holdUntil ? 'Paused' : 'Unavailable'),
+      h('span', { class: 'muted sm grow', style: 'font-weight:400' }, e.reason || ''),
+      live ? h('span', { class: 'label' }, `${live} running`) : null,
+      week.length ? h('span', { class: 'muted sm', style: 'font-weight:400' }, `${ok}/${week.length} delivered this week`) : null,
+      e.fails ? h('span', { class: 'label s-failed' }, `${e.fails} recent failures`) : null),
+    h('div', { class: 'prow-b' },
+      h('div', { class: 'meta' }, ENGINE_ABOUT[e.name] || 'Plugin engine.'),
+      e.holdUntil ? h('div', { class: 'meta' }, 'Back ', when(e.holdUntil)) : null,
+      h('div', { class: 'meta' }, `${runs.length} attempt${runs.length === 1 ? '' : 's'} on record · ${week.length} this week (${ok} delivered, ${bad} failed)`, runs[0] ? [' · last used ', when(runs[0].a.startedAt)] : ''),
+      repos.length ? h('div', { class: 'meta' }, 'Preferred by: ', repos.join(', ')) : null,
+      runs.length ? h('div', { style: 'margin-top:6px' }, runs.slice(0, 6).map(({ t, a }) => h('div', { class: 'row click', style: 'padding:4px 0;border:0', onclick: () => openTask(t.id) },
+        h('span', { class: a.outcome === 'delivered' ? 's-delivered' : a.outcome ? 's-blocked' : 's-running' }, ico(a.outcome === 'delivered' ? 'delivered' : a.outcome ? 'blocked' : 'running', a.outcome ? '' : 'spin', 14)),
+        h('div', { class: 'grow' }, repoTag(t.repo), ' ', t.title, h('div', { class: 'meta' }, `attempt ${a.n} · ${a.outcome || 'running'}`, a.reason ? ' · ' + a.reason : '')),
+        h('span', { class: 'muted sm' }, when(a.startedAt))))) : h('div', { class: 'meta' }, 'Not used yet.'),
+    ));
+  d.addEventListener('toggle', () => (d.open ? openKeys.add(key) : openKeys.delete(key)));
+  return d;
+}
+
+// Provider errors arrive as "HTTP 402 CODE: message". Turn them into a headline, the message, a link, and the raw body on click.
+const ERR_HEAD = { quota: 'Out of credit or quota', auth: 'Key rejected', rate_limit: 'Rate limited', network: "Can't reach the server", timeout: 'No answer in time', server: 'Server error', bad_request: 'Request rejected', unknown: 'Failed' };
+function prettyError(err, holdUntil) {
+  let msg = err.message || '';
+  let code = '';
+  const m = /^HTTP (\d+)(?: ([A-Za-z0-9_.-]+))?: ([\s\S]*)$/.exec(msg);
+  if (m) {
+    code = m[2] || '';
+    msg = m[3];
+    // Older messages carried the raw (often cut-off) JSON body: pull the message out of it.
+    if (/^\s*[[{]/.test(msg)) {
+      code ||= /"code"\s*:\s*"([^"]+)"/.exec(msg)?.[1] || '';
+      msg = /"message"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(msg)?.[1] || msg;
+    }
+  }
+  // The untruncated body, when the server kept it, has the full message.
+  try { const j = JSON.parse(err.raw || ''); const e = (Array.isArray(j) ? j[0] : j)?.error ?? j; if (typeof e?.message === 'string') { msg = e.message; code ||= e.code || ''; } } catch {}
+  const link = err.link || /https?:\/\/[^\s"'<>)]+/.exec(err.raw || err.message || '')?.[0];
+  const nice = code ? code.toLowerCase().replace(/_/g, ' ') : '';
+  const raw = err.raw || err.message;
+  return h('div', { class: 'perr' },
+    h('div', null, h('b', { class: 's-failed' }, ERR_HEAD[err.kind] || err.kind), nice ? h('span', { class: 'muted' }, ` (${nice})`) : null, holdUntil && holdUntil > Date.now() ? h('span', { class: 'muted sm', title: new Date(holdUntil).toLocaleString() }, ` · paused until ${new Date(holdUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`) : null),
+    msg ? h('div', { class: 'meta', style: 'display:block' }, msg) : null,
+    link ? h('a', { class: 'btn sm', href: link, target: '_blank', rel: 'noopener noreferrer', style: 'margin-top:6px' }, /bill|plan|pay|credit/i.test(link) ? 'Open billing page' : 'Open link') : null,
+    raw && raw !== msg ? h('details', { class: 'raw' }, h('summary', { class: 'muted sm' }, 'Show raw error'), h('pre', { class: 'log mono' }, raw), copyBtn(() => raw)) : null);
+}
+
+// Spending: how much of the provider's quota is left, from its rate-limit headers.
+function spendBar(p) {
+  const q = p.health.quota;
+  const w = q?.windows?.length ? [...q.windows].sort((a, b) => a.remaining / a.limit - b.remaining / b.limit)[0] : null;
+  const pct = q?.exhausted ? 0 : w ? Math.max(0, Math.min(100, Math.round((100 * w.remaining) / w.limit))) : null;
+  const tip = q?.windows?.map((x) => `${x.remaining.toLocaleString()} of ${x.limit.toLocaleString()} ${x.label} left${x.resetAt ? ', resets ' + new Date(x.resetAt).toLocaleTimeString() : ''}`).join('\n') || '';
+  const text = q?.exhausted ? 'none left (out of credit)' : w ? `${pct}% left · ${w.remaining.toLocaleString()} of ${w.limit.toLocaleString()} ${w.label}` : p.health.status === 'no-key' ? 'no key' : 'unknown (provider does not report it)';
+  return h('div', { class: 'spend', title: tip || 'Read from the rate-limit headers of the last answer. Most free tiers report per-minute limits only.' },
+    h('span', { class: 'muted sm', style: 'min-width:62px' }, 'Spending'),
+    h('div', { class: `bar${pct == null ? ' unk' : ''}` }, h('i', { class: pct != null && pct < 15 ? 'low' : pct != null && pct < 40 ? 'mid' : '', style: `width:${pct ?? 0}%` })),
+    h('span', { class: 'muted sm spend-t' }, text));
+}
+
 function providersView() {
   const frag = h('div', null);
   for (const e of S.pluginErrors) frag.append(h('div', { class: 'bn', style: 'border-radius:6px;margin-bottom:8px' }, `Plugin ${e.file} failed to load: ${e.message}`));
   frag.append(h('h2', null, 'Engines', h('span', { class: 'muted sm' }, 'who can do the work')));
-  frag.append(h('div', { class: 'box' }, S.engines.map((e) => h('div', { class: 'row' }, h('span', { class: `dot ${e.ready ? 'ok' : 'error'}` }), h('div', { class: 'grow' }, h('b', null, e.name), e.reason ? h('div', { class: 'meta' }, e.reason, e.holdUntil ? [' · back ', when(e.holdUntil)] : null) : h('div', { class: 'meta' }, 'ready')), e.fails ? h('span', { class: 'label' }, `${e.fails} recent failures`) : null))));
+  frag.append(h('div', { class: 'stack' }, S.engines.map(engineRow)));
   const PSTATE = { ok: 'Working', error: 'Failing', 'no-key': 'No key', disabled: 'Disabled' };
   const stateOf = (hl) => PSTATE[hl.status] || 'Not checked yet';
   const groups = [['ok', 'available'], ['unchecked', 'not checked yet'], ['error', 'failing'], ['no-key', 'need a key'], ['disabled', 'disabled']];
@@ -755,17 +840,18 @@ function providersView() {
           h('span', { 'aria-hidden': 'true' }, PROVIDER_ICONS[p.id] || '🔌'),
           h('b', { class: 'prow-name' }, p.name),
           p.source === 'plugin' ? h('span', { class: 'label' }, 'plugin') : null,
-          h('span', { class: `prow-state${failing ? ' s-failed' : ''}` }, stateOf(hl)),
+          h('span', { class: `prow-state${failing ? ' s-failed' : ''}`, title: failing ? hl.lastError.message : null }, failing ? ERR_HEAD[hl.lastError.kind] || stateOf(hl) : stateOf(hl)),
           h('span', { class: 'muted sm prow-model mono', title: 'Model in use' }, p.model || p.models?.[0] || ''),
           h('span', { class: 'grow' }),
           hl.latencyMs ? h('span', { class: 'muted sm mono' }, `${hl.latencyMs} ms`) : null,
           hl.checkedAt ? h('span', { class: 'muted sm' }, 'checked ', when(hl.checkedAt)) : null,
           noToggle(jobButton({ key: `probe:${p.id}`, label: 'Test now', cls: 'btn sm test-now', disabled: hl.status === 'no-key' || hl.status === 'disabled', expectMs: probeExpectMs(hl), run: () => testProvider(p) })),
+          spendBar(p),
         ),
         h('div', { class: 'prow-b' },
           modelPicker(p),
           providerBadge(hl),
-          hl.lastError ? h('div', { class: 'meta s-failed' }, `${hl.lastError.kind}: ${hl.lastError.message}`, hl.holdUntil && hl.holdUntil > Date.now() ? [' · paused, back ', when(hl.holdUntil)] : '') : null,
+          hl.lastError ? prettyError(hl.lastError, hl.holdUntil) : null,
           p.missing.length ? h('div', { class: 'meta' }, `needs ${p.missing.join(', ')} in data/keys.json or env`) : null,
           p.missing.length && p.signup ? h('div', { style: 'margin-top:6px' }, h('a', { class: 'btn sm', href: p.signup, target: '_blank', rel: 'noopener noreferrer' }, '🔑 Open API key page')) : null,
           p.limits ? h('div', { class: 'meta' }, p.limits) : null,
@@ -814,7 +900,7 @@ function computersView() {
            h('div', { class: 'meta' }, ...(c.self
              ? [`${d.repos} repos · `,h('a', { href: '#tasks', onclick: () => ((view.filter = 'queued'), (view.q = '')) }, `${d.queued} queued`), ' · ', h('a', { href: '#tasks', onclick: () => ((view.filter = 'blocked'), (view.q = '')) }, `${d.blocked} blocked`), ' · ', h('a', { href: '#tasks', onclick: () => ((view.filter = 'done'), (view.q = '')) }, `${d.delivered24h} delivered in 24h`)]
              : [`${d.repos} repos · ${d.queued} queued · ${d.blocked} blocked · ${d.delivered24h} delivered in 24h`])),
-           d.running.length ? h('div', { class: 'stack', style: 'margin-top:8px' }, d.running.map((r) => h('div', null, ico('running', 'spin s-running', 12), ' ', repoTag(r.repo), ' ', r.title, r.phase ? h('div', { class: 'meta' }, r.phase) : null))) : h('div', { class: 'meta' }, 'idle')]
+           d.running.length ? h('div', { class: 'stack', style: 'margin-top:8px' }, d.running.map((r) => h('div', { class: c.self && task(r.id) ? 'click' : null, title: c.self && task(r.id) ? 'Open this task' : null, onclick: c.self && task(r.id) ? () => openTask(r.id) : null }, ico('running', 'spin s-running', 12), ' ', repoTag(r.repo), ' ', r.title, r.phase ? h('div', { class: 'meta' }, r.phase) : null))) : h('div', { class: 'meta' }, 'idle')]
         : h('div', { class: 'meta s-failed' }, c.error || 'offline', c.seenAt ? [' · last seen ', when(c.seenAt)] : ''),
     );
   }).concat([form]));
