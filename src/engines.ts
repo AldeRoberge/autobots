@@ -1,7 +1,6 @@
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
-import type { CodeIndex } from './codeindex.ts';
-import { PROJECT_ROOT, type Config } from './config.ts';
+import { dirname, join, relative, resolve, sep } from 'node:path';import type { CodeIndex } from './codeindex.ts';
+import { PROJECT_ROOT, type Config, type McpServerConfig } from './config.ts';
 import { ProviderError, type ChatMessage } from './providers/types.ts';
 import type { Registry } from './providers/registry.ts';
 import { localTools, toFunctionDefs } from './tools.ts';
@@ -31,15 +30,27 @@ export interface Engine {
   run(ctx: RunCtx): Promise<EngineRun>;
 }
 
-const LIMIT = /usage limit (reached|exceeded)|rate limit (reached|exceeded|hit)|you('ve| have) hit your .{0,30}limit|quota (exceeded|reached)|too many requests|credit balance is too low|limit will reset/i;
+/**
+ * Shell commands the claude engine may run unattended (acceptEdits alone blocks all of them), so it can run the repo's own
+ * checks. Deliberately no git add/commit/push (autobots does those) and no installs/publishes.
+ */
+const ALLOWED_COMMANDS = [
+  'npm run', 'npm test', 'npx tsc', 'node --test',
+  'pnpm run', 'pnpm test', 'yarn run', 'yarn test',
+  'pytest', 'python -m pytest',
+  'go test', 'go vet', 'go build',
+  'cargo test', 'cargo check', 'cargo build',
+  'dotnet test', 'dotnet build',
+  'git status', 'git diff', 'git log', 'git show',
+];
+// On Windows Claude Code runs commands through its PowerShell tool, elsewhere through Bash: allow both, or the rule silently does nothing.
+export const CLAUDE_ALLOWED_TOOLS = ALLOWED_COMMANDS.flatMap((c) => [`Bash(${c}:*)`, `PowerShell(${c}:*)`]);
+
+const LIMIT =/usage limit (reached|exceeded)|rate limit (reached|exceeded|hit)|you('ve| have) hit your .{0,30}limit|quota (exceeded|reached)|too many requests|credit balance is too low|limit will reset/i;
 
 // ───────────────────────── local MCP tools ─────────────────────────
 
-export interface McpServerSpec {
-  command: string;
-  args: string[];
-  env?: Record<string, string>;
-}
+type McpServerSpec = McpServerConfig;
 
 /** The MCP servers every CLI engine gets: autobots' own code-search server plus any the user configured. */
 export function mcpServers(cfg: Config): Record<string, McpServerSpec> {
@@ -50,10 +61,19 @@ export function mcpServers(cfg: Config): Record<string, McpServerSpec> {
 }
 
 /** Claude Code reads MCP servers from a JSON file. Rewritten on every run so config changes apply at once. */
-function claudeArgs(cfg: Config): string[] {
+export function claudeArgs(cfg: Config): string[] {
   const servers = mcpServers(cfg);
   const names = Object.keys(servers);
   const base = ['-p', '--permission-mode', 'acceptEdits'];
+  // The allowlist goes in a settings file, not argv: patterns contain spaces and parentheses, which a Windows .cmd shim mangles.
+  try {
+    mkdirSync(cfg.home, { recursive: true });
+    const settings = join(cfg.home, 'claude-settings.json');
+    writeFileSync(settings, JSON.stringify({ permissions: { allow: CLAUDE_ALLOWED_TOOLS } }, null, 2));
+    base.push('--settings', settings);
+  } catch {
+    /* without it the engine just cannot run shell checks */
+  }
   if (!names.length) return base;
   const file = join(cfg.home, 'mcp.json');
   try {
@@ -154,16 +174,23 @@ async function runTool(cwd: string, name: string, a: Record<string, string>, sig
   }
 }
 
-function apiEngine(reg: Registry): Engine {
+/** `only` pins the engine to one provider (e.g. the local bionic model) instead of the whole failover list. */
+function apiEngine(reg: Registry, getIndex: () => CodeIndex | null, repos: () => { name: string; path: string }[], name = 'api', only?: string): Engine {
   return {
-    name: 'api',
-    unavailable: () => reg.unavailable(),
+    name,
+    unavailable: () => (only ? reg.unavailableFor(only) : reg.unavailable()),
     async run(ctx) {
+      // Same tools the MCP server offers: code search across every local repo. Absent until the index is up.
+      const index = getIndex();
+      const local = index ? localTools({ index, repos, ...(ctx.repo ? { defaultRepo: ctx.repo } : {}) }) : [];
+      const tools = [...TOOLS, ...toFunctionDefs(local)];
       const messages: ChatMessage[] = [
         {
           role: 'system',
           content:
-            'You are an autonomous coding agent working in a git checkout. Inspect with list_dir/read_file, edit with replace_in_file or write_file, verify with run when the repo has tests, then call finish. Make the smallest correct change. Never run git add, commit or push: autobots stages, commits and delivers your edits itself. Do not edit TASKS.md or TODO.md.',
+            'You are an autonomous coding agent working in a git checkout. Inspect with list_dir/read_file, edit with replace_in_file or write_file, verify with run when the repo has tests, then call finish. Make the smallest correct change.' +
+            (local.length ? ' search_code finds relevant code across all of the user\'s local repos; use it before reading files, and read_repo_file to look at other repos.' : '') +
+            ' Never run git add, commit or push: autobots stages, commits and delivers your edits itself. Do not edit TASKS.md or TODO.md.',
         },
         { role: 'user', content: ctx.prompt },
       ];
@@ -174,7 +201,7 @@ function apiEngine(reg: Registry): Engine {
       for (let step = 0; step < 60; step++) {
         let message: ChatMessage;
         try {
-          ({ message } = await reg.chat(messages, TOOLS, signal, log));
+          ({ message } = await reg.chat(messages, tools, signal, log, undefined, only));
         } catch (e) {
           if (signal.aborted) return { ok: false, out: 'stopped', aborted: ctx.signal.aborted, timedOut: !ctx.signal.aborted };
           const pe = e as ProviderError;
@@ -196,7 +223,8 @@ function apiEngine(reg: Registry): Engine {
             const args = JSON.parse(c.function.arguments || '{}') as Record<string, string>;
             log(`→ ${c.function.name} ${oneLine(args.path ?? args.command ?? '', 80)}`);
             if (c.function.name === 'finish') return { ok: edits > 0, out: args.summary ?? 'done' };
-            result = await runTool(ctx.cwd, c.function.name, args, signal);
+            const lt = local.find((t) => t.name === c.function.name);
+            result = lt ? await lt.run(args) : await runTool(ctx.cwd, c.function.name, args, signal);
             if (c.function.name === 'write_file' || c.function.name === 'replace_in_file') edits++;
           } catch (e) {
             result = `error: ${(e as Error).message}`;
@@ -209,11 +237,12 @@ function apiEngine(reg: Registry): Engine {
   };
 }
 
-export function buildEngines(cfg: Config, reg: Registry): Map<string, Engine> {
+export function buildEngines(cfg: Config, reg: Registry, getIndex: () => CodeIndex | null = () => null, repos: () => { name: string; path: string }[] = () => []): Map<string, Engine> {
   const m = new Map<string, Engine>();
-  m.set('claude', cliEngine('claude', 'claude', ['-p', '--permission-mode', 'acceptEdits']));
-  m.set('codex', cliEngine('codex', 'codex', ['exec', '--sandbox', 'workspace-write', '-']));
-  m.set('api', apiEngine(reg));
+  m.set('claude', cliEngine('claude', 'claude', () => claudeArgs(cfg)));
+  m.set('codex', cliEngine('codex', 'codex', () => ['exec', '--sandbox', 'workspace-write', ...codexArgs(cfg), '-']));
+  m.set('bionic', apiEngine(reg, getIndex, repos, 'bionic', 'bionic'));
+  m.set('api', apiEngine(reg, getIndex, repos));
   for (const [name, c] of Object.entries(cfg.engines.custom)) m.set(name, cliEngine(name, c.command, c.args));
   return m;
 }

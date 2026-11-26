@@ -2,10 +2,12 @@ import { createReadStream, existsSync, readFileSync, statSync, writeFileSync } f
 import { timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join, normalize, sep } from 'node:path';
+import { askAssistant, type ChatTurn } from './assistant.ts';
 import { createGoal } from './brain.ts';
 import { PROJECT_ROOT } from './config.ts';
 import type { Runner } from './runner.ts';
 import { STATS_CAP, summarizeStats } from './store.ts';
+import { stageAverages } from './progress.ts';
 import type { Goal, Task } from './types.ts';
 import { now, oneLine } from './util.ts';
 
@@ -87,6 +89,8 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       computer: { ...summary(), scouting: store.state.scouting, concurrency: cfg.concurrency, ci: r.ciGh, scanAt: r.lastScanAt, home: undefined },
       stats: { delivered24h: delivered(t0 - DAY), delivered7d: delivered(t0 - 7 * DAY), days, attempts24h: store.state.tasks.reduce((n, t) => n + t.attempts.filter((a) => (a.endedAt ?? 0) > t0 - DAY).length, 0) },
       tasks: store.state.tasks.map(trim),
+      /** Average duration of each stage, from finished attempts on this computer (drives the ETAs). */
+      timing: stageAverages(store.state.tasks.flatMap((t) => t.attempts)),
       goals: store.state.goals.slice(0, 30).map(rollup),
       ideas: store.state.ideas.slice(0, 40),
       repos: r.repos.map((x) => ({ name: x.name, defaultBranch: x.defaultBranch, deliver: x.deliver, github: x.github, hasOrigin: x.hasOrigin, preview: !!cfg.repos[x.name]?.preview, open: store.state.tasks.filter((t) => t.repo === x.name && ['inbox', 'queued', 'running'].includes(t.status)).length })),
@@ -289,7 +293,52 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const t = need(m[1]!);
         if (m[2] === 'approve') r.approve(t);
         else if (m[2] === 'cancel') r.cancel(t);
-        else r.retry(t);
+        else {
+          if (!r.retryable(t)) throw new HttpError(409, 'not_retryable', `this task is ${t.status}; only blocked or cancelled tasks can be retried`);
+          r.retry(t);
+        }
+        return json(res, 200, { ok: true });
+      }
+      m = /^\/api\/tasks\/([^/]+)\/priority$/.exec(path);
+      if (m) {
+        const t = need(m[1]!);
+        const priority = Number(b.priority);
+        if (![1, 2, 3].includes(priority)) throw new HttpError(400, 'bad_priority', 'priority must be 1 (high), 2 (normal) or 3 (low)');
+        if (!r.setPriority(t, priority as 1 | 2 | 3)) throw new HttpError(409, 'not_open', `this task is ${t.status}, so its priority cannot change`);
+        push();
+        return json(res, 200, { ok: true, priority });
+      }
+      m = /^\/api\/tasks\/([^/]+)\/chat$/.exec(path);
+      if (m) {
+        const t = need(m[1]!);
+        const turns = (Array.isArray(b.messages) ? b.messages : []).filter((x): x is ChatTurn => !!x && (x.role === 'user' || x.role === 'assistant') && typeof x.content === 'string');
+        try {
+          return json(res, 200, await askAssistant(r, t, turns, AbortSignal.timeout(60_000)));
+        } catch (e) {
+          if (e instanceof HttpError) throw e;
+          const msg = String((e as Error).message);
+          throw new HttpError(/^say what/.test(msg) ? 400 : 502, 'assistant_failed', /^say what/.test(msg) ? msg : `the assistant could not answer: ${oneLine(msg, 200)}`);
+        }
+      }
+      m = /^\/api\/tasks\/([^/]+)\/apply$/.exec(path);
+      if (m) {
+        const t = need(m[1]!);
+        const type = String(b.type ?? '');
+        const value = String(b.value ?? '');
+        const retryable = t.status === 'blocked' || t.status === 'cancelled';
+        if (type === 'retry_with_prompt' || type === 'retry_with_engine' || type === 'retry') {
+          if (!retryable) throw new HttpError(409, 'not_retryable', `this task is ${t.status}, so it cannot be retried`);
+          if (type === 'retry_with_prompt' && !String(b.prompt ?? '').trim()) throw new HttpError(400, 'bad_action', 'the new request is empty');
+          if (type === 'retry_with_engine' && !r.engines.has(value)) throw new HttpError(400, 'bad_action', `unknown engine "${value}"`);
+          r.retryWith(t, { ...(type === 'retry_with_prompt' ? { prompt: String(b.prompt) } : {}), ...(type === 'retry_with_engine' ? { engine: value } : {}) });
+        } else if (type === 'approve') r.approve(t);
+        else if (type === 'cancel') r.cancel(t);
+        else if (type === 'probe_provider') await r.registry.probe(value);
+        else if (type === 'resume_runner') {
+          store.mutate((s) => void (s.paused = false));
+          void r.tick();
+        } else throw new HttpError(400, 'bad_action', `unknown action "${type}"`);
+        push();
         return json(res, 200, { ok: true });
       }
       if (path === '/api/runner') {
@@ -334,7 +383,9 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       if (m) {
         await r.registry.probe(m[1]);
         push();
-        return json(res, 200, { ok: true });
+        // Return the measured result so the UI can say whether the provider actually works.
+        const p = r.registry.list().find((x) => x.id === m[1]);
+        return json(res, 200, { ok: true, health: p?.health ?? null });
       }
     }
     throw new HttpError(404, 'not_found', `no route for ${req.method} ${path}`);

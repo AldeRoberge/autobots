@@ -13,6 +13,10 @@ export interface ProviderPlugin {
   baseUrl: string;
   /** Optional env / keys.json var that overrides `baseUrl` when set (e.g. a custom host or port). */
   urlVar?: string;
+  /** Optional env / keys.json var that overrides `model` when set (e.g. BIONIC_MODEL). */
+  modelVar?: string;
+  /** Ask the server (GET /models) which model is loaded and use that, unless a `modelVar` override is set. For local servers. */
+  autoModel?: boolean;
   /** Model used for coding tasks. */
   model: string;
   /** Same-provider models tried in order when `model` is overloaded (5xx), rate limited or slow, before failing over to another provider. */
@@ -35,6 +39,7 @@ export interface Resolved {
   name: string;
   baseUrl: string;
   model: string;
+  autoModel?: boolean;
   fallbackModels?: string[];
   key: string;
   priority: number;

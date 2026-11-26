@@ -18,7 +18,7 @@ interface Req {
 
 export function serveMcp(tools: LocalTool[], input: Readable = process.stdin, output: Writable = process.stdout, info = { name: 'autobots', version: '0.1.0' }): Promise<void> {
   const defs = toFunctionDefs(tools).map((d) => ({ name: d.function.name, description: d.function.description, inputSchema: d.function.parameters }));
-  const send = (m: unknown) => output.write(JSON.stringify(m) + '\n');
+  const send = (m: unknown): void => void output.write(JSON.stringify(m) + '\n');
   const reply = (id: Req['id'], result: unknown) => send({ jsonrpc: '2.0', id, result });
   const fail = (id: Req['id'], code: number, message: string) => send({ jsonrpc: '2.0', id, error: { code, message } });
 
@@ -61,7 +61,7 @@ export function serveMcp(tools: LocalTool[], input: Readable = process.stdin, ou
       } catch {
         return fail(null, -32700, 'parse error');
       }
-      pending = pending.then(() => handle(req)).catch((e) => fail(req.id ?? null, -32603, String((e as Error).message ?? e)));
+      pending = pending.then(() => handle(req)).catch((e) => void fail(req.id ?? null, -32603, String((e as Error).message ?? e)));
     });
     rl.on('close', () => void pending.then(() => done()));
   });

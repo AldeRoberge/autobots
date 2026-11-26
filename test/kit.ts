@@ -52,6 +52,7 @@ export interface Sandbox {
 //   NOCHANGE     write nothing
 //   BREAK        delete ok.txt so the repo's checks fail
 //   FILE=<name>  write <name> with fixed content
+//   CLAIM=<name> report "I created `<name>`" without writing it (an engine whose report is wrong)
 //   WAITFOR=<f>  wait until origin main contains <f>; argv[2] is the origin path
 const FAKE_ENGINE = `import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -78,6 +79,8 @@ function run(prompt) {
   if (prompt.includes('BREAK') && existsSync('ok.txt')) unlinkSync('ok.txt');
   const file = /FILE=(\\S+)/.exec(prompt);
   if (file) writeFileSync(file[1], 'written by the fake engine\\n');
+  const claim = /CLAIM=(\\S+)/.exec(prompt);
+  if (claim) console.log('Done. I created \`' + claim[1] + '\` as asked.');
   process.exit(0);
 }
 `;

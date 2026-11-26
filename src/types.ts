@@ -49,8 +49,24 @@ export interface Idea {
   taskId?: string;
 }
 
+/** One stage of an attempt, shown as a node in the task's progress tree. */
+export interface Step {
+  /** Stable id used for time estimates, e.g. "engine:claude". */
+  key: string;
+  label: string;
+  state: 'pending' | 'running' | 'done' | 'failed' | 'skipped';
+  startedAt?: number;
+  endedAt?: number;
+  /** Why it failed or was skipped, in plain words. */
+  detail?: string;
+  /** Runs inside the step above it (dependency install runs inside verify). */
+  sub?: boolean;
+}
+
 export interface Attempt {
   n: number;
+  /** The stages of this attempt, in order, with timestamps. Pending stages are listed up front. */
+  steps?: Step[];
   engine: string;
   startedAt: number;
   endedAt?: number;

@@ -3,10 +3,12 @@ import { join } from 'node:path';
 import { attempt, type AttemptResult } from './attempt.ts';
 import { Council } from './brain.ts';
 import { ciStatus, failedLog } from './ci.ts';
+import { CodeIndex } from './codeindex.ts';
 import type { Config } from './config.ts';
 import { discoverRepos, readTaskFiles } from './discover.ts';
 import { buildEngines, type Engine } from './engines.ts';
 import { gitRaw } from './git.ts';
+import { enterPhase, finishSteps, planSteps } from './progress.ts';
 import { Registry } from './providers/registry.ts';
 import type { Log, Store } from './store.ts';
 import type { Repo, Source, Task } from './types.ts';
@@ -33,6 +35,7 @@ export class Runner {
   /** Heartbeat for the UI: proves the loop is alive even when nothing is happening. */
   lastTickAt = 0;
   lastScanAt = 0;
+  private refreshing?: Promise<void>;
   lastCiAt = 0;
   startedAt = now();
   ciGh: 'ok' | 'missing' | 'unknown' = 'unknown';
@@ -41,6 +44,10 @@ export class Runner {
   private timer?: NodeJS.Timeout;
   private locks = new Map<string, Promise<unknown>>();
   private stopping = false;
+  /** Local code search index over every repo; opened by start(), null until then. */
+  index: CodeIndex | null = null;
+  private indexTimer?: NodeJS.Timeout;
+  private indexAc = new AbortController();
 
   readonly cfg: Config;
   readonly store: Store;
@@ -51,7 +58,7 @@ export class Runner {
     this.store = store;
     this.log = log;
     this.registry = registry;
-    this.engines = buildEngines(cfg, registry);
+    this.engines = buildEngines(cfg, registry, () => this.index, () => this.repos);
   }
 
   // ───────────── lifecycle ─────────────
@@ -87,6 +94,7 @@ export class Runner {
     void this.boot().catch((e) => this.log.add('err', `boot failed: ${oneLine(String((e as Error)?.message ?? e), 160)}`)).then(() => {
       this.log.add('info', `runner started on ${this.cfg.name}: ${this.repos.length} repos`);
       void this.registry.probe();
+      this.startIndex();
       setInterval(() => void this.registry.probe(), 5 * MIN).unref();
       this.timer = setInterval(() => void this.tick(), this.cfg.pollMs);
       void this.tick();
@@ -96,9 +104,38 @@ export class Runner {
   async stop() {
     this.stopping = true;
     clearInterval(this.timer);
+    clearInterval(this.indexTimer);
+    this.indexAc.abort();
     for (const r of this.running.values()) r.ac.abort('shutdown');
     await Promise.all([...this.running.values()].map((r) => r.done));
     this.store.flush();
+    this.index?.close();
+    this.index = null;
+  }
+
+  /** Open the code index and keep it fresh: once now, then every 10 minutes. Only changed files are re-read. */
+  startIndex() {
+    if (!this.cfg.codeIndex || this.index) return;
+    try {
+      this.index = new CodeIndex(join(this.cfg.home, 'index.db'));
+    } catch (e) {
+      this.log.add('err', `code index unavailable: ${oneLine(String((e as Error)?.message ?? e), 160)}`);
+      return;
+    }
+    const pass = async () => {
+      const idx = this.index;
+      if (!idx || this.stopping) return;
+      try {
+        await idx.indexAll(this.repos.map((r) => ({ name: r.name, path: r.path })), this.indexAc.signal);
+      } catch {
+        /* retried on the next pass */
+      }
+    };
+    void pass().then(() => {
+      if (this.index) this.log.add('info', `code index ready: ${this.index.stats().files} files in ${this.index.stats().repos} repos`);
+    });
+    this.indexTimer = setInterval(() => void pass(), 10 * MIN);
+    this.indexTimer.unref();
   }
 
   /** Run until nothing is queued or running. For tests and `autobots run`. */
@@ -116,8 +153,10 @@ export class Runner {
   async refresh() {
     this.repos = await discoverRepos(this.cfg);
     this.lastScanAt = now();
-    for (const repo of this.repos) {
-      for (const ft of await readTaskFiles(repo)) {
+    // Read every repo's task files at once: one slow repo must not hold up the rest.
+    const perRepo = await Promise.all(this.repos.map(async (repo) => ({ repo, tasks: await readTaskFiles(repo) })));
+    for (const { repo, tasks } of perRepo) {
+      for (const ft of tasks) {
         this.add({ repo: repo.name, prompt: ft.prompt, priority: ft.priority, source: 'file', key: `file:${repo.name}:${hash(ft.title)}`, status: this.cfg.autoqueue ? 'queued' : 'inbox' });
       }
     }
@@ -163,8 +202,18 @@ export class Runner {
     if (r) r.ac.abort('cancel');
     else if (['inbox', 'queued', 'blocked'].includes(t.status)) this.set(t, (x) => void (x.status = 'cancelled'));
   }
+  /** Only blocked or cancelled tasks can be retried. */
+  retryable(t: Task) {
+    return t.status === 'blocked' || t.status === 'cancelled';
+  }
+  /** Change a task's priority while it has not started yet (inbox, queued or blocked). */
+  setPriority(t: Task, priority: 1 | 2 | 3) {
+    if (!['inbox', 'queued', 'blocked'].includes(t.status)) return false;
+    this.set(t, (x) => void (x.priority = priority));
+    return true;
+  }
   retry(t: Task) {
-    if (t.status !== 'blocked' && t.status !== 'cancelled') return;
+    if (!this.retryable(t)) return;
     this.set(t, (x) => {
       x.status = 'queued';
       x.epoch = x.attempts.length;
@@ -173,6 +222,20 @@ export class Runner {
       delete x.note;
     });
     void this.tick();
+  }
+  /** Retry a blocked/cancelled task with a rewritten request and/or a different engine. */
+  retryWith(t: Task, o: { prompt?: string; engine?: string }) {
+    if (t.status !== 'blocked' && t.status !== 'cancelled') return;
+    const prompt = o.prompt?.trim();
+    if (o.engine && !this.engines.has(o.engine)) throw new Error(`unknown engine "${o.engine}"`);
+    this.set(t, (x) => {
+      if (prompt) {
+        x.prompt = prompt;
+        x.title = oneLine(prompt.split('\n')[0]!, 90);
+      }
+      if (o.engine) x.engine = o.engine;
+    });
+    this.retry(t);
   }
   private set(t: Task, f: (t: Task) => void) {
     this.store.mutate(() => {
@@ -257,7 +320,12 @@ export class Runner {
     this.busy = true;
     try {
       this.lastTickAt = now();
-      if (now() - this.lastScanAt > MIN) await this.refresh();
+      // Rescan in the background: a slow scan of many repos must not stall scheduling of queued tasks.
+      if (now() - this.lastScanAt > MIN && !this.refreshing) {
+        this.refreshing = this.refresh()
+          .catch((e) => this.log.add('warn', `repo scan failed: ${oneLine(String((e as Error)?.message ?? e), 120)}`))
+          .finally(() => (this.refreshing = undefined));
+      }
       if (this.cfg.ci && now() - this.lastCiAt > 5 * MIN) void this.scanCi().catch((e) => this.log.add('warn', `CI scan failed: ${oneLine(String(e.message))}`));
       for (const t of this.store.state.tasks) {
         if (t.status === 'blocked' && t.retryAt && t.retryAt <= now()) {
@@ -309,7 +377,7 @@ export class Runner {
     this.set(task, (x) => {
       x.status = 'running';
       x.phase = 'starting';
-      x.attempts.push({ n, engine: engine.name, startedAt: now() });
+      x.attempts.push({ n, engine: engine.name, startedAt: now(), steps: planSteps(engine.name) });
     });
     this.log.add('info', `attempt ${n} on ${repo.name} with ${engine.name}: ${task.title}`, task.id);
     const done = attempt({
@@ -320,7 +388,11 @@ export class Runner {
       prompt: this.promptFor(task, repo),
       logFile,
       signal: ac.signal,
-      phase: (p) => this.set(task, (x) => (x.phase = p)),
+      phase: (p) => this.set(task, (x) => {
+        x.phase = p;
+        const a = x.attempts.at(-1);
+        if (a && !a.endedAt) enterPhase(a, p, now());
+      }),
       n,
       evidence: (f) => this.set(task, (x) => void (x.evidence = [...(x.evidence ?? []), f])),
       lock: this.lock(repo.name),
@@ -362,6 +434,7 @@ export class Runner {
         return;
       }
       Object.assign(a, { endedAt: now(), outcome: r.outcome }, pick(r));
+      finishSteps(a, r.outcome, now());
       if (r.outcome === 'delivered') {
         t.status = 'delivered';
         t.note = r.reason ?? '';

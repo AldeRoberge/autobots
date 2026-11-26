@@ -46,6 +46,7 @@ export async function discoverRepos(cfg: Config): Promise<Repo[]> {
       const name = (names.get(base) ?? 0) > 1 ? `${basename(join(path, '..'))}/${base}` : base;
       const rc = cfg.repos[name] ?? cfg.repos[base] ?? {};
       if (rc.ignore) return null;
+      if (!(await gitRaw(path, ['rev-parse', '--verify', '-q', 'HEAD'])).stdout.trim()) return null; // no commits yet: nothing to branch from
       const origin = await hasOrigin(path);
       const url = origin ? (await gitRaw(path, ['remote', 'get-url', 'origin'])).stdout.trim() : '';
       return {

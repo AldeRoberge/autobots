@@ -2,11 +2,15 @@
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { CodeIndex } from './codeindex.ts';
 import { loadConfig, loadEnv } from './config.ts';
+import { discoverRepos } from './discover.ts';
+import { serveMcp } from './mcp.ts';
 import { Registry } from './providers/registry.ts';
 import { Runner } from './runner.ts';
 import { startServer } from './server.ts';
 import { Log, Store } from './store.ts';
+import { localTools } from './tools.ts';
 import { run, which } from './util.ts';
 
 loadEnv();
@@ -36,6 +40,12 @@ Commands:
   add <repo> "<task>"    Queue a task for a repo; the task text may be given as several words
   goal "<goal>"          Ask autobots to plan a goal across your repos (watch progress in the dashboard)
   tasks [--all]          List tasks; delivered and cancelled tasks are hidden unless --all is given
+  approve <id>           Move an inbox task to the queue
+  cancel <id>            Cancel a task (stops it if it is running)
+  retry <id>             Queue a blocked or cancelled task again
+  priority <id> <1|2|3>  Set a task's priority: 1 high, 2 normal, 3 low (not for running or finished tasks)
+  search "<query>"      Search the local code index (indexes first if needed); --repo <name> limits it to one repo
+  mcp                    Serve the code search tools over MCP (stdio); the claude and codex engines start this themselves
   doctor                 Check node, git, gh, engines, providers, plugins and repo roots, then exit
 
 Options:
@@ -130,6 +140,47 @@ async function main() {
       for (const t of s.tasks.filter((t) => !['delivered', 'cancelled'].includes(t.status) || rest.includes('--all'))) console.log(`${t.id}  ${t.status.padEnd(9)} ${t.repo.padEnd(20)} ${t.title}${t.phase ? `  [${t.phase}]` : ''}`);
       break;
     }
+    case 'approve':
+    case 'cancel':
+    case 'retry': {
+      const [id] = rest;
+      if (!id) return usageError(`${cmd} needs a task id.`, `autobots ${cmd} <id>`);
+      await api(`/api/tasks/${encodeURIComponent(id)}/${cmd}`, {});
+      console.log(`${cmd === 'approve' ? 'approved' : cmd === 'cancel' ? 'cancelled' : 'queued again'} ${id}`);
+      break;
+    }
+    case 'priority': {
+      const [id, p] = rest;
+      if (!id || !['1', '2', '3'].includes(p ?? '')) return usageError('priority needs a task id and 1, 2 or 3.', 'autobots priority <id> <1|2|3>');
+      await api(`/api/tasks/${encodeURIComponent(id)}/priority`, { priority: Number(p) });
+      console.log(`priority of ${id} set to ${p}`);
+      break;
+    }
+    case 'mcp': {
+      // stdout belongs to the protocol: nothing else may print there, so no boot() and no console.log.
+      const cfg = loadConfig(flag('home'));
+      const index = new CodeIndex(join(cfg.home, 'index.db'));
+      const repos = () => discoverRepos(cfg).then((r) => r.map((x) => ({ name: x.name, path: x.path })));
+      // Cold start: index in the background so the first tool calls are not blocked; changed files are picked up later.
+      void repos().then((r) => index.indexAll(r)).catch((e) => { if (!/not open/.test((e as Error).message)) console.error('index failed:', (e as Error).message); });
+      await serveMcp(localTools({ index, repos }));
+      index.close();
+      return;
+    }
+    case 'search': {
+      const q = rest.filter((w, i) => !w.startsWith('--') && rest[i - 1] !== '--repo' && rest[i - 1] !== '--home').join(' ');
+      if (!q) return usageError('search needs a query.', 'autobots search "<query>" [--repo <name>]');
+      const cfg = loadConfig(flag('home'));
+      const index = new CodeIndex(join(cfg.home, 'index.db'));
+      const repos = (await discoverRepos(cfg)).map((x) => ({ name: x.name, path: x.path }));
+      const r = await index.indexAll(repos);
+      if (r.added || r.removed) console.error(`indexed: ${r.added} files updated, ${r.removed} removed`);
+      const repo = flag('repo');
+      const out = await localTools({ index, repos: () => repos }).find((t) => t.name === 'search_code')!.run({ query: q, ...(repo ? { repo } : {}) });
+      console.log(out);
+      index.close();
+      return;
+    }
     case 'doctor': {
       const { cfg, registry } = await boot();
       const runner = new Runner(cfg, new Store(mkdtempSync(join(tmpdir(), 'ab-doctor-'))), new Log(), registry); // throwaway state: doctor must not queue anything
@@ -146,6 +197,7 @@ async function main() {
       for (const e of runner.registry.loadErrors) ok(false, `plugin ${e.file}: ${e.message}`);
       ok(cfg.roots.every((r) => existsSync(r)), `roots: ${cfg.roots.join(', ')}`);
       ok(runner.repos.length > 0, `${runner.repos.length} repos found`);
+      ok(true, cfg.codeIndex ? 'code index and MCP tools on (disable with codeIndex: false)' : 'code index off');
       console.log(`data: ${join(cfg.home)}`);
       process.exit(0);
     }

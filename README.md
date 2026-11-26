@@ -75,7 +75,7 @@ Each persona proposes up to two changes. Then every persona scores each proposal
 
 Providers are OpenAI-compatible chat endpoints. The registry tries usable providers in priority order (lower runs first), and fails over on any error. A provider that fails is held for a time chosen by its error kind. `bionic` at priority 10 is the local model; hosted free tiers follow.
 
-Built-in providers: `bionic` (keyless, `http://localhost:1235/v1` by default; override with the `BIONIC_BASE_URL` env var or `vars.BIONIC_BASE_URL` for `bionic` in `data/keys.json`), `groq`, `cerebras`, `nvidia`, `gemini`, `mistral`, `zai`, `openrouter`, `cloudflare`, `deepseek`, `github`.
+Built-in providers: `bionic` (keyless, `http://localhost:1235/v1` by default; override with the `BIONIC_BASE_URL` env var or `vars.BIONIC_BASE_URL` for `bionic` in `data/keys.json`), `groq`, `cerebras`, `nvidia`, `gemini`, `mistral`, `zai`, `openrouter`, `cloudflare`, `deepseek`, `sambanova`, `vercel`, `llm7`.
 
 ### Giving a provider its key
 
@@ -147,7 +147,7 @@ A `Retry-After` header overrides the hold, up to 6 hours.
 
 An engine runs a task in a worktree. Order is `engines.order` (default `claude`, `codex`, `api`), overridable per repo with `repos.<name>.engines`. The first engine that is installed, not paused and has a key or tool runs the task.
 
-- **`claude`**: runs `claude -p --permission-mode acceptEdits` with the prompt on stdin.
+- **`claude`**: runs `claude -p --permission-mode acceptEdits` with the prompt on stdin. A generated settings file (`<home>/claude-settings.json`) also lets it run the repo's own checks (`npm run`/`test`, `pytest`, `go test`, `cargo test`, `dotnet test`, read-only `git status/diff/log/show`). It can never `git add`, commit or push: autobots does that. If an engine's report says it created a file that is not in the change, the attempt fails as `verify-failed` ("the engine said it created X, but that file is not in the change") and is retried.
 - **`codex`**: runs `codex exec --sandbox workspace-write -` with the prompt on stdin.
 - **`api`**: the built-in agent over the provider registry. It has tools `list_dir`, `read_file`, `write_file`, `replace_in_file`, `run` (an allowlist of project commands, no pipes or chaining) and `finish`. Paths cannot leave the worktree, `.git` is off limits, and it stops after 60 steps.
 - **custom**: any command. Add it under `engines.custom`; it is appended to the order automatically.
@@ -182,7 +182,7 @@ Optional. Every field has a default; bad values fall back to the default. `data/
 | `token` | `""` (or env `AUTOBOTS_TOKEN`) | shared secret for non-loopback access and peers |
 | `peers` | `[]` | other computers: `{ "name", "url", "token"? }` |
 | `disabledProviders` | `[]` | provider ids to leave alone |
-| `engines` | `{ "order": ["claude","codex","api"], "custom": {} }` | engine order and custom engines |
+| `engines` | `{ "order": ["claude","codex","bionic","api"], "custom": {} }` | engine order and custom engines; `bionic` runs only on the local model, `api` fails over across all providers |
 | `scout.repoHours` | `6` | minimum hours between scout passes on one repo |
 | `scout.gapMin` | `10` | minimum minutes between any two scout passes |
 | `scout.maxPerDay` | `12` | scout tasks per rolling 24 hours |

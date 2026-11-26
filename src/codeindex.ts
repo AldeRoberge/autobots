@@ -168,13 +168,13 @@ export class CodeIndex {
     try {
       for (const path of listed) {
         if (signal?.aborted || this.closed) break;
-        seen.add(path);
         let st;
         try {
           st = lstatSync(join(repo.path, path));
         } catch {
-          continue; // deleted since ls-files
+          continue; // tracked but deleted in the working tree: not seen, so it is pruned below
         }
+        seen.add(path);
         if (!st.isFile() || st.size > MAX_FILE) continue;
         const mtime = Math.floor(st.mtimeMs);
         const old = known.get(path);

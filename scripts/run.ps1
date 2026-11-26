@@ -1,0 +1,248 @@
+# autobots launcher. Called by run.bat.
+#   run.bat           start the runner and dashboard, then open the dashboard in your browser
+#   run.bat check     checks and live status only; starts nothing
+#   run.bat doctor    the full environment report (node src/cli.ts doctor)
+# If autobots is already running, a start shows its live status and opens the dashboard instead of starting a second copy.
+param([ValidateSet('start', 'check', 'doctor')][string]$Command = 'start')
+
+$ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
+$repoRoot = Split-Path -Parent $PSScriptRoot
+Set-Location -LiteralPath $repoRoot
+try { $Host.UI.RawUI.WindowTitle = 'autobots' } catch { }
+
+# ---- look ----------------------------------------------------------------------------------
+function Say-Line([string]$tag, [string]$color, [string]$text, [string]$detail = '') {
+  Write-Host ('  ' + $tag + ' ') -ForegroundColor $color -NoNewline
+  Write-Host $text -NoNewline
+  if ($detail) { Write-Host ('  ' + $detail) -ForegroundColor DarkGray } else { Write-Host '' }
+}
+function Ok([string]$t, [string]$d = '')   { Say-Line '[ ok ]' Green $t $d }
+function Warn([string]$t, [string]$d = '') { Say-Line '[warn]' Yellow $t $d }
+function Bad([string]$t, [string]$d = '')  { Say-Line '[FAIL]' Red $t $d }
+function Skip([string]$t, [string]$d = '') { Say-Line '[skip]' DarkGray $t $d }
+function Step([string]$t) { Write-Host ''; Write-Host ('  > ' + $t) -ForegroundColor Cyan }
+function Next([string]$t) { Write-Host '         next: ' -ForegroundColor Yellow -NoNewline; Write-Host $t }
+function Stop-Run([string]$msg, [string]$next = '') {
+  Write-Host ''
+  Bad $msg
+  if ($next) { Next $next }
+  Write-Host ''
+  exit 1
+}
+
+function Write-Banner {
+  $art = @'
+             _        _           _
+  __ _ _   _| |_ ___ | |__   ___ | |_ ___
+ / _` | | | | __/ _ \| '_ \ / _ \| __/ __|
+| (_| | |_| | || (_) | |_) | (_) | |_\__ \
+ \__,_|\__,_|\__\___/|_.__/ \___/ \__|___/
+'@
+  $colors = @('Cyan', 'Cyan', 'DarkCyan', 'DarkCyan', 'Blue')
+  Write-Host ''
+  $i = 0
+  foreach ($line in ($art -split "`r?`n")) {
+    if ($line.Trim() -eq '') { continue }
+    Write-Host $line -ForegroundColor $colors[[Math]::Min($i, $colors.Count - 1)]
+    $i++
+  }
+  Write-Host '  Turns tasks into verified, delivered code changes across your repos.' -ForegroundColor White
+  Write-Host ('  ' + ('-' * 66)) -ForegroundColor DarkGray
+}
+
+function Show-Panel([string]$title, [string[]]$lines, [string]$color = 'Cyan') {
+  $w = 0
+  foreach ($l in $lines) { if ($l.Length -gt $w) { $w = $l.Length } }
+  $w = [Math]::Max($w, $title.Length + 2)
+  Write-Host ''
+  Write-Host ('  .-- ' + $title + ' ' + ('-' * ($w - $title.Length)) + '.') -ForegroundColor $color
+  foreach ($l in $lines) {
+    Write-Host '  |  ' -ForegroundColor $color -NoNewline
+    Write-Host $l.PadRight($w) -NoNewline
+    Write-Host '  |' -ForegroundColor $color
+  }
+  Write-Host ("  '" + ('-' * ($w + 4)) + "'") -ForegroundColor $color
+  Write-Host ''
+}
+
+# [#######-------]  a small bar, so a number reads at a glance
+function Get-Bar([int]$value, [int]$max, [int]$width = 16) {
+  if ($max -lt 1) { $max = 1 }
+  $filled = [Math]::Min($width, [int][Math]::Round($width * $value / $max))
+  return '[' + ('#' * $filled) + ('-' * ($width - $filled)) + ']'
+}
+
+# ---- config, token, port ---------------------------------------------------------------------
+$cfg = $null
+$cfgPath = Join-Path $repoRoot 'data\config.json'
+if (Test-Path -LiteralPath $cfgPath -PathType Leaf) {
+  try { $cfg = Get-Content -Raw -LiteralPath $cfgPath | ConvertFrom-Json } catch { $cfg = $null }
+}
+function Get-Cfg([string]$name, $default) {
+  if ($null -ne $cfg -and $null -ne $cfg.PSObject.Properties[$name]) { return $cfg.$name }
+  return $default
+}
+function Get-DotEnv([string]$name) {
+  $file = Join-Path $repoRoot '.env'
+  if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return '' }
+  foreach ($line in [IO.File]::ReadAllLines($file)) {
+    if ($line -match ('^\s*' + $name + '\s*=\s*(.*?)\s*$')) { return $Matches[1].Trim('"', "'") }
+  }
+  return ''
+}
+
+$port = [int](Get-Cfg 'port' 4790)
+if ($port -lt 1 -or $port -gt 65535) { $port = 4790 }
+$token = [string]$env:AUTOBOTS_TOKEN
+if (-not $token) { $token = Get-DotEnv 'AUTOBOTS_TOKEN' }
+if (-not $token) { $token = [string](Get-Cfg 'token' '') }
+$slots = [int](Get-Cfg 'concurrency' 3)
+$dashboard = "http://127.0.0.1:$port/"
+
+function Test-Port([int]$p) {
+  $client = New-Object System.Net.Sockets.TcpClient
+  try {
+    $async = $client.BeginConnect('127.0.0.1', $p, $null, $null)
+    if (-not $async.AsyncWaitHandle.WaitOne(400)) { return $false }
+    $client.EndConnect($async)
+    return [bool]$client.Connected
+  } catch { return $false } finally { $client.Close() }
+}
+
+function Get-Live {
+  $headers = @{ 'x-autobots' = '1' }
+  if ($token) { $headers['Authorization'] = 'Bearer ' + $token }
+  try { return Invoke-RestMethod -Uri ($dashboard + 'api/summary') -Headers $headers -TimeoutSec 4 } catch { return $null }
+}
+
+function Get-Advice($s) {
+  if ($null -eq $s) { return 'Open the dashboard to see the work.' }
+  $running = @($s.running).Count
+  if ($s.paused) { return 'Paused. Resume it in the dashboard when you want work to continue.' }
+  if ([int]$s.blocked -gt 0) { return "$($s.blocked) blocked task(s). Open the dashboard to see why and unblock them." }
+  if ($running -gt 0) { return "Working on $running task(s). Nothing needed from you; watch it live in the dashboard." }
+  if ([int]$s.queued -gt 0) { return "$($s.queued) queued, nothing running yet. If that lasts, run: run.bat doctor" }
+  return 'Idle. Add work: node src\cli.ts add <repo> "task", or type one in the dashboard.'
+}
+
+function Get-StatusLines($s) {
+  $busy = @($s.running).Count
+  $lines = @(
+    ('Slots      ' + (Get-Bar $busy $slots) + "  $busy of $slots busy"),
+    ('Queued     ' + [int]$s.queued),
+    ('Blocked    ' + [int]$s.blocked),
+    ('Delivered  ' + [int]$s.delivered24h + ' in the last 24 hours')
+  )
+  foreach ($t in (@($s.running) | Select-Object -First 4)) {
+    $title = [string]$t.title
+    if ($title.Length -gt 56) { $title = $title.Substring(0, 53) + '...' }
+    $lines += ('  > ' + $t.repo + '  ' + $title)
+  }
+  $lines += ''
+  $lines += ('Next: ' + (Get-Advice $s))
+  return , $lines
+}
+
+function Count-Repos {
+  $count = 0; $ignored = 0
+  foreach ($root in @(Get-Cfg 'roots' @())) {
+    if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
+    foreach ($dir in (Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
+      if (-not (Test-Path -LiteralPath (Join-Path $dir.FullName '.git'))) { continue }
+      $p = $null
+      if ($null -ne $cfg -and $null -ne $cfg.repos) { $p = $cfg.repos.PSObject.Properties[$dir.Name] }
+      if ($null -ne $p -and $p.Value.ignore -eq $true) { $ignored++ } else { $count++ }
+    }
+  }
+  return @{ Count = $count; Ignored = $ignored }
+}
+
+# ---- start ----------------------------------------------------------------------------------
+Write-Banner
+
+Step 'Checking this machine'
+$node = Get-Command node -ErrorAction SilentlyContinue
+if ($null -eq $node) { Stop-Run 'Node.js was not found on PATH.' 'Install Node.js 22.18 or later, then run run.bat again.' }
+$nodeVersion = ((& node --version) | Out-String).Trim()
+$major = 0; $minor = 0
+if ($nodeVersion -match '^v(\d+)\.(\d+)') { $major = [int]$Matches[1]; $minor = [int]$Matches[2] }
+if ($major -lt 22 -or ($major -eq 22 -and $minor -lt 18)) {
+  Stop-Run "Node $nodeVersion is too old for autobots." 'Install Node.js 22.18 or later, then run run.bat again.'
+}
+Ok 'Node.js' $nodeVersion
+
+if ($null -eq (Get-Command git -ErrorAction SilentlyContinue)) { Stop-Run 'git was not found on PATH. autobots needs it to create worktrees.' 'Install Git for Windows, then run run.bat again.' }
+Ok 'git' ((((& git --version) | Out-String).Trim()) -replace '^git version\s*', '')
+
+foreach ($tool in @(@{ Name = 'claude'; Note = 'engine: runs tasks with Claude Code' }, @{ Name = 'codex'; Note = 'engine: runs tasks with Codex' }, @{ Name = 'gh'; Note = 'opens pull requests when a branch cannot be merged' })) {
+  if ($null -ne (Get-Command $tool.Name -ErrorAction SilentlyContinue)) { Ok $tool.Name $tool.Note }
+  else { Skip $tool.Name ('not installed; ' + $tool.Note) }
+}
+
+if ($null -eq $cfg) { Warn 'data\config.json not found or unreadable' 'autobots will create defaults on first start.' }
+else { Ok 'config' ("port $port, $slots slots") }
+if ($token) { Ok 'access token' 'set; the dashboard asks for it' } else { Skip 'access token' 'not set; the dashboard is local-only and needs none' }
+
+$repos = Count-Repos
+if ($repos.Count -gt 0) { Ok 'repos' ("$($repos.Count) found under your roots, $($repos.Ignored) ignored") }
+else { Warn 'repos' 'no git repos found under your roots. Check "roots" in data\config.json.' }
+
+if ($Command -eq 'doctor') {
+  Step 'Environment report'
+  & node src\cli.ts doctor
+  exit $LASTEXITCODE
+}
+
+Step 'Checking the port'
+if (Test-Port $port) {
+  $live = Get-Live
+  if ($null -eq $live) {
+    Stop-Run "Port $port is in use, but it is not autobots." "Set ""port"" in data\config.json to another number, then run run.bat again."
+  }
+  Ok "autobots is already running on port $port"
+  Show-Panel 'Live now' (Get-StatusLines $live) 'Green'
+  if ($Command -eq 'start') {
+    Start-Process $dashboard
+    Write-Host "  Opened $dashboard" -ForegroundColor DarkGray
+    Write-Host ''
+  }
+  exit 0
+}
+Ok "port $port is free"
+
+if ($Command -eq 'check') {
+  Show-Panel 'Ready' @(
+    "autobots would start on $dashboard",
+    'Run run.bat with no arguments to start it.'
+  ) 'Green'
+  exit 0
+}
+
+Step 'Starting autobots'
+$proc = Start-Process -FilePath $node.Source -ArgumentList @('src\cli.ts', 'up') -NoNewWindow -PassThru
+$frames = @('|', '/', '-', '\')
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$i = 0
+while (-not (Test-Port $port) -and -not $proc.HasExited -and $clock.Elapsed.TotalSeconds -lt 25) {
+  Write-Host ("`r  " + $frames[$i % 4] + '  waiting for the dashboard  ' + ('{0:N1}s' -f $clock.Elapsed.TotalSeconds) + '   ') -ForegroundColor Cyan -NoNewline
+  $i++
+  Start-Sleep -Milliseconds 150
+}
+Write-Host ("`r" + (' ' * 70) + "`r") -NoNewline
+if ($proc.HasExited) { Stop-Run "autobots stopped while starting (exit code $($proc.ExitCode))." 'Read the message above, fix it, then run run.bat again.' }
+
+$live = Get-Live
+$lines = @("Dashboard   $dashboard")
+if ($null -ne $live) { $lines += (Get-StatusLines $live) }
+elseif ($token) { $lines += "Live status is not available yet ($script:liveError). Reload the dashboard in a moment." }
+else { $lines += "Live status is not available yet ($script:liveError). Open the dashboard; it keeps retrying." }
+$lines += ''
+$lines += 'Press Ctrl+C here to stop autobots.'
+Show-Panel 'Running' $lines 'Green'
+Start-Process $dashboard
+
+$proc.WaitForExit()
+Write-Host ''
+Write-Host '  autobots stopped.' -ForegroundColor DarkGray
+exit $proc.ExitCode

@@ -110,11 +110,13 @@ export class Registry {
     }
     if (missing.length && !p.keyless) return { missing };
     const baseUrl = ((p.urlVar && this.varOf(p.id, p.urlVar)) || p.baseUrl).replace(/\{(\w+)\}/g, (_, k: string) => vals[k] ?? '');
+    const modelOverride = p.modelVar ? this.varOf(p.id, p.modelVar) : '';
     const r: Resolved = {
       id: p.id,
       name: p.name,
       baseUrl,
-      model: p.model,
+      model: modelOverride || p.model,
+      ...(!modelOverride && p.autoModel ? { autoModel: true } : {}),
       ...(p.fallbackModels?.length ? { fallbackModels: p.fallbackModels } : {}),
       key: p.vars[0] ? (vals[p.vars[0]] ?? '') : '',
       priority: p.priority ?? 50,
@@ -162,6 +164,16 @@ export class Registry {
       .sort((a, b) => a.priority - b.priority);
   }
 
+  /** Reason one specific provider can't run right now, or null. Used by single-provider engines like bionic. */
+  unavailableFor(id: string): string | null {
+    if (this.usable().some((p) => p.id === id)) return null;
+    const v = this.list().find((p) => p.id === id);
+    if (!v) return `provider ${id} is not installed`;
+    if (v.health.status === 'disabled') return `${v.name} is disabled`;
+    if (v.health.status === 'no-key') return `${v.name} has no key`;
+    return `${v.name} is paused after errors (see Providers)`;
+  }
+
   /** Reason nothing can run, or null. */
   unavailable(): string | null {
     if (this.usable().length) return null;
@@ -188,9 +200,9 @@ export class Registry {
   }
 
   /** One completion with failover down the priority list. Only throws ProviderError('unknown'|last error) when all fail. */
-  async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}, prefer?: number): Promise<{ message: ChatMessage; provider: string }> {
+  async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}, prefer?: number, only?: string): Promise<{ message: ChatMessage; provider: string }> {
     let last: ProviderError | undefined;
-    let order = this.usable();
+    let order = only ? this.usable().filter((p) => p.id === only) : this.usable();
     // `prefer` rotates the start so different agents are served by different models when several are available.
     if (prefer !== undefined && order.length > 1) {
       const k = prefer % order.length;

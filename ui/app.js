@@ -67,16 +67,123 @@ function tick() {
 }
 setInterval(tick, 1000);
 
-// ───────── api ─────────
-async function api(path, body) {
-  const r = await fetch(path, { method: body !== undefined ? 'POST' : 'GET', headers: { 'content-type': 'application/json', 'x-autobots': '1' }, body: body !== undefined ? JSON.stringify(body) : undefined });
-  if (r.status === 401) {
-    showLogin();
-    throw new Error('sign in required');
+// ───────── spinners, progress and timing ─────────
+/** A small spinning ring. Shown wherever work is in flight, so nothing looks frozen. */
+function spinner(size = 14, label = 'Working') {
+  return h('span', { class: 'spinner', role: 'status', 'aria-label': label, style: `width:${size}px;height:${size}px` });
+}
+/** 75s → "1m 15s", 3900000 → "1h 05m". */
+function fmtDur(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  return m < 60 ? `${m}m ${pad(s % 60)}s` : `${Math.floor(m / 60)}h ${pad(m % 60)}m`;
+}
+/** Average duration of a stage on this computer, or null when none has finished yet. */
+const stageAvg = (key) => S?.timing?.[key]?.avgMs ?? null;
+
+/**
+ * Where an attempt stands. Time already spent is measured; time still to come is the average of
+ * earlier finished stages with the same key. `known` stays false until there is history to use.
+ */
+function analyse(a) {
+  const now = Date.now();
+  const rows = (a.steps || []).map((s) => ({ s, est: stageAvg(s.key), dur: s.startedAt ? (s.endedAt ?? now) - s.startedAt : 0 }));
+  let spent = 0, left = 0, known = true, over = false, got = 0, live = 0, n = 0;
+  for (const { s, est, dur } of rows) {
+    if (s.state === 'skipped') continue;
+    n++;
+    if (s.state === 'done') { spent += dur; got++; }
+    else if (s.state === 'running') {
+      spent += dur;
+      live++;
+      if (est == null) known = false;
+      else if (dur > est) over = true;
+      else left += est - dur;
+    } else if (s.state === 'pending') {
+      if (est == null) known = false;
+      else left += est;
+    }
   }
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error?.message || `HTTP ${r.status}`);
-  return j;
+  const total = spent + left;
+  const share = known && total > 0 ? spent / total : n ? (got + live / 2) / n : 0;
+  return { rows, spent, left: known ? left : null, known, over, elapsed: now - a.startedAt, pct: Math.min(a.endedAt ? 1 : 0.97, share) };
+}
+/** A run's typical length, from delivered attempts on this computer. */
+function typicalRun() {
+  let n = 0, sum = 0;
+  for (const t of S?.tasks ?? []) for (const a of t.attempts) if (a.outcome === 'delivered' && a.endedAt) { sum += a.endedAt - a.startedAt; n++; }
+  return n ? { ms: sum / n, n } : null;
+}
+/** Position in the queue, in the same order the runner picks work: priority, then age. */
+function queuePosition(t) {
+  const q = S.tasks.filter((x) => x.status === 'queued').sort((a, b) => a.priority - b.priority || a.created - b.created);
+  const i = q.findIndex((x) => x.id === t.id);
+  return i < 0 ? null : { at: i + 1, of: q.length };
+}
+const ETA_HELP = 'Estimates are the average of earlier finished stages on this computer. The first runs of a stage have no estimate.';
+/** The bar and its line of numbers for one running attempt. Re-rendered every second by tickLive(). */
+function progressLine(t, a) {
+  const p = analyse(a);
+  const eta = !p.known ? 'estimating…' : p.over ? 'longer than usual' : p.left > 0 ? `about ${fmtDur(p.left)} left` : 'finishing';
+  return h('div', { class: 'pline', 'data-live': `bar|${t.id}|${a.n}`, title: `${Math.round(p.pct * 100)}% done. ${ETA_HELP} Click for every stage.`, onclick: (e) => { e.stopPropagation(); if (drawerId === t.id) $('#ptree')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); else openTask(t.id); } },
+    h('div', { class: 'bar' }, h('i', { style: `width:${Math.round(p.pct * 100)}%` })),
+    h('span', { class: 'muted sm nowrap' }, `${Math.round(p.pct * 100)}% · `, h('span', { 'data-t': a.startedAt, 'data-m': 'elapsed' }, fmtDur(p.elapsed)), ' elapsed · ', eta));
+}
+/** Keeps the live bars and trees moving without a server push. */
+function tickLive() {
+  for (const el of document.querySelectorAll('[data-live]')) {
+    const [kind, id, n] = el.dataset.live.split('|');
+    const t = task(id);
+    if (!t) continue;
+    if (kind === 'bar') {
+      const a = t.attempts.find((x) => x.n === +n);
+      if (a && !a.endedAt) el.replaceWith(progressLine(t, a));
+    } else if (kind === 'tree') el.replaceWith(taskTree(t));
+  }
+}
+setInterval(tickLive, 1000);
+
+/** Disable a button and show a spinner on it until the action finishes. */
+async function busy(btn, fn) {
+  if (!btn || btn.dataset.busy) return;
+  btn.dataset.busy = '1';
+  btn.disabled = true;
+  const sp = spinner(12, 'Working');
+  btn.prepend(sp, ' ');
+  try {
+    return await fn();
+  } finally {
+    delete btn.dataset.busy;
+    sp.remove();
+    btn.disabled = false;
+  }
+}
+
+// ───────── api ─────────
+// Requests in flight drive the thin bar under the header. It appears only if a request takes over 150 ms.
+let inflight = 0;
+let busyTimer = 0;
+function busyBar() {
+  clearTimeout(busyTimer);
+  busyTimer = setTimeout(() => $('#busy')?.classList.toggle('on', inflight > 0), 150);
+}
+async function api(path, body) {
+  inflight++;
+  busyBar();
+  try {
+    const r = await fetch(path, { method: body !== undefined ? 'POST' : 'GET', headers: { 'content-type': 'application/json', 'x-autobots': '1' }, body: body !== undefined ? JSON.stringify(body) : undefined });
+    if (r.status === 401) {
+      showLogin();
+      throw new Error('sign in required');
+    }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error?.message || `HTTP ${r.status}`);
+    return j;
+  } finally {
+    inflight--;
+    busyBar();
+  }
 }
 function toast(msg, err = false) {
   const t = h('div', { class: `toast${err ? ' err' : ''}` }, msg);
@@ -84,6 +191,74 @@ function toast(msg, err = false) {
   setTimeout(() => t.remove(), err ? 7000 : 3500);
 }
 const act = (p, body, okMsg) => api(p, body ?? {}).then(() => okMsg && toast(okMsg)).catch((e) => toast(e.message, true));
+
+// ───────── buttons that run a slow job ─────────
+// While the job runs the button shows a spinner, the elapsed time and a progress bar along its bottom edge.
+// Jobs are keyed, so a button re-rendered mid-job still shows its spinner and cannot start the job twice.
+const jobs = new Map(); // key -> { t0, expectMs }
+const fmtMs = (ms) => (ms < 60000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.floor(ms / 60000)}m ${pad(Math.floor((ms % 60000) / 1000))}s`);
+function paintJobs() {
+  for (const b of document.querySelectorAll('button[data-job]')) {
+    const j = jobs.get(b.dataset.job);
+    if (!j) continue;
+    const ms = Date.now() - j.t0;
+    const t = b.querySelector('.job-t');
+    const bar = b.querySelector('.job-bar');
+    if (t) t.textContent = fmtMs(ms);
+    // expectMs is an estimate, so the bar stops at 97% until the job really ends.
+    if (bar) bar.style.width = `${Math.min(97, (ms / j.expectMs) * 100)}%`;
+  }
+}
+setInterval(paintJobs, 200);
+/** A button for a slow job. `run` is async and reports its own outcome; a thrown error becomes an error toast. */
+function jobButton({ key, label, cls = 'btn sm', disabled = false, expectMs = 8000, run }) {
+  const b = h('button', { class: cls, type: 'button', 'data-job': key });
+  const paint = () => {
+    const j = jobs.get(key);
+    b.classList.toggle('busy', !!j);
+    if (j) {
+      b.disabled = true;
+      b.replaceChildren(ico('running', 'spin', 13), h('span', null, label), h('span', { class: 'job-t mono sm' }, fmtMs(Date.now() - j.t0)), h('i', { class: 'job-bar', style: 'width:0' }));
+      b.title = `Working… ${fmtMs(Date.now() - j.t0)} elapsed`;
+    } else {
+      b.disabled = disabled;
+      b.replaceChildren(label);
+      b.title = '';
+    }
+  };
+  b.paintNow = paint; // lets paintAllFor repaint this button when its job starts or ends
+  b.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    if (jobs.has(key)) return;
+    jobs.set(key, { t0: Date.now(), expectMs });
+    paintAllFor(key);
+    try {
+      await run();
+    } catch (x) {
+      toast(x.message, true);
+    } finally {
+      jobs.delete(key);
+      paintAllFor(key);
+    }
+  });
+  paint();
+  return b;
+}
+function paintAllFor(key) {
+  for (const x of document.querySelectorAll('button[data-job]')) if (x.dataset.job === key) x.paintNow?.();
+}
+
+// "Test now" on a provider. The server's probe times out after 20s, and it answers 200 even when the provider
+// is down, so the real result is read back from the provider's health and reported here.
+const PROBE_TIMEOUT_MS = 20000;
+const probeExpectMs = (hl) => (hl?.latencyMs ? Math.min(PROBE_TIMEOUT_MS, Math.max(2000, Math.round(hl.latencyMs * 1.5))) : 8000);
+async function testProvider(p) {
+  const t0 = Date.now();
+  const { health: hl } = await api(`/api/providers/${p.id}/probe`, {});
+  const took = fmtMs(Date.now() - t0);
+  if (hl?.status === 'ok') toast(`${p.name} works: ${hl.latencyMs} ms (checked in ${took})`);
+  else toast(`${p.name} is failing: ${hl?.lastError?.message || hl?.status || 'no answer'} (checked in ${took})`, true);
+}
 
 // ───────── clipboard ─────────
 // getText is a function so the copied text is read at click time (e.g. the live log, which keeps changing).
@@ -105,6 +280,9 @@ function copyBtn(getText) {
 // ───────── state ─────────
 let S = null;
 let live = false;
+const pageStart = Date.now();
+let lostAt = null; // when the event stream last dropped (null while connected)
+let lastOkAt = 0; // last time a state update arrived
 const openKeys = new Set();
 const STATUS = { inbox: 'Inbox', queued: 'Queued', running: 'Running', delivered: 'Delivered', blocked: 'Blocked', cancelled: 'Cancelled', planning: 'Planning', active: 'In progress', done: 'Done', attention: 'Needs you', failed: 'Failed', skipped: 'Skipped', error: 'Error' };
 const badge = (s) => h('span', { class: `st s-${s}` }, ico(s, s === 'running' || s === 'planning' ? 'spin' : '', 12), STATUS[s] || s);
@@ -138,8 +316,19 @@ function taskRow(t, onClick = true) {
       line ? h('div', { class: `meta ${t.status === 'blocked' ? 's-blocked' : ''}` }, line) : null,
       t.status === 'running' ? h('div', { class: 'shimmer' }) : null,
     ),
-    badge(t.status),
+    h('div', { class: 'row-acts' }, rowActions(t), badge(t.status)),
   );
+}
+
+// Inline per-row actions, mirroring the drawer and context menu. Clicks never open the drawer.
+function rowActions(t) {
+  const btn = (label, cls, path, ok) => h('button', { class: `btn sm ${cls}`, type: 'button', onclick: async (e) => { e.stopPropagation(); e.currentTarget.disabled = true; await act(`/api/tasks/${t.id}/${path}`, {}, ok); } }, label);
+  const out = [];
+  if (t.status === 'inbox') out.push(btn('Approve', 'primary', 'approve', 'Approved'));
+  if (t.status === 'blocked' || t.status === 'cancelled') out.push(btn('Retry', 'primary', 'retry', 'Queued again'));
+  if (['inbox', 'queued', 'running', 'blocked'].includes(t.status)) out.push(btn('Cancel', 'danger', 'cancel', 'Cancelled'));
+  out.push(copyBtn(() => t.id));
+  return out;
 }
 
 function goalCard(g) {
@@ -214,7 +403,7 @@ function homeView() {
       h('div', { class: 'kpi' }, h('div', { class: 'bars', title: 'Delivered per day, last 14 days' }, S.stats.days.map((n) => h('i', { class: n ? '' : 'z', style: `height:${Math.max(6, (n / max) * 100)}%` }))), h('span', null, `${S.stats.delivered7d} delivered in 7 days`)),
     ),
   );
-  if (blocked.length) frag.append(h('h2', { class: 's-blocked' }, ico('blocked'), 'Needs your attention'), h('div', { class: 'box' }, blocked.sort(byNew).map((t) => taskRow(t))));
+  if (blocked.length) frag.append(h('h2', { class: 's-blocked' }, ico('blocked'), 'Needs your attention', blocked.length > 1 ? h('button', { class: 'btn sm primary', style: 'margin-left:auto', type: 'button', onclick: async (e) => { e.currentTarget.disabled = true; for (const t of blocked) await act(`/api/tasks/${t.id}/retry`, {}); toast(`Queued ${blocked.length} tasks again`); } }, 'Retry all') : null), h('div', { class: 'box' }, blocked.sort(byNew).map((t) => taskRow(t))));
   frag.append(h('h2', null, ico('running', run.length ? 'spin s-running' : ''), 'Running now'));
   frag.append(run.length ? h('div', { class: 'box' }, run.map((t) => taskRow(t))) : h('div', { class: 'box' }, h('div', { class: 'empty' }, S.computer.paused ? 'Paused. Press Resume to continue.' : queued.length ? 'Starting the next task…' : 'Idle. Describe something above, or the scouts will find work.')));
   frag.append(h('h2', null, 'Goals', h('span', { class: 'cnt' }, S.goals.length)));
@@ -308,24 +497,99 @@ function sparkline(vals, title, opts = {}) {
   return svg;
 }
 
-/** Sparkline row + summary line for a provider's request log (last 24h, hourly buckets). */
-function providerStatsView(st) {
+// Compact human units: 8400 -> "8.4k", 2213 ms -> "2.2 s", 312 ms -> "312 ms".
+const compact = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n));
+const niceMs = (ms) => (ms == null ? '–' : ms < 1000 ? `${ms} ms` : ms < 60000 ? `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s` : `${Math.round(ms / 60000)} min`);
+const plural = (n, one, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+
+/** One clickable metric tile: a big readable value, a plain label, a trend line, and an explanation that opens on click. */
+function statTile(pid, key, o) {
+  const k = `pstat:${pid}:${key}`;
+  const open = openKeys.has(k);
+  const panel = h('div', { class: 'pstat-x', hidden: !open || null },
+    h('div', null, o.explain),
+    o.rows?.length ? h('ul', null, o.rows.map((r) => h('li', null, r))) : null);
+  const btn = h('button', { class: 'pstat-b', type: 'button', 'aria-expanded': String(open), title: 'Click to see what this means' },
+    h('span', { class: 'pstat-l' }, o.label, ' ', h('span', { class: 'pstat-q', 'aria-hidden': 'true' }, '?')),
+    h('span', { class: `pstat-v ${o.cls || ''}` }, o.value),
+    o.bar ? h('span', { class: 'pstat-bar', 'aria-hidden': 'true' }, o.bar.map(([w, c]) => h('i', { class: c, style: `width:${w}%` }))) : null,
+    h('span', { class: 'meta sm' }, o.sub),
+    o.spark ? h('span', { class: 'pstat-spark' }, o.spark) : null);
+  btn.addEventListener('click', () => {
+    const on = !openKeys.has(k);
+    if (on) openKeys.add(k); else openKeys.delete(k);
+    btn.setAttribute('aria-expanded', String(on));
+    panel.hidden = !on;
+  });
+  return h('div', { class: 'pstat' }, btn, panel);
+}
+
+/** Inline text that opens a short explanation when clicked. */
+function explainable(k, text, explain) {
+  const open = openKeys.has(k);
+  const panel = h('span', { class: 'explain', hidden: !open || null }, explain);
+  const b = h('button', { class: 'linkish', type: 'button', 'aria-expanded': String(open) }, text, ' ', h('span', { class: 'pstat-q', 'aria-hidden': 'true' }, '?'));
+  b.addEventListener('click', () => {
+    const on = !openKeys.has(k);
+    if (on) openKeys.add(k); else openKeys.delete(k);
+    b.setAttribute('aria-expanded', String(on));
+    panel.hidden = !on;
+  });
+  return [b, panel];
+}
+
+/** Tiles for a provider's request log. Totals cover every logged request (up to STATS_CAP); the trend lines cover the last 24 hours. */
+function providerStatsView(st, pid = '') {
   if (!st || !st.total) return null;
   const b = st.buckets;
-  const rate = b.map((x) => (x.n ? (100 * x.ok) / x.n : null));
-  const tok = b.map((x) => x.tokensIn + x.tokensOut);
-  const pct = st.successRate == null ? '-' : `${Math.round(st.successRate * 100)}%`;
-  const fmt = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n));
-  const cell = (label, svg) => h('div', { class: 'spark-cell' }, svg, h('div', { class: 'meta sm' }, label));
+  const last24 = b.reduce((a, x) => a + x.n, 0);
+  const ok = st.ok, bad = st.errors + st.timeouts;
+  const rate = st.successRate == null ? null : Math.round(st.successRate * 100);
+  const rateCls = rate == null ? '' : rate >= 80 ? 's-delivered' : rate >= 50 ? 's-active' : 's-failed';
+  const tok = st.tokensIn + st.tokensOut;
+  const inPct = tok ? Math.round((100 * st.tokensIn) / tok) : 0;
+  const perReq = Math.round(tok / st.total);
+
+  const tiles = [
+    statTile(pid, 'requests', {
+      label: 'Requests',
+      value: compact(st.total),
+      sub: `${last24.toLocaleString()} in the last 24 h`,
+      spark: sparkline(b.map((x) => x.n), `Requests per hour, last 24 hours: ${last24} total`, { min: 0 }),
+      explain: `Every call we sent to this provider and logged. Totals cover the latest ${st.total.toLocaleString()} call${st.total === 1 ? '' : 's'} (we keep up to 500). The line shows each hour of the last 24 hours.`,
+      rows: [`${ok.toLocaleString()} worked`, `${st.errors.toLocaleString()} failed with an error`, `${st.timeouts.toLocaleString()} timed out`],
+    }),
+    statTile(pid, 'success', {
+      label: 'Worked',
+      value: rate == null ? '–' : `${rate}%`,
+      cls: rateCls,
+      bar: rate == null ? null : [[rate, 'ok']],
+      sub: `${ok.toLocaleString()} of ${st.total.toLocaleString()} calls`,
+      spark: sparkline(b.map((x) => (x.n ? (100 * x.ok) / x.n : null)), `Share of calls that worked, per hour`, { min: 0, max: 100 }),
+      explain: 'The share of calls that got a usable answer. Errors and timeouts count against it. Green is 80% or better, amber 50–79%, red below 50%.',
+      rows: [`${ok.toLocaleString()} worked`, `${st.errors.toLocaleString()} errored (bad key, rate limit, or a server fault)`, `${st.timeouts.toLocaleString()} timed out (no reply in time)`, bad ? `${bad.toLocaleString()} did not work in total` : 'Nothing has failed yet'],
+    }),
+    statTile(pid, 'speed', {
+      label: 'Typical reply',
+      value: niceMs(st.avgLatencyMs),
+      sub: ok ? `average of ${plural(ok, 'working call')}` : 'no working calls yet',
+      spark: sparkline(b.map((x) => x.avgLatencyMs), `Average reply time per hour (working calls only)`, { min: 0 }),
+      explain: 'How long a full reply took, on average, from sending the request to the last word. Only calls that worked are counted, so failures do not make it look faster or slower.',
+      rows: st.avgLatencyMs != null ? [`Average: ${st.avgLatencyMs.toLocaleString()} ms`, 'Lower is faster. A few seconds is normal for a long answer.'] : null,
+    }),
+    statTile(pid, 'tokens', {
+      label: 'Tokens',
+      value: compact(tok),
+      sub: `${compact(st.tokensIn)} in · ${compact(st.tokensOut)} out`,
+      bar: tok ? [[inPct, 'in'], [100 - inPct, 'out']] : null,
+      spark: sparkline(b.map((x) => x.tokensIn + x.tokensOut), `Tokens (in + out) per hour`, { min: 0 }),
+      explain: 'Tokens are the small pieces of text a model reads and writes; they are what providers bill and limit. "In" is what we sent (your request plus code context). "Out" is what the model wrote back. Fewer tokens is cheaper and faster.',
+      rows: tok ? [`In: ${st.tokensIn.toLocaleString()} tokens (${inPct}%)`, `Out: ${st.tokensOut.toLocaleString()} tokens (${100 - inPct}%)`, `About ${perReq.toLocaleString()} tokens per call`] : ['No token counts reported by this provider yet.'],
+    }),
+  ];
   return h('div', { class: 'provider-stats' },
-    h('div', { class: 'spark-row' },
-      cell('requests', sparkline(b.map((x) => x.n), `Requests per hour, last 24h: ${st.total} logged`, { min: 0 })),
-      cell('success', sparkline(rate, `Success rate per hour: ${pct} overall (${st.errors} errors, ${st.timeouts} timeouts)`, { min: 0, max: 100 })),
-      cell('latency', sparkline(b.map((x) => x.avgLatencyMs), `Average latency of successful requests per hour: ${st.avgLatencyMs ?? '-'} ms overall`, { min: 0 })),
-      cell('tokens', sparkline(tok, `Tokens (in + out) per hour: ${st.tokensIn} in, ${st.tokensOut} out in total`, { min: 0 })),
-    ),
-    h('div', { class: 'meta' }, `${st.total} req · ${pct} ok · ${st.avgLatencyMs ?? '-'} ms avg`, st.tokensIn || st.tokensOut ? ` · ${fmt(st.tokensIn)} in / ${fmt(st.tokensOut)} out tokens` : ''),
-  );
+    h('div', { class: 'pstats-h meta' }, h('span', null, 'Last 24 hours'), h('span', null, 'Tap any tile to see what it means')),
+    h('div', { class: 'pstats' }, tiles));
 }
 
 /** 'last worked 3m ago' / 'failing since 1h' / 'never used' */
@@ -356,9 +620,9 @@ function providersView() {
         p.missing.length ? h('div', { class: 'meta' }, `needs ${p.missing.join(', ')} in data/keys.json or env`) : null,
         p.missing.length && p.signup ? h('div', { style: 'margin-top:6px' }, h('a', { class: 'btn sm', href: p.signup, target: '_blank', rel: 'noopener noreferrer' }, '🔑 Open API key page')) : null,
         p.limits ? h('div', { class: 'meta' }, p.limits) : null,
-        hl.calls ? h('div', { class: 'meta' }, `${hl.calls} calls, ${hl.failures} failed`) : null,
-        providerStatsView(p.stats),
-        h('div', { style: 'margin-top:8px' }, h('button', { class: 'btn sm', disabled: hl.status === 'no-key' || hl.status === 'disabled', onclick: async (e) => { e.target.disabled = true; await act(`/api/providers/${p.id}/probe`, {}, `Checked ${p.name}`); } }, 'Test now')),
+        hl.calls ? h('div', { class: 'meta' }, explainable(`pcalls:${p.id}`, `${hl.calls.toLocaleString()} calls since start`, `Calls this provider has handled since autobots started (not saved across restarts). ${hl.failures.toLocaleString()} of them failed, which is ${Math.round((100 * hl.failures) / hl.calls)}%.`)) : null,
+        providerStatsView(p.stats, p.id),
+        h('div', { style: 'margin-top:8px' }, jobButton({ key: `probe:${p.id}`, label: 'Test now', cls: 'btn sm test-now', disabled: hl.status === 'no-key' || hl.status === 'disabled', expectMs: probeExpectMs(hl), run: () => testProvider(p) })),
       );
     })),
   );
@@ -565,12 +829,104 @@ function makeConsole() {
   return root;
 }
 
+// ───────── AI assistant (bottom-right chat for the open task) ─────────
+const chats = new Map(); // task id -> { turns, busy, open, started }
+const OPENER = 'Why is this in its current state, what went wrong (if anything), and how do I fix it?';
+let chatEl = null;
+const ACTION_NOTE = { retry: 'Queued again', retry_with_prompt: 'Rewritten and queued again', retry_with_engine: 'Queued on the new engine', approve: 'Approved', cancel: 'Cancelled', probe_provider: 'Provider checked', resume_runner: 'Runner resumed' };
+
+function chatOf(id) {
+  if (!chats.has(id)) chats.set(id, { turns: [], busy: false, open: true, started: false });
+  return chats.get(id);
+}
+async function chatSend(id, text, hidden = false) {
+  const c = chatOf(id);
+  if (c.busy) return;
+  c.turns.push({ role: 'user', content: text, hidden });
+  c.busy = true;
+  drawChat();
+  try {
+    const r = await api(`/api/tasks/${id}/chat`, { messages: c.turns.map(({ role, content }) => ({ role, content })) });
+    c.turns.push({ role: 'assistant', content: r.reply, actions: r.actions || [], provider: r.provider });
+  } catch (e) {
+    c.turns.push({ role: 'assistant', content: e.message, error: true });
+  }
+  c.busy = false;
+  drawChat();
+}
+async function chatApply(id, turn, a) {
+  const c = chatOf(id);
+  try {
+    await api(`/api/tasks/${id}/apply`, { type: a.type, prompt: a.prompt, value: a.value });
+    turn.actions = turn.actions.filter((x) => x !== a);
+    c.turns.push({ role: 'assistant', content: `Done: ${ACTION_NOTE[a.type] || a.label}.`, note: true });
+    toast(ACTION_NOTE[a.type] || 'Done');
+  } catch (e) {
+    toast(e.message, true);
+  }
+  drawChat();
+}
+function drawChat() {
+  if (!chatEl || !drawerId) return;
+  const id = drawerId;
+  const c = chatOf(id);
+  const t = task(id);
+  const input = chatEl.querySelector('textarea');
+  const draft = input ? input.value : '';
+  const msgs = h('div', { class: 'chat-msgs', role: 'log', 'aria-live': 'polite' });
+  for (const m of c.turns) {
+    if (m.hidden) continue;
+    const el = h('div', { class: `cm ${m.role}${m.error ? ' err' : ''}${m.note ? ' note' : ''}` }, h('div', { class: 'cm-t' }, m.content));
+    if (m.actions?.length) el.append(h('div', { class: 'cm-a' }, m.actions.map((a) => h('button', { class: `btn sm${a.type === 'cancel' ? ' danger' : ' primary'}`, type: 'button', title: a.type === 'retry_with_prompt' ? a.prompt : a.type, onclick: () => chatApply(id, m, a) }, a.label))));
+    if (m.role === 'assistant' && m.provider) el.append(h('div', { class: 'meta' }, `via ${m.provider}`));
+    msgs.append(el);
+  }
+  if (c.busy) msgs.append(h('div', { class: 'cm assistant' }, h('div', { class: 'cm-t muted' }, 'Thinking…')));
+  const ta = h('textarea', { rows: 1, placeholder: 'Ask about this task…', 'aria-label': 'Ask the assistant', disabled: c.busy || null });
+  ta.value = draft;
+  const send = () => {
+    const v = ta.value.trim();
+    if (!v) return;
+    ta.value = '';
+    void chatSend(id, v);
+  };
+  ta.addEventListener('keydown', (e) => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), send()));
+  const quick = [['Why did this fail?', OPENER], ['Suggest a better request', 'Rewrite the request so it is clearer and more likely to succeed, and offer it as an action.']].map(([l, q]) => h('button', { type: 'button', class: 'chip', disabled: c.busy || null, onclick: () => chatSend(id, q) }, l));
+  chatEl.classList.toggle('min', !c.open);
+  chatEl.replaceChildren(
+    h('div', { class: 'chat-h', onclick: () => ((c.open = !c.open), drawChat()) }, h('b', null, 'Ask AI'), h('span', { class: 'muted sm grow' }, t ? t.title : ''), h('span', { class: 'sm' }, c.open ? '▾' : '▴')),
+    c.open ? [msgs, h('div', { class: 'chips' }, quick), h('form', { class: 'chat-f', onsubmit: (e) => (e.preventDefault(), send()) }, ta, h('button', { class: 'btn primary sm', type: 'submit', disabled: c.busy || null }, 'Send'))] : null,
+  );
+  if (c.open) {
+    msgs.scrollTop = msgs.scrollHeight;
+    if (draft && !c.busy) ta.focus();
+  }
+}
+function openChat(id) {
+  closeChat();
+  chatEl = h('section', { class: 'chat', 'aria-label': 'AI assistant' });
+  document.body.append(chatEl);
+  const c = chatOf(id);
+  drawChat();
+  // Explain on open: the first thing you see is what went wrong and what to do. Skipped for tasks that are simply running.
+  const t = task(id);
+  if (!c.started && t && t.status !== 'running') {
+    c.started = true;
+    void chatSend(id, OPENER, true);
+  }
+}
+function closeChat() {
+  chatEl?.remove();
+  chatEl = null;
+}
+
 // ───────── drawer ─────────
 let drawerId = null;
 let logTimer = null;
 let logEl = null;
 function closeDrawer() {
   drawerId = null;
+  closeChat();
   clearInterval(logTimer);
   $('#drawer').classList.remove('on');
   $('#scrim').classList.remove('on');
@@ -583,6 +939,7 @@ function openTask(id) {
   $('#scrim').classList.add('on');
   $('#drawer').setAttribute('aria-hidden', 'false');
   renderDrawer();
+  openChat(id);
   const poll = async () => {
     if (!drawerId) return;
     try {
@@ -646,10 +1003,96 @@ function newTask(repo) {
   ta.focus();
 }
 
+// ───────── dialog: connection help ─────────
+function showConnHelp() {
+  let d = $('#connhelp');
+  if (!d) {
+    d = h('dialog', { id: 'connhelp', 'aria-label': 'Connection to the runner' });
+    document.body.append(d);
+  }
+  const since = lostAt ?? pageStart;
+  const li = (title, text) => h('li', null, h('b', null, title), ' ', text);
+  d.replaceChildren(h('div', { style: 'padding:16px;display:grid;gap:12px;max-height:80vh;overflow:auto' },
+    h('b', { style: 'font-size:16px' }, 'Connection to the runner'),
+    h('div', null, live ? 'Connected right now.' : h('span', null, 'Disconnected for ', when(since, 'elapsed'), lastOkAt ? ` (last update ${new Date(lastOkAt).toLocaleTimeString()}).` : ' (never connected since this page opened).')),
+    h('div', null, 'This page gets live updates from the autobots process running on your computer. When that link drops, what you see may be out of date and buttons will fail until it returns. The page keeps retrying by itself.'),
+    h('b', null, 'Possible causes'),
+    h('ul', { style: 'margin:0;padding-left:20px;display:grid;gap:6px' },
+      li('The runner was stopped or crashed.', 'The terminal window running autobots was closed, hit Ctrl+C, or exited with an error.'),
+      li('The computer slept or hibernated.', 'Laptop lid closed or the machine went to sleep; the connection usually returns after waking.'),
+      li('The runner restarted.', 'During a restart (for example after an update) the page reconnects within a few seconds.'),
+      li('A different port or address.', 'The runner may now be on another port than this tab\'s address.'),
+      li('Network, VPN, proxy or firewall.', 'Matters when viewing from another device or through a remote/peer address; a VPN or antivirus can block it.'),
+      li('Sign-in expired.', 'If a token is required, the session may have ended.')),
+    h('b', null, 'How to fix it'),
+    h('ol', { style: 'margin:0;padding-left:20px;display:grid;gap:6px' },
+      li('Check the terminal', 'where you started autobots. If it is closed or shows an error, start it again with ', h('code', null, 'autobots'), ' (or the command you normally use).'),
+      li('Wait ~10 seconds', 'if it was just restarted or the computer just woke up; no action needed.'),
+      li('Reload this page', '(F5). It will pick up the current address and sign-in.'),
+      li('Check the address.', 'Use the URL the runner prints on start. It must match its host and port.'),
+      li('Disable VPN/proxy temporarily', 'or allow the port in your firewall if you are on another device.'),
+      li('Still stuck?', 'Read the last lines of the terminal output; the error there names the cause.')),
+    h('div', { style: 'display:flex;gap:8px;justify-content:flex-end' },
+      h('button', { class: 'btn', type: 'button', onclick: () => d.close() }, 'Close'),
+      h('button', { class: 'btn primary', type: 'button', onclick: () => location.reload() }, 'Reload page'))));
+  d.showModal();
+}
+
 // ───────── shell ─────────
-const view = { name: 'home' };
-const TABS = [['home', 'Overview'], ['tasks', 'Tasks'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['computers', 'Computers'], ['activity', 'Activity']];
-const VIEWS = { home: homeView, tasks: tasksView, ideas: ideasView, providers: providersView, computers: computersView, activity: activityView };
+const view ={ name: 'home' };
+const TABS = [['home', 'Overview'], ['tasks', 'Tasks'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['computers', 'Computers'], ['activity', 'Activity'], ['settings', 'Settings']];
+// Themes. 'system' follows the OS; 'dark'/'light' are built in; the rest are custom (CSS in app.css).
+const THEMES = [
+  { id: 'system', name: 'Match my computer', note: 'Light or dark, whichever your system uses' },
+  { id: 'dark', name: 'Midnight Coder', note: 'The classic dark look', colors: ['#0d1117', '#2f81f7', '#e6edf3'] },
+  { id: 'light', name: 'Daytime Paper', note: 'Plain white, easy on sunny days', colors: ['#ffffff', '#0969da', '#1f2328'] },
+  { id: 'brushed-toaster', name: 'Brushed Toaster', note: 'Grey metal, glossy blue buttons, very 2006', colors: ['#e6e6e6', '#1f5fbf', '#111111'] },
+  { id: 'frosted-phone-2027', name: 'Tomorrow Phone', note: 'Soft glass cards and rounded everything', colors: ['#f2f2f7', '#007aff', '#000000'] },
+  { id: 'beige-brick-box', name: 'Beige Brick Box', note: 'Grey window frames and a blue title bar, 1998 style', colors: ['#c0c0c0', '#000080', '#000000'] },
+  { id: 'frosted-gummy-bear', name: 'Frosted Gummy Bear', note: 'Sky-blue glass with a soft glow', colors: ['#cfe3f3', '#1e6fd0', '#0b2540'] },
+  { id: 'pea-soup-handheld', name: 'Pea Soup Handheld', note: 'Four shades of green, pixel font, no color', colors: ['#9bbc0f', '#0f380f', '#306230'] },
+];
+const currentTheme = () => { try { return localStorage.getItem('theme') || 'system'; } catch { return 'system'; } };
+function applyTheme(id) {
+  if (!id || id === 'system') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = id;
+  try { localStorage.setItem('theme', id || 'system'); } catch {}
+  if (view.name === 'settings') render(true);
+}
+function settingsView() {
+  const cur = currentTheme();
+  const grid = h('div', { class: 'theme-grid', role: 'group', 'aria-label': 'Theme' }, THEMES.map((t) => {
+    // Swatch colors are inline so every card shows its own theme, whatever theme the page is in now.
+    const sw = t.colors
+      ? h('div', { class: 'sw', style: `background:${t.colors[0]};color:${t.colors[2]}`, 'aria-hidden': 'true' }, h('div', { class: 'sw-bar', style: `background:${t.colors[1]}` }), h('div', { class: 'sw-dots' }, t.colors.map((c) => h('i', { style: `background:${c}` }))))
+      : h('div', { class: 'sw sw-sys', 'aria-hidden': 'true' }, h('div', { class: 'sw-bar' }));
+    return h('button', { type: 'button', class: 'theme-opt', 'aria-pressed': cur === t.id ? 'true' : 'false', title: t.note, onclick: () => applyTheme(t.id) },
+      sw, h('b', null, t.name), h('span', { class: 'muted sm' }, t.note));
+  }));
+  return h('div', null,
+    h('h2', null, 'Settings'),
+    h('h3', null, 'Theme'),
+    h('p', { class: 'muted sm' }, 'Pick a look. It is saved in this browser only.'),
+    grid);
+}
+// Inline SVG icons for the header tabs (static strings, stroke uses currentColor).
+const TAB_ICONS = {
+  home: '<path d="M2 7.5 8 2.5l6 5V14H10v-3.5H6V14H2z"/>',
+  tasks: '<rect x="2" y="2" width="12" height="12" rx="2"/><path d="m5 8.3 2 2 4-4.3"/>',
+  ideas: '<path d="M6 12.5h4M6.5 14.5h3M8 1.8a4.2 4.2 0 0 0-2.6 7.5c.5.4.6.9.6 1.4h4c0-.5.1-1 .6-1.4A4.2 4.2 0 0 0 8 1.8z"/>',
+  providers: '<path d="M6 2v3M10 2v3M4 5h8v2.5a4 4 0 0 1-8 0zM8 11.5V14"/>',
+  computers: '<rect x="2" y="2.5" width="12" height="8.5" rx="1.5"/><path d="M6 14h4M8 11v3"/>',
+  activity: '<path d="M1.5 8h3l2-4.5 3 9 2-4.5h3"/>',
+  settings: '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.3 3.3l1.4 1.4M11.3 11.3l1.4 1.4M3.3 12.7l1.4-1.4M11.3 4.7l1.4-1.4"/>',
+};
+const tabIcon = (k) => {
+  const s = document.createElement('span');
+  s.className = 'ico';
+  s.setAttribute('aria-hidden', 'true');
+  s.innerHTML = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${TAB_ICONS[k]}</svg>`;
+  return s;
+};
+const VIEWS = { home: homeView, tasks: tasksView, ideas: ideasView, providers: providersView, computers: computersView, activity: activityView, settings: settingsView };
 let lastSig = '';
 let cmdBuilt = false;
 
@@ -692,7 +1135,7 @@ function render(force) {
   const blocked = S.tasks.filter((t) => t.status === 'blocked').length;
   const okP = S.providers.filter((p) => p.health.status === 'ok').length;
   const counts = { tasks: open, ideas: S.ideas.length, providers: `${okP}/${S.providers.filter((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled').length}`, computers: S.computers.filter((c) => c.online).length, home: blocked || '' };
-  $('#nav').replaceChildren(...TABS.map(([k, label]) => h('a', { href: `#${k}`, 'aria-current': view.name === k ? 'page' : null }, label, counts[k] || counts[k] === 0 ? h('span', { class: `cnt${k === 'home' && blocked ? ' attn' : ''}` }, counts[k]) : null)));
+  $('#nav').replaceChildren(...TABS.map(([k, label]) => h('a', { href: `#${k}`, 'aria-current': view.name === k ? 'page' : null }, tabIcon(k), label, counts[k] || counts[k] === 0 ? h('span', { class: `cnt${k === 'home' && blocked ? ' attn' : ''}` }, counts[k]) : null)));
   const pause = $('#pause');
   pause.textContent = S.computer.paused ? 'Resume' : 'Pause';
   pause.className = `btn sm${S.computer.paused ? ' primary' : ''}`;
@@ -701,13 +1144,16 @@ function render(force) {
   pill.className = `pill ${!live ? 'bad' : stalled ? 'warn' : 'ok'}`;
   pill.textContent = !live ? 'reconnecting…' : stalled ? 'runner loop stalled' : S.computer.paused ? 'paused' : S.computer.running.length ? `${S.computer.running.length} running` : 'idle';
   const running = live && !stalled && !S.computer.paused && S.computer.running.length > 0;
-  pill.onclick = running ? () => showTasks('running') : () => (location.hash = '#activity');
+  pill.onclick = !live ? showConnHelp : running ? () => showTasks('running') : () => (location.hash = '#activity');
   pill.onkeydown = (e) => e.key === 'Enter' && pill.onclick();
   pill.setAttribute('role', 'button');
   pill.tabIndex = 0;
-  pill.title = running ? 'Show the running tasks' : 'Show recent activity';
+  pill.title = !live ? 'Connection lost: click for causes and how to fix' : running ? 'Show the running tasks' : 'Show recent activity';
   const b = [];
-  if (!live) b.push(h('div', { class: 'bn' }, 'Lost connection to the runner. Retrying…'));
+  if (!live) {
+    const since = lostAt ?? pageStart;
+    b.push(h('div', { class: 'bn' }, lastOkAt ? 'Lost connection to the runner ' : 'Cannot reach the runner (no connection since this page opened ', when(since), lastOkAt ? '. ' : '). ', 'Retrying automatically… ', h('button', { class: 'btn sm', type: 'button', onclick: showConnHelp, title: 'Possible causes and how to fix them' }, 'ⓘ Why? How to fix')));
+  }
   else if (stalled) b.push(h('div', { class: 'bn' }, 'The runner loop has not ticked for over 30 s. It may be stuck: check the terminal running autobots.'));
   if (live && !S.providers.some((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled') && !S.engines.some((e) => e.ready)) b.push(h('div', { class: 'bn warn' }, 'No engine or AI provider is ready, so nothing can run. See the Providers tab.'));
   else if (S.computer.paused) b.push(h('div', { class: 'bn warn' }, 'All work is paused.'));
@@ -742,11 +1188,9 @@ function boot() {
   $('#scrim').onclick = closeDrawer;
   $('#theme').onclick = () => {
     const cur = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
-    const next = cur === 'dark' ? 'light' : 'dark';
-    document.documentElement.dataset.theme = next;
-    try { localStorage.setItem('theme', next); } catch {}
+    applyTheme(cur === 'dark' ? 'light' : 'dark');
   };
-  try { const t = localStorage.getItem('theme'); if (t) document.documentElement.dataset.theme = t; } catch {}
+  applyTheme(currentTheme());
   addEventListener('hashchange', route);
   addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
@@ -770,8 +1214,8 @@ function boot() {
     if ($('#view') && !S) $('#view').replaceChildren(h('div', { class: 'box' }, h('div', { class: 'empty err' }, `Could not load the runner state (${e.message}). Retrying as the connection comes back…`)));
   });
   const es = new EventSource('/api/events');
-  es.addEventListener('state', (e) => { live = true; apply(JSON.parse(e.data)); });
-  es.onerror = () => { live = false; render(true); };
+  es.addEventListener('state', (e) => { live = true; lostAt = null; lastOkAt = Date.now(); apply(JSON.parse(e.data)); });
+  es.onerror = () => { live = false; lostAt ??= Date.now(); if (S) render(true); };
 }
 // ───────── global context menu (self-contained) ─────────
 (() => {
@@ -804,8 +1248,8 @@ function boot() {
     if (pEl) {
       const p = S && S.providers.find((x) => x.id === pEl.dataset.provider);
       items.push({ label: 'Copy provider name', run: () => copy(pEl.dataset.pname || pEl.dataset.provider) });
-      if (pEl.dataset.signup) items.push({ label: 'Open API key page', run: () => window.open(pEl.dataset.signup, '_blank', 'noopener,noreferrer') });
-      if (p && p.health.status !== 'no-key' && p.health.status !== 'disabled') items.push({ label: 'Test now', run: () => act(`/api/providers/${p.id}/probe`, {}, `Checked ${p.name}`) });
+      if (pEl.dataset.signup && p && p.missing.length) items.push({ label: 'Open API key page', run: () => window.open(pEl.dataset.signup, '_blank', 'noopener,noreferrer') });
+      if (p && p.health.status !== 'no-key' && p.health.status !== 'disabled') items.push({ label: 'Test now', run: () => (pEl.querySelector('.test-now') ? pEl.querySelector('.test-now').click() : testProvider(p).catch((e) => toast(e.message, true))) });
     }
     if (!items.length || !sel) {
       if (items.length) items.push({ sep: true });

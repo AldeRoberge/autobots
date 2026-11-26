@@ -240,15 +240,62 @@ describe('autobots server', () => {
       assert.equal(h.runner.store.find(t.id)?.status, 'queued');
     });
 
-    it('retry leaves an inbox task alone (runner only retries blocked or cancelled)', async () => {
+    it('retry refuses an inbox task with 409 and leaves it alone', async () => {
       const t = inbox();
       const r = await post(h.url, `/api/tasks/${t.id}/retry`);
-      assert.equal(r.status, 200);
+      assert.equal(r.status, 409);
       assert.equal(h.runner.store.find(t.id)?.status, 'inbox');
     });
 
+    it('priority changes an open task and rejects bad values', async () => {
+      const t = inbox();
+      assert.equal((await post(h.url, `/api/tasks/${t.id}/priority`, { priority: 1 })).status, 200);
+      assert.equal(h.runner.store.find(t.id)?.priority, 1);
+      assert.equal((await post(h.url, `/api/tasks/${t.id}/priority`, { priority: 9 })).status, 400);
+      assert.equal(h.runner.store.find(t.id)?.priority, 1);
+    });
+
+    it('priority refuses a cancelled task with 409', async () => {
+      const t = inbox();
+      await post(h.url, `/api/tasks/${t.id}/cancel`);
+      assert.equal((await post(h.url, `/api/tasks/${t.id}/priority`, { priority: 3 })).status, 409);
+    });
+
+    it('apply retry_with_prompt rewrites the request and requeues a cancelled task', async () => {
+      const t = inbox();
+      await post(h.url, `/api/tasks/${t.id}/cancel`);
+      const r = await post(h.url, `/api/tasks/${t.id}/apply`, { type: 'retry_with_prompt', prompt: 'a clearer request' });
+      assert.equal(r.status, 200);
+      const x = h.runner.store.find(t.id)!;
+      assert.equal(x.status, 'queued');
+      assert.equal(x.prompt, 'a clearer request');
+      assert.equal(x.title, 'a clearer request');
+    });
+
+    it('apply refuses to retry a task that is not blocked or cancelled', async () => {
+      const t = inbox();
+      const r = await post(h.url, `/api/tasks/${t.id}/apply`, { type: 'retry_with_prompt', prompt: 'x' });
+      assert.equal(r.status, 409);
+      assert.equal(h.runner.store.find(t.id)?.status, 'inbox');
+    });
+
+    it('apply rejects an unknown action and an unknown engine', async () => {
+      const t = inbox();
+      await post(h.url, `/api/tasks/${t.id}/cancel`);
+      assert.equal((await post(h.url, `/api/tasks/${t.id}/apply`, { type: 'rm_rf' })).status, 400);
+      assert.equal((await post(h.url, `/api/tasks/${t.id}/apply`, { type: 'retry_with_engine', value: 'nope' })).status, 400);
+    });
+
+    it('chat without a question answers 400, and with no provider answers a JSON error', async () => {
+      const t = inbox();
+      assert.equal((await post(h.url, `/api/tasks/${t.id}/chat`, { messages: [] })).status, 400);
+      const r = await post(h.url, `/api/tasks/${t.id}/chat`, { messages: [{ role: 'user', content: 'why?' }] });
+      assert.ok([200, 502].includes(r.status));
+      if (r.status === 502) assert.equal((await r.json()).error.code, 'assistant_failed');
+    });
+
     it('returns 404 for an unknown task id', async () => {
-      for (const action of ['approve', 'cancel', 'retry']) {
+      for (const action of ['approve', 'cancel', 'retry', 'chat', 'apply']) {
         const r = await post(h.url, `/api/tasks/doesnotexist/${action}`);
         assert.equal(r.status, 404, action);
         assert.equal((await r.json()).error.code, 'no_such_task');

@@ -6,7 +6,7 @@ import { capture } from './evidence.ts';
 import { git, gitRaw } from './git.ts';
 import type { Attempt, Deliver, Outcome, Repo, Task } from './types.ts';
 import { run, tail, which } from './util.ts';
-import { detectChecks, install, runChecks, unlinkModules, usesNode } from './verify.ts';
+import { detectChecks, install, linkModules, runChecks, unlinkModules, usesNode } from './verify.ts';
 
 export interface AttemptCtx {
   cfg: Config;
@@ -57,6 +57,24 @@ export function scanDiff(diff: string): string | null {
   return null;
 }
 
+/**
+ * Files the engine's own report says it created that are not actually there. A report is a claim, not proof:
+ * "I created `VERSION`" with no such file in the commit must not count as a finished task.
+ */
+export function missingClaims(report: string, exists: (path: string) => boolean): string[] {
+  const missing = new Set<string>();
+  for (const line of report.slice(-6000).split('\n')) {
+    if (!/\b(created|wrote|new file)\b/i.test(line) || /\b(delet|remov|didn't|did not|not created|couldn't|could not)/i.test(line)) continue;
+    for (const m of line.matchAll(/`([^`\s]+)`/g)) {
+      const p = m[1]!;
+      const fileLike = /^[\w./-]+$/.test(p) && (/\.[A-Za-z]\w*$/.test(p) || /^[A-Z][A-Z_]{2,}$/.test(p));
+      if (!fileLike || p.startsWith('/') || p.split('/').includes('..') || /^https?:/.test(p)) continue;
+      if (!exists(p)) missing.add(p);
+    }
+  }
+  return [...missing];
+}
+
 /** One attempt: worktree → engine → commit → verify → deliver → cleanup. Never touches the user's checkout. */
 export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
   const { cfg, repo, task, signal } = c;
@@ -86,16 +104,23 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
     const base = repo.hasOrigin ? `origin/${repo.defaultBranch}` : repo.defaultBranch;
     await c.lock(async () => {
       if (repo.hasOrigin) await gitRaw(repo.path, ['fetch', '--prune', 'origin']);
+      // A previous attempt of this task may have left its worktree behind (Windows file locks): clear it first.
+      // The node_modules link is removed before anything else so neither git nor rm can follow it into the user's checkout.
+      unlinkModules(wt);
+      await gitRaw(repo.path, ['worktree', 'remove', '--force', wt]);
+      rmSync(wt, { recursive: true, force: true });
       await git(repo.path, ['worktree', 'prune']);
-      await git(repo.path, ['worktree', 'add', '--no-track', '-B', branch, wt, base]);
+      await git(repo.path, ['worktree', 'add', '--force', '--no-track', '-B', branch, wt, base]);
     });
+    // Reuse the user's installed dependencies instead of a fresh `npm ci` for every attempt (the slowest step by far).
+    linkModules(repo.path, wt);
     let baseSha = await git(wt, ['rev-parse', 'HEAD']);
     let installedAt = baseSha;
     // Checks are decided from the untouched base tree, so an engine cannot grant itself a passing check.
     const checks = repo.verify ?? detectChecks(wt);
 
     c.phase(`running ${c.engine.name}`);
-    const er = await c.engine.run({ cwd: wt, prompt: c.prompt, timeoutMs: cfg.engineTimeoutMs, signal, onData: log });
+    const er = await c.engine.run({ cwd: wt, repo: repo.name, prompt: c.prompt, timeoutMs: cfg.engineTimeoutMs, signal, onData: log });
     const s1 = stopped();
     if (s1) return s1;
     if (er.limitUntil) return { outcome: 'engine-error', reason: `${c.engine.name} is at its limit`, detail: tail(er.out, 1500), limitUntil: er.limitUntil };
@@ -113,6 +138,12 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
     await git(wt, await commitArgs(wt, msg));
     await git(wt, ['reset', '-q', '--hard', 'HEAD']);
 
+    const phantom = missingClaims(er.out, (p) => existsSync(join(wt, p)));
+    if (phantom.length) {
+      const list = phantom.map((p) => `\`${p}\``).join(', ');
+      return { outcome: 'verify-failed', reason: `the engine said it created ${list}, but ${phantom.length > 1 ? 'those files are' : 'that file is'} not in the change`, detail: `Engine report (tail):\n${tail(er.out, 1500)}`, files, verified: false };
+    }
+
     // ── verify ──
     const verifyTree = async (): Promise<string | null> => {
       if (!checks.length) return null;
@@ -121,6 +152,8 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
         if (!existsSync(join(wt, 'node_modules')) || (await git(wt, ['diff', '--name-only', installedAt, 'HEAD'])).split('\n').some((f) => /(^|\/)(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/.test(f))) {
           installedAt = await git(wt, ['rev-parse', 'HEAD']);
           c.phase('installing dependencies');
+          // Changed dependencies must install into the worktree itself, never into the linked user checkout.
+          unlinkModules(wt);
           const err = await install(wt, cfg.verifyTimeoutMs, signal);
           if (err) return err;
           c.phase('verifying');

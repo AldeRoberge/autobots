@@ -8,6 +8,11 @@ export interface CustomEngine {
   command: string;
   args: string[];
 }
+export interface McpServerConfig {
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+}
 export interface RepoConfig {
   ignore?: boolean;
   verify?: string[];
@@ -52,6 +57,10 @@ export interface Config {
   disabledProviders: string[];
   engines: { order: string[]; custom: Record<string, CustomEngine> };
   repos: Record<string, RepoConfig>;
+  /** Local code search for every engine: an index of all repos, served to CLI engines as an MCP server. */
+  codeIndex: boolean;
+  /** Extra MCP servers (name → how to start it) handed to the claude and codex engines. */
+  mcpServers: Record<string, McpServerConfig>;
 }
 
 export const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -84,8 +93,10 @@ export function defaults(home: string): Config {
     token: process.env.AUTOBOTS_TOKEN ?? '',
     peers: [],
     disabledProviders: [],
-    engines: { order: ['claude', 'codex', 'api'], custom: {} },
+    engines: { order: ['claude', 'codex', 'bionic', 'api'], custom: {} },
     repos: {},
+    codeIndex: true,
+    mcpServers: {},
   };
 }
 
@@ -129,6 +140,10 @@ export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT
       custom: m.engines?.custom ?? {},
     },
     repos: m.repos ?? {},
+    codeIndex: m.codeIndex ?? base.codeIndex,
+    mcpServers: Object.fromEntries(
+      Object.entries(m.mcpServers ?? {}).filter(([n, s]) => /^[\w-]+$/.test(n) && s && typeof s.command === 'string' && Array.isArray(s.args ?? [])).map(([n, s]) => [n, { ...s, args: s.args ?? [] }]),
+    ),
   };
 }
 
