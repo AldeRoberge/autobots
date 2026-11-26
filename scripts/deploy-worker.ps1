@@ -1,34 +1,35 @@
 <#
 .SYNOPSIS
   Deploy the read-only autobots dashboard to https://alderoberge.com/autobots (Cloudflare Worker in worker\),
-  the same way management's dashboard is deployed to /management.
+  the same way management's dashboard is deployed to /management. Runs on its own from run.bat; you never need to
+  run it by hand.
 
 .DESCRIPTION
-  Each step is skipped when it is already done, so you can re-run it after any failure:
-    1. checks Node and the Cloudflare login (runs `wrangler login` if you are signed out)
-    2. creates the SNAPSHOT KV namespace and writes its id into worker\wrangler.toml (commit that change; not secret)
-    3. `wrangler deploy` (route alderoberge.com/autobots, set in wrangler.toml)
-    4. Worker secrets:
-         INGEST_TOKEN    generated here, sent to wrangler, and saved as publish.token in data\config.json (gitignored),
-                         so the runner on this computer starts pushing on its next start
-         SESSION_SECRET  generated here and sent straight to wrangler, never shown
-         GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, ALLOWED_EMAILS
-                         read from the client_secret*.json you downloaded from Google (same OAuth client as
-                         management is fine), or typed by you; the secret is never echoed or stored
+  Every step is skipped when already done, and nothing in the repo is changed:
+    1. installs wrangler in worker\ and checks the Cloudflare login
+    2. finds or creates the KV namespace "autobots-snapshot" (looked up by name each time, so no id is committed)
+    3. `wrangler deploy` (route alderoberge.com/autobots), with the namespace id in worker\wrangler.local.toml (gitignored)
+    4. secrets, only the ones the Worker does not have yet:
+         INGEST_TOKEN    generated, and saved as publish.url / publish.token in data\config.json so the runner pushes
+         SESSION_SECRET  generated, never shown
+         ALLOWED_EMAILS  publish.allowedEmails in data\config.json, else the email of your Cloudflare login
+         GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET   from the newest client_secret*.json in Downloads (the Google OAuth
+                         client management uses works), or -ClientJson
     5. checks that https://alderoberge.com/autobots/ answers with the sign-in page
+  It records what it deployed in data\worker-deploy.json, so run.bat redeploys only when worker\ or ui\ changed.
 
-  Before signing in works, add this redirect URI to the Google OAuth client (APIs & Services, Credentials):
-    https://alderoberge.com/autobots/auth/callback
-  and cover alderoberge.com/autobots with a Cloudflare Access application, like /management (docs: README, Hosted copy).
+  The one thing no script can do: Google only accepts redirect URIs added in its console. If the Google client does
+  not list https://alderoberge.com/autobots/auth/callback yet, this script says so (and, when run by hand, opens the
+  console page with the URI on your clipboard).
 
+.PARAMETER Auto        Never prompt and never fail loudly: for run.bat. Missing pieces are reported and skipped.
 .PARAMETER Rotate      Set the secrets again even if they exist (signs everyone out; the runner gets the new token).
 .PARAMETER ClientJson  Path to the downloaded client_secret_*.json.
 .PARAMETER DryRun      Bundle the Worker and print what would happen; change nothing.
-
-  Run from the repo root:  powershell -ExecutionPolicy Bypass -File scripts\deploy-worker.ps1
 #>
 [CmdletBinding()]
 param(
+  [switch]$Auto,
   [switch]$Rotate,
   [string]$ClientJson = '',
   [switch]$DryRun
@@ -38,20 +39,24 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
-$RepoRoot    = Split-Path -Parent $PSScriptRoot
-$WorkerDir   = Join-Path $RepoRoot 'worker'
-$TomlPath    = Join-Path $WorkerDir 'wrangler.toml'
-$DataDir     = Join-Path $RepoRoot 'data'
-$ConfigPath  = Join-Path $DataDir 'config.json'
-$Placeholder = 'REPLACE_WITH_KV_NAMESPACE_ID'
-$SiteUrl     = 'https://alderoberge.com/autobots'
-$Redirect    = "$SiteUrl/auth/callback"
-$Utf8NoBom   = New-Object System.Text.UTF8Encoding($false)
+$RepoRoot   = Split-Path -Parent $PSScriptRoot
+$WorkerDir  = Join-Path $RepoRoot 'worker'
+$TomlPath   = Join-Path $WorkerDir 'wrangler.toml'
+$LocalToml  = Join-Path $WorkerDir 'wrangler.local.toml'
+$DataDir    = Join-Path $RepoRoot 'data'
+$ConfigPath = Join-Path $DataDir 'config.json'
+$StatePath  = Join-Path $DataDir 'worker-deploy.json'
+$KvTitle    = 'autobots-snapshot'
+$SiteUrl    = 'https://alderoberge.com/autobots'
+$Redirect   = "$SiteUrl/auth/callback"
+$Utf8NoBom  = New-Object System.Text.UTF8Encoding($false)
+
+. (Join-Path $PSScriptRoot 'lib\worker-fingerprint.ps1')
 
 function Ok([string]$t)   { Write-Host '  [ ok ] ' -ForegroundColor Green -NoNewline; Write-Host $t }
 function Warn([string]$t) { Write-Host '  [warn] ' -ForegroundColor Yellow -NoNewline; Write-Host $t }
-function Step([string]$t) { Write-Host ''; Write-Host ('  > ' + $t) -ForegroundColor Cyan }
-function Fail([string]$t) { Write-Host ''; Write-Host '  [FAIL] ' -ForegroundColor Red -NoNewline; Write-Host $t; Write-Host ''; exit 1 }
+function Step([string]$t) { if (-not $Auto) { Write-Host ''; Write-Host ('  > ' + $t) -ForegroundColor Cyan } }
+function Fail([string]$t) { throw $t }
 
 function New-Secret {
   $b = New-Object byte[] 32
@@ -59,156 +64,183 @@ function New-Secret {
   return ([Convert]::ToBase64String($b)).TrimEnd('=').Replace('+', '-').Replace('/', '_')
 }
 
-# Runs wrangler from worker\ and returns its output lines; stops on failure.
-function Invoke-Wrangler([string[]]$WranglerArgs, [string]$InputText = $null) {
+# Runs wrangler in worker\ and returns its output lines; throws with the tail of the output on failure.
+function Invoke-Wrangler([string[]]$WranglerArgs, [string]$InputText = $null, [switch]$AllowFail) {
   Push-Location -LiteralPath $WorkerDir
   try {
-    if ($null -ne $InputText) { $out = $InputText | & npx --yes wrangler @WranglerArgs 2>&1 }
-    else { $out = & npx --yes wrangler @WranglerArgs 2>&1 }
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    if ($null -ne $InputText) { $out = $InputText | & npx --no-install wrangler @WranglerArgs 2>&1 }
+    else { $out = & npx --no-install wrangler @WranglerArgs 2>&1 }
     $code = $LASTEXITCODE
+    $ErrorActionPreference = $prev
   } finally { Pop-Location }
   $lines = @($out | ForEach-Object { "$_" })
-  if ($code -ne 0) { $lines | Select-Object -Last 15 | ForEach-Object { Write-Host "         $_" -ForegroundColor DarkGray }; Fail ("wrangler " + ($WranglerArgs -join ' ') + " failed (exit $code).") }
+  if ($code -ne 0 -and -not $AllowFail) {
+    $tail = ($lines | Where-Object { $_ -notmatch 'Proxy environment|telemetry' } | Select-Object -Last 8) -join "`n         "
+    Fail ("wrangler " + ($WranglerArgs -join ' ') + " failed (exit $code):`n         $tail")
+  }
   return $lines
 }
 
-function Set-WorkerSecret([string]$Name, [string]$Value) {
-  if ($DryRun) { Ok "would set $Name"; return }
-  # `secret bulk` reads JSON on stdin, so the trailing newline PowerShell adds when piping is not part of the value.
-  $payload = @{ $Name = $Value } | ConvertTo-Json -Compress
-  Invoke-Wrangler @('secret', 'bulk') $payload | Out-Null
-  Ok "set $Name"
+# JSON from wrangler output that may have warning lines around it.
+function From-WranglerJson([string[]]$Lines) {
+  $text = $Lines -join "`n"
+  $start = $text.IndexOfAny([char[]]'[{')
+  if ($start -lt 0) { return $null }
+  try { return $text.Substring($start) | ConvertFrom-Json } catch { return $null }
 }
 
-Write-Host ''
-Write-Host '  autobots: deploy the read-only dashboard to alderoberge.com/autobots' -ForegroundColor White
-if ($DryRun) { Warn 'DRY RUN: nothing will be created, written or deployed.' }
-
-# ---- 1. tools and login ------------------------------------------------------------------------
-Step '1/5 Checking tools and the Cloudflare login'
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) { Fail 'Node is not on PATH. Install Node 22 or newer.' }
-if (-not (Test-Path -LiteralPath (Join-Path $WorkerDir 'node_modules\wrangler'))) {
-  Push-Location -LiteralPath $WorkerDir
-  try { & npm install --no-audit --no-fund | Out-Null; if ($LASTEXITCODE -ne 0) { Fail 'npm install in worker\ failed.' } } finally { Pop-Location }
+# `secret bulk` reads JSON on stdin, so the trailing newline PowerShell adds when piping is not part of a value.
+function Set-WorkerSecrets([hashtable]$Values) {
+  if ($Values.Count -eq 0) { return }
+  if ($DryRun) { Ok ('would set ' + (($Values.Keys | Sort-Object) -join ', ')); return }
+  Invoke-Wrangler @('secret', 'bulk', '--config', 'wrangler.local.toml') ($Values | ConvertTo-Json -Compress) | Out-Null
+  Ok ('set ' + (($Values.Keys | Sort-Object) -join ', '))
 }
-Ok 'wrangler installed'
-if (-not $DryRun) {
-  Push-Location -LiteralPath $WorkerDir
-  try { $who = (& npx --yes wrangler whoami 2>&1 | Out-String) } finally { Pop-Location }
-  if ($who -match 'not authenticated|You are not logged in') {
+
+function Read-Config {
+  if (-not (Test-Path -LiteralPath $ConfigPath)) { return (New-Object PSObject) }
+  try { return ([IO.File]::ReadAllText($ConfigPath) | ConvertFrom-Json) } catch { Fail "$ConfigPath is not valid JSON." }
+}
+function Get-Prop($obj, [string]$name) { if ($null -ne $obj -and $obj.PSObject.Properties.Name -contains $name) { return $obj.$name } return $null }
+
+$result = @{ ok = $false; notes = @() }
+try {
+  if (-not $Auto) { Write-Host ''; Write-Host '  autobots: deploy the read-only dashboard to alderoberge.com/autobots' -ForegroundColor White }
+  if ($DryRun) { Warn 'DRY RUN: nothing will be created, written or deployed.' }
+
+  # ---- 1. tools and login -----------------------------------------------------------------------
+  Step '1/5 Tools and the Cloudflare login'
+  if (-not (Get-Command node -ErrorAction SilentlyContinue)) { Fail 'Node is not on PATH.' }
+  if (-not (Test-Path -LiteralPath (Join-Path $WorkerDir 'node_modules\wrangler'))) {
+    Push-Location -LiteralPath $WorkerDir
+    try { & npm ci --no-audit --no-fund 2>&1 | Out-Null; if ($LASTEXITCODE -ne 0) { Fail 'npm ci in worker\ failed.' } } finally { Pop-Location }
+    Ok 'installed wrangler'
+  }
+  $who = From-WranglerJson (Invoke-Wrangler @('whoami', '--json') -AllowFail)
+  $loggedIn = $null -ne $who -and (Get-Prop $who 'loggedIn') -ne $false -and (Get-Prop $who 'email')
+  if (-not $loggedIn) {
+    if ($Auto) { Fail 'not signed in to Cloudflare (run: cd worker; npx wrangler login)' }
     Warn 'Not signed in to Cloudflare: a browser window opens for wrangler login.'
     Invoke-Wrangler @('login') | Out-Null
+    $who = From-WranglerJson (Invoke-Wrangler @('whoami', '--json'))
   }
-  Ok 'signed in to Cloudflare'
-}
+  $cfEmail = [string](Get-Prop $who 'email')
+  Ok "signed in to Cloudflare as $cfEmail"
 
-# ---- 2. KV namespace ---------------------------------------------------------------------------
-Step '2/5 KV namespace for the pushed state'
-$toml = [IO.File]::ReadAllText($TomlPath)
-if ($toml.Contains($Placeholder)) {
-  if ($DryRun) { Ok 'would create the SNAPSHOT namespace' }
-  else {
-    $out = (Invoke-Wrangler @('kv', 'namespace', 'create', 'SNAPSHOT')) -join "`n"
-    $m = [regex]::Match($out, '(?:id\s*=\s*|"id"\s*:\s*)"([0-9a-f]{32})"')
-    if (-not $m.Success) { Fail "Could not read the namespace id from wrangler's answer. Paste it into $TomlPath by hand and run again." }
-    [IO.File]::WriteAllText($TomlPath, $toml.Replace($Placeholder, $m.Groups[1].Value), $Utf8NoBom)
-    Ok ("created; id written to worker\wrangler.toml (commit it)")
-  }
-} else { Ok 'already set in worker\wrangler.toml' }
+  # ---- 2. KV namespace, found by name -------------------------------------------------------------
+  Step '2/5 KV namespace'
+  $list = From-WranglerJson (Invoke-Wrangler @('kv', 'namespace', 'list'))
+  $ns = @($list | Where-Object { $_.title -eq $KvTitle }) | Select-Object -First 1
+  if ($null -eq $ns) {
+    if ($DryRun) { $kvId = '00000000000000000000000000000000'; Ok "would create $KvTitle" }
+    else {
+      $out = (Invoke-Wrangler @('kv', 'namespace', 'create', $KvTitle)) -join "`n"
+      $m = [regex]::Match($out, '([0-9a-f]{32})')
+      if (-not $m.Success) { Fail "could not read the new namespace id from wrangler's answer" }
+      $kvId = $m.Groups[1].Value
+      Ok "created KV namespace $KvTitle"
+    }
+  } else { $kvId = [string]$ns.id; Ok "KV namespace $KvTitle exists" }
+  $toml = [IO.File]::ReadAllText($TomlPath).Replace('REPLACE_WITH_KV_NAMESPACE_ID', $kvId)
+  [IO.File]::WriteAllText($LocalToml, "# Generated by scripts\deploy-worker.ps1 from wrangler.toml. Do not edit or commit.`n" + $toml, $Utf8NoBom)
 
-# ---- 3. deploy -----------------------------------------------------------------------------------
-Step '3/5 Deploying the Worker'
-if ($DryRun) { Invoke-Wrangler @('deploy', '--dry-run', '--outdir', 'dist') | Out-Null; Ok 'bundled (dry run)' }
-else { Invoke-Wrangler @('deploy') | Select-Object -Last 6 | ForEach-Object { Write-Host "         $_" -ForegroundColor DarkGray }; Ok "deployed to $SiteUrl" }
+  # ---- 3. deploy ----------------------------------------------------------------------------------
+  Step '3/5 Deploy'
+  $fingerprint = Get-WorkerFingerprint $RepoRoot
+  $commit = ''
+  try { $commit = ((& git -C $RepoRoot rev-parse --short HEAD) | Out-String).Trim() } catch { }
+  if ($DryRun) { Invoke-Wrangler @('deploy', '--config', 'wrangler.local.toml', '--dry-run', '--outdir', 'dist') | Out-Null; Ok 'bundled (dry run)' }
+  else { Invoke-Wrangler @('deploy', '--config', 'wrangler.local.toml') | Out-Null; Ok "deployed $commit to $SiteUrl" }
 
-# ---- 4. secrets ------------------------------------------------------------------------------------
-Step '4/5 Secrets'
-$existing = @()
-if (-not $DryRun) {
-  try { $existing = @((Invoke-Wrangler @('secret', 'list', '--format', 'json')) -join "`n" | ConvertFrom-Json | ForEach-Object { $_.name }) } catch { $existing = @() }
-}
-$has = { param($n) (-not $Rotate) -and ($existing -contains $n) }
-
-# The runner's token: one value in two places, the Worker and data\config.json.
-$cfg = $null
-if (Test-Path -LiteralPath $ConfigPath) {
-  try { $cfg = [IO.File]::ReadAllText($ConfigPath) | ConvertFrom-Json } catch { Fail "$ConfigPath is not valid JSON. Fix it and run again." }
-}
-if ($null -eq $cfg) { $cfg = New-Object PSObject }
-$haveLocal = ($cfg.PSObject.Properties.Name -contains 'publish') -and $cfg.publish.token -and $cfg.publish.url
-if ((& $has 'INGEST_TOKEN') -and $haveLocal) { Ok 'INGEST_TOKEN already set, and data\config.json has it' }
-else {
-  $ingest = New-Secret
-  Set-WorkerSecret 'INGEST_TOKEN' $ingest
+  # ---- 4. secrets ---------------------------------------------------------------------------------
+  Step '4/5 Secrets'
+  $existing = @()
   if (-not $DryRun) {
-    $cfg | Add-Member -NotePropertyName publish -NotePropertyValue ([pscustomobject]@{ url = $SiteUrl; token = $ingest }) -Force
-    if (-not (Test-Path -LiteralPath $DataDir)) { New-Item -ItemType Directory -Path $DataDir | Out-Null }
-    [IO.File]::WriteAllText($ConfigPath, ($cfg | ConvertTo-Json -Depth 20), $Utf8NoBom)
-    Ok 'saved publish.url and publish.token in data\config.json (restart autobots to start pushing)'
+    $sl = From-WranglerJson (Invoke-Wrangler @('secret', 'list', '--config', 'wrangler.local.toml', '--format', 'json') -AllowFail)
+    if ($null -ne $sl) { $existing = @($sl | ForEach-Object { $_.name }) }
   }
-}
-if (& $has 'SESSION_SECRET') { Ok 'SESSION_SECRET already set' } else { Set-WorkerSecret 'SESSION_SECRET' (New-Secret) }
+  $missing = { param($n) $Rotate -or ($existing -notcontains $n) }
+  $cfg = Read-Config
+  $pub = Get-Prop $cfg 'publish'
+  $set = @{}
 
-$needGoogle = @('GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'ALLOWED_EMAILS') | Where-Object { -not (& $has $_) }
-if (-not $needGoogle) { Ok 'Google sign-in settings already set' }
-else {
+  # The runner's token lives in two places, the Worker and data\config.json, so it is replaced in both or neither.
+  if ((& $missing 'INGEST_TOKEN') -or -not (Get-Prop $pub 'token') -or -not (Get-Prop $pub 'url')) {
+    $ingest = New-Secret
+    $set['INGEST_TOKEN'] = $ingest
+  }
+  if (& $missing 'SESSION_SECRET') { $set['SESSION_SECRET'] = New-Secret }
+  if (& $missing 'ALLOWED_EMAILS') {
+    $emails = [string](Get-Prop $pub 'allowedEmails')
+    if (-not $emails) { $emails = $cfEmail }
+    $set['ALLOWED_EMAILS'] = $emails
+    $result.notes += "sign-in allowed for $emails (change with publish.allowedEmails in data\config.json and -Rotate)"
+  }
   $client = $null
-  if (-not $ClientJson) {
-    $dl = Join-Path $env:USERPROFILE 'Downloads'
-    $found = Get-ChildItem -LiteralPath $dl -Filter 'client_secret*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if ($found) {
-      $ans = (Read-Host "  [?]  Use $($found.FullName) for Google sign-in? [Y/n]").Trim()
-      if ($ans -eq '' -or $ans -match '^[yY]') { $ClientJson = $found.FullName }
+  if ((& $missing 'GOOGLE_CLIENT_ID') -or (& $missing 'GOOGLE_CLIENT_SECRET') -or -not $Auto) {
+    if (-not $ClientJson) {
+      $dl = Join-Path $env:USERPROFILE 'Downloads'
+      $found = Get-ChildItem -LiteralPath $dl -Filter 'client_secret*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+      if ($found) { $ClientJson = $found.FullName }
+    }
+    if ($ClientJson) {
+      try { $client = Get-Prop ([IO.File]::ReadAllText($ClientJson) | ConvertFrom-Json) 'web' } catch { $client = $null }
+      if ($null -eq $client -or -not (Get-Prop $client 'client_id') -or -not (Get-Prop $client 'client_secret')) { $client = $null; Warn "$ClientJson has no Web application client" }
     }
   }
-  if ($ClientJson) {
-    $j = [IO.File]::ReadAllText($ClientJson) | ConvertFrom-Json
-    $client = $j.web
-    if ($null -eq $client -or -not $client.client_id -or -not $client.client_secret) { Fail 'That file has no client_id and client_secret for a Web application.' }
-    if (@($client.redirect_uris) -notcontains $Redirect) { Warn "That client does not list $Redirect yet. Add it in the Google console, or sign-in will fail." }
-  }
-  if ($needGoogle -contains 'GOOGLE_CLIENT_ID') {
-    $id = if ($client) { [string]$client.client_id } else { (Read-Host '  [?]  Google OAuth client ID').Trim() }
-    if (-not $id) { Fail 'No client ID given.' }
-    Set-WorkerSecret 'GOOGLE_CLIENT_ID' $id
-  }
-  if ($needGoogle -contains 'GOOGLE_CLIENT_SECRET') {
-    if ($client) { $sec = [string]$client.client_secret }
-    else {
+  if ((& $missing 'GOOGLE_CLIENT_ID') -or (& $missing 'GOOGLE_CLIENT_SECRET')) {
+    if ($null -ne $client) {
+      $set['GOOGLE_CLIENT_ID'] = [string]$client.client_id
+      $set['GOOGLE_CLIENT_SECRET'] = [string]$client.client_secret
+    } elseif (-not $Auto) {
+      $id = (Read-Host '  [?]  Google OAuth client ID (the one management uses is fine)').Trim()
       $ss = Read-Host '  [?]  Google OAuth client secret (hidden)' -AsSecureString
       $sec = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($ss))
+      if ($id -and $sec) { $set['GOOGLE_CLIENT_ID'] = $id; $set['GOOGLE_CLIENT_SECRET'] = $sec }
     }
-    if (-not $sec) { Fail 'No client secret given.' }
-    Set-WorkerSecret 'GOOGLE_CLIENT_SECRET' $sec
-    $sec = $null
+    if (-not $set.ContainsKey('GOOGLE_CLIENT_ID')) { $result.notes += 'Google sign-in is not set up: put the client_secret*.json from the Google console in Downloads; the next start picks it up' }
   }
-  if ($needGoogle -contains 'ALLOWED_EMAILS') {
-    $emails = (Read-Host '  [?]  Google accounts allowed to sign in (comma separated)').Trim()
-    if (-not $emails) { Fail 'No address given: nobody could sign in.' }
-    Set-WorkerSecret 'ALLOWED_EMAILS' $emails
+  Set-WorkerSecrets $set
+  if ($set.ContainsKey('INGEST_TOKEN') -and -not $DryRun) {
+    $cfg | Add-Member -NotePropertyName publish -NotePropertyValue ([pscustomobject]@{ url = $SiteUrl; token = $set['INGEST_TOKEN'] }) -Force
+    if ($pub -and (Get-Prop $pub 'allowedEmails')) { $cfg.publish | Add-Member -NotePropertyName allowedEmails -NotePropertyValue $pub.allowedEmails -Force }
+    if (-not (Test-Path -LiteralPath $DataDir)) { New-Item -ItemType Directory -Path $DataDir | Out-Null }
+    [IO.File]::WriteAllText($ConfigPath, ($cfg | ConvertTo-Json -Depth 20), $Utf8NoBom)
+    Ok 'saved publish.url and publish.token in data\config.json'
+    $result.notes += 'restart autobots to start publishing'
   }
-}
+  if ($null -ne $client -and @(Get-Prop $client 'redirect_uris') -notcontains $Redirect) {
+    $result.notes += "add $Redirect to the Google OAuth client's redirect URIs (Google allows this only in its console)"
+    if (-not $Auto -and -not $DryRun) {
+      try { Set-Clipboard -Value $Redirect } catch { }
+      Start-Process ('https://console.cloud.google.com/apis/credentials/oauthclient/' + $client.client_id + '?project=' + (Get-Prop $client 'project_id'))
+      Warn "Opened the Google client page. The redirect URI is on your clipboard: paste it under Authorized redirect URIs and save."
+    }
+  }
 
-# ---- 5. check --------------------------------------------------------------------------------------
-Step '5/5 Checking the live page'
-if ($DryRun) { Ok 'skipped (dry run)' }
-else {
-  try {
-    $r = Invoke-WebRequest -Uri "$SiteUrl/" -Headers @{ Accept = 'text/html' } -UseBasicParsing -MaximumRedirection 0 -ErrorAction Stop
-    Warn "Got HTTP $($r.StatusCode) without signing in. Expected the sign-in page (401) or the Access login."
-  } catch {
+  # ---- 5. check -----------------------------------------------------------------------------------
+  Step '5/5 Live check'
+  if (-not $DryRun) {
     $status = 0
-    if ($_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
+    try { $r = Invoke-WebRequest -Uri "$SiteUrl/" -Headers @{ Accept = 'text/html' } -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 15 -ErrorAction Stop; $status = [int]$r.StatusCode }
+    catch { if ($_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode } }
     if ($status -eq 401) { Ok "$SiteUrl/ shows the sign-in page" }
-    elseif ($status -eq 302 -or $status -eq 303) { Ok "$SiteUrl/ redirects to a login (Cloudflare Access)" }
-    else { Warn "Could not check $SiteUrl/ (HTTP $status). Open it in a browser." }
+    elseif ($status -eq 302 -or $status -eq 303) { Ok "$SiteUrl/ redirects to a login" }
+    else { Warn "$SiteUrl/ answered HTTP $status (the route can take a minute to apply)" }
+    # complete = false makes run.bat try again on the next start, until Google sign-in is set up.
+    $signinReady = -not (& $missing 'GOOGLE_CLIENT_ID') -or $set.ContainsKey('GOOGLE_CLIENT_ID')
+    $state = [ordered]@{ fingerprint = $fingerprint; commit = $commit; deployedAt = (Get-Date).ToString('o'); complete = [bool]$signinReady }
+    if (-not (Test-Path -LiteralPath $DataDir)) { New-Item -ItemType Directory -Path $DataDir | Out-Null }
+    [IO.File]::WriteAllText($StatePath, ($state | ConvertTo-Json), $Utf8NoBom)
   }
+  $result.ok = $true
+} catch {
+  $result.notes += "$_"
 }
 
-Write-Host ''
-Write-Host '  Left for you, once:' -ForegroundColor White
-Write-Host "    - Google console, the OAuth client: add the redirect URI $Redirect"
-Write-Host '    - Cloudflare Zero Trust, Access: an application for alderoberge.com/autobots and /autobots/*, allow only you,'
-Write-Host '      plus a Bypass policy for /autobots/ingest (the Worker still checks INGEST_TOKEN there), like /management'
-Write-Host '    - restart autobots (run.bat) so it starts pushing'
-Write-Host ''
+foreach ($n in $result.notes) { if ($result.ok) { Warn $n } else { Write-Host '  [FAIL] ' -ForegroundColor Red -NoNewline; Write-Host $n } }
+if (-not $Auto) { Write-Host '' }
+if (-not $result.ok -and -not $Auto) { exit 1 }
+if (-not $result.ok) { exit 2 }
+exit 0
