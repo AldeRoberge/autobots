@@ -704,7 +704,7 @@ export class Runner {
       finishSteps(a, r.outcome, now());
       if (r.outcome === 'delivered') {
         t.status = 'delivered';
-        t.note = (r.reason ?? '') + (r.flaky?.length ? ` ${r.flaky.map((c) => `\`${c}\``).join(', ')} failed once and passed when run again, so ${r.flaky.length > 1 ? 'they look' : 'it looks'} flaky.` : '');
+        t.note = r.reason ?? '';
         st.engineFails[engine.name] = 0;
         if (r.delivered === 'merge' && r.commit && repo) {
           t.merged = { commit: r.commit, at: now(), branch: repo.defaultBranch, by: 'autobots', how: r.reason ?? 'merged' };
@@ -737,7 +737,33 @@ export class Runner {
     const lvl = r.outcome === 'delivered' ? 'ok' : r.outcome === 'cancelled' || r.outcome === 'interrupted' ? 'info' : 'warn';
     this.log.add(lvl, `${r.outcome}: ${r.reason ?? ''} (${task.title})`, task.id);
     if (recovering) this.log.add('info', `checks still failing after ${this.cfg.maxAttempts} attempts: one recovery attempt to make \`${r.failedCheck}\` pass`, task.id);
+    if (r.outcome === 'delivered' && r.known?.length && repo && task.source !== 'checks') this.queueKnownFix(repo, r.known, task);
   }
+
+  /**
+   * The base branch fails checks without any change, so verified work can no longer merge there. Queue one task to
+   * make them pass, unless such a task is already open. The same set of failures is never queued twice.
+   */
+  private queueKnownFix(repo: Repo, known: string[], from: Task) {
+    const ref = `checks:${repo.name}`;
+    if (!projectOn(this.store.state, repo.name, 'ci')) return;
+    if (this.store.state.tasks.some((t) => t.sourceRef === ref && ['inbox', 'queued', 'running', 'blocked'].includes(t.status))) return;
+    const fix = this.add({ repo: repo.name, priority: 1, source: 'checks', sourceRef: ref, key: `${ref}:${hash(known.join('\n'))}`, prompt: knownFixPrompt(repo, known, from.title) });
+    if (fix) this.log.add('warn', `${repo.name}'s checks already fail on ${repo.defaultBranch}; queued a task to fix them`, fix.id);
+  }
+}
+
+/** The request for a task that makes the base branch's failing checks pass again. */
+export function knownFixPrompt(repo: Pick<Repo, 'defaultBranch'>, known: string[], foundBy: string): string {
+  return [
+    `Fix the checks that already fail on ${repo.defaultBranch}`,
+    '',
+    `These checks fail on ${repo.defaultBranch} even without any change (found while delivering "${foundBy}"). Until they pass, autobots cannot merge verified work here:`,
+    ...known.map((k) => `- ${k}`),
+    '',
+    'Find the cause and make the smallest change that makes them pass. Run them yourself before finishing.',
+    'Do not delete, skip or loosen tests, and do not change the check scripts. If a test depends on timing, make it deterministic instead of raising its timeout.',
+  ].join('\n');
 }
 
 /** What the one recovery attempt is told: the failing check, its output, and whether the failure predates the task. */
@@ -747,7 +773,7 @@ export function recoveryNote(prev: { failedCheck?: string; preexisting?: boolean
     prev.preexisting === true
       ? `${cmd} was already failing on the untouched ${repo.defaultBranch} before this task. It is not caused by the task, but it still blocks delivery, so fix its cause too.`
       : prev.preexisting === false
-        ? `${cmd} passes on the untouched ${repo.defaultBranch}, so the earlier attempts' change broke it. Make the task's change in a way that keeps it passing.`
+        ? `${cmd} failed because of the earlier attempts' change: those failures are not on the untouched ${repo.defaultBranch}. Make the task's change in a way that keeps it passing.`
         : '';
   return [
     `RECOVERY: earlier attempts made the change, but the repo's check ${cmd} failed every time. This is the last automatic try before the task is blocked.`,

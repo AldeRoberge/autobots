@@ -8,7 +8,7 @@ export type Outcome =
   | 'interrupted'
   | 'cancelled';
 export type Deliver = 'merge' | 'pr' | 'branch';
-export type Source = 'manual' | 'file' | 'ci' | 'goal' | 'scout' | 'deploy';
+export type Source = 'manual' | 'file' | 'ci' | 'goal' | 'scout' | 'deploy' | 'checks';
 
 /** A request typed into the chat box, fanned out into one child per repo. */
 export interface Goal {
@@ -77,10 +77,12 @@ export interface Attempt {
   commit?: string;
   /** The check command that failed, when the repo's checks are what stopped this attempt. */
   failedCheck?: string;
-  /** true = that check also fails on the untouched base commit, false = the change broke it. Unset when not compared. */
+  /** true = every failure of that check also happens on the base without the change, false = the change caused one. Unset when not compared. */
   preexisting?: boolean;
   /** Checks that failed once and passed when run again. */
   flaky?: string[];
+  /** Checks that fail the same way on the base without this change, so they did not stop delivery (never a merge). */
+  known?: string[];
   /** true = checks passed, false = failed, null = no checks exist for this repo */
   verified?: boolean | null;
   delivered?: Deliver;

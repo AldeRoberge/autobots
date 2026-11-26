@@ -621,7 +621,7 @@ const SWITCHES = [
   ['ideas', 'Ideas', 'Generate ideas: scouts propose changes for this project and queue the best one'],
   ['goals', 'Goals', 'Goals you type in the chat box are planned for this project'],
   ['files', 'Task files', 'Unchecked items in this project’s task files become tasks'],
-  ['ci', 'CI fixes', 'A failing CI workflow on the default branch becomes a fix task'],
+  ['ci', 'CI fixes', 'A failing CI workflow, or checks that already fail on the default branch, become a fix task'],
   ['run', 'Run tasks', 'Queued tasks start. Off pauses the project: tasks wait, running ones finish'],
 ];
 const SWITCH_SAID = { ideas: 'Idea generation', goals: 'Goal planning', files: 'Task files', ci: 'CI fixes', run: 'Running tasks' };

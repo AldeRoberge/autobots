@@ -6,7 +6,7 @@ import { capture } from './evidence.ts';
 import { git, gitRaw } from './git.ts';
 import type { Attempt, Deliver, Outcome, Repo, Task } from './types.ts';
 import { run, tail, which } from './util.ts';
-import { DEP_FILE, detectChecks, install, linkModules, runChecks, sameDeps, unlinkModules, usesNode } from './verify.ts';
+import { depsChanged, detectChecks, install, linkModules, unlinkModules, usesNode, verifyChange } from './verify.ts';
 
 export interface AttemptCtx {
   cfg: Config;
@@ -24,7 +24,7 @@ export interface AttemptCtx {
   lock: <T>(fn: () => Promise<T>) => Promise<T>;
 }
 
-export type AttemptResult = Pick<Attempt, 'reason' | 'detail' | 'branch' | 'commit' | 'verified' | 'delivered' | 'prUrl' | 'files' | 'failedCheck' | 'preexisting' | 'flaky'> & {
+export type AttemptResult = Pick<Attempt, 'reason' | 'detail' | 'branch' | 'commit' | 'verified' | 'delivered' | 'prUrl' | 'files' | 'failedCheck' | 'preexisting' | 'flaky' | 'known'> & {
   outcome: Outcome;
   limitUntil?: number;
   /** Our own plumbing failed (git, disk): do not blame the engine. */
@@ -56,21 +56,6 @@ export async function stageChanges(wt: string): Promise<number> {
   await git(wt, ['--literal-pathspecs', 'add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], 120_000, paths.join('\0'));
   return paths.length;
 }
-/** Whether the dependency files differ between two commits in a way an install would notice. */
-export async function depsChanged(wt: string, from: string, to: string): Promise<boolean> {
-  if (from === to) return false;
-  const files = (await git(wt, ['diff', '--name-only', from, to])).split('\n').filter((f) => DEP_FILE.test(f));
-  const show = async (ref: string, f: string) => {
-    const r = await gitRaw(wt, ['show', `${ref}:${f}`]);
-    return r.code === 0 ? r.stdout : null;
-  };
-  for (const f of files) if (!sameDeps(f, await show(from, f), await show(to, f))) return true;
-  return false;
-}
-
-/** Whether a check fails on a given base commit, per repo, so a slow suite is not run twice for the same base. */
-const baseVerdicts = new Map<string, boolean>();
-
 const SECRET = /AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{36,}|sk-[A-Za-z0-9]{32,}|gsk_[A-Za-z0-9]{40,}|nvapi-[A-Za-z0-9_-]{40,}|sk_live_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[A-Za-z0-9-]{10,}/;
 const MARKER = /^(<{7}|>{7})( |$)/;
 
@@ -185,9 +170,10 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
     }
 
     // ── verify ──
-    const startSha = installedAt;
-    const flaky = new Set<string>();
-    type CheckFail = { reason: string; detail: string; failedCheck?: string };
+    // Failures the base already has (`known`) are not the change's fault, and are never retried as if they were.
+    let known: string[] = [];
+    let flaky: string[] = [];
+    type CheckFail = { reason: string; detail: string; failedCheck?: string; preexisting?: boolean };
     const verifyTree = async (): Promise<CheckFail | null> => {
       if (!checks.length) return null;
       c.phase('verifying');
@@ -204,53 +190,34 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
           c.phase('verifying');
         }
       }
-      const v = await runChecks(wt, checks, cfg.verifyTimeoutMs, signal, log, { rerun: true });
-      for (const f of v.flaky ?? []) flaky.add(f);
+      // A task queued to fix a check that already fails on the base must make it pass, not be excused by it.
+      const v = await verifyChange(wt, checks, baseSha, cfg.verifyTimeoutMs, signal, log, { strict: task.source === 'checks' });
+      known = v.known;
+      flaky = v.flaky;
       if (v.ok) return null;
-      return { reason: "the repo's checks failed", detail: v.failure ?? 'checks failed', ...(v.failed ? { failedCheck: v.failed } : {}) };
+      const cmd = v.failed ? `\`${v.failed}\`` : '';
+      const reason =
+        v.preexisting === true ? `the repo's checks failed: ${cmd} already fails on ${repo.defaultBranch} without this change` : v.preexisting === false ? `the repo's checks failed: this change broke ${cmd}` : "the repo's checks failed";
+      return { reason, detail: v.failure ?? 'checks failed', ...(v.failed ? { failedCheck: v.failed } : {}), ...(v.preexisting === undefined ? {} : { preexisting: v.preexisting }) };
     };
-    /**
-     * Run a failing check on the untouched base commit: was it already failing before the engine touched anything?
-     * null when that cannot be told fairly (the change installed different dependencies) or the attempt was stopped.
-     */
-    const failsOnBase = async (check: string): Promise<boolean | null> => {
-      if (installedAt !== startSha) return null;
-      const key = `${repo.path}\0${baseSha}\0${check}`;
-      const known = baseVerdicts.get(key);
-      if (known !== undefined) return known;
-      c.phase(`comparing with ${repo.defaultBranch}`);
-      log(`\n[autobots] Running \`${check}\` on the untouched ${repo.defaultBranch} to see whether this failure was already there.\n`);
-      await git(wt, ['checkout', '-q', '-f', '--detach', baseSha]);
-      let v;
-      try {
-        v = await runChecks(wt, [check], cfg.verifyTimeoutMs, signal, log, { rerun: true });
-      } finally {
-        await git(wt, ['checkout', '-q', '-f', branch]);
-      }
-      if (signal.aborted) return null;
-      baseVerdicts.set(key, !v.ok);
-      return !v.ok;
-    };
+    const asFailure = (f: CheckFail, reason = f.reason): AttemptResult => ({
+      outcome: 'verify-failed',
+      reason,
+      detail: f.detail,
+      files,
+      verified: false,
+      ...(f.failedCheck ? { failedCheck: f.failedCheck } : {}),
+      ...(f.preexisting === undefined ? {} : { preexisting: f.preexisting }),
+    });
     const fail = await verifyTree();
     const s2 = stopped();
     if (s2) return s2;
-    if (fail) {
-      const res: AttemptResult = { outcome: 'verify-failed', reason: fail.reason, detail: fail.detail, files, verified: false, ...(fail.failedCheck ? { failedCheck: fail.failedCheck } : {}) };
-      if (!fail.failedCheck) return res;
-      const pre = await failsOnBase(fail.failedCheck);
-      const s3 = stopped();
-      if (s3) return s3;
-      if (pre === null) return res;
-      const cmd = `\`${fail.failedCheck}\``;
-      return {
-        ...res,
-        preexisting: pre,
-        reason: pre ? `the repo's checks failed: ${cmd} was already failing on ${repo.defaultBranch} before this change` : `the repo's checks failed: this change broke ${cmd} (it passes on ${repo.defaultBranch})`,
-        detail: `${pre ? `${cmd} fails the same way on the untouched ${repo.defaultBranch}, so the failure is older than this change.` : `${cmd} passes on the untouched ${repo.defaultBranch}, so this change caused the failure.`}\n\n${fail.detail}`,
-      };
-    }
-    const verified = checks.length ? true : null;
-    const withFlaky = (r: AttemptResult): AttemptResult => (flaky.size && r.outcome === 'delivered' ? { ...r, flaky: [...flaky] } : r);
+    if (fail) return asFailure(fail);
+    const verified = checks.length ? !known.length : null;
+    const knownWhy = () => `checks already fail on ${repo.defaultBranch} without this change (${known.join('; ')}), and the change adds no new failures, so it was not merged straight to ${repo.defaultBranch}`;
+    const flakyNote = () => (flaky.length ? ` Flaky: ${flaky.join('; ')} failed once and passed when run again.` : '');
+    // Delivered results carry what the checks found, so the runner can queue a fix for failures main already has.
+    const withNotes = (r: AttemptResult): AttemptResult => (r.outcome === 'delivered' ? { ...r, ...(flaky.length ? { flaky } : {}), ...(known.length ? { known } : {}) } : r);
 
     // ── evidence: a screenshot of the finished change, when the repo can be previewed ──
     const pv = cfg.repos[repo.name]?.preview;
@@ -269,8 +236,11 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
       why = 'no origin remote, so it stays on a local branch';
     } else if (mode === 'merge' && verified !== true) {
       mode = repo.github && which('gh') ? 'pr' : 'branch';
-      why = 'the repo has no checks, so it was not merged straight to main';
+      why = known.length ? knownWhy() : 'the repo has no checks, so it was not merged straight to main';
+    } else if (known.length) {
+      why = `checks already fail on ${repo.defaultBranch} without this change (${known.join('; ')}); the change adds no new failures`;
     }
+    why += flakyNote();
 
     const openPr = async (): Promise<AttemptResult> => {
       c.phase('opening a pull request');
@@ -278,19 +248,22 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
       if (push.code !== 0) return { outcome: 'engine-error', reason: 'could not push the branch', detail: tail(push.out, 1500), files, verified };
       const commit = await git(wt, ['rev-parse', 'HEAD']);
       if (!which('gh')) return { outcome: 'delivered', reason: `pushed ${branch}; install gh to open PRs. ${why}`.trim(), branch, commit, files, verified, delivered: 'pr' };
-      const body = `${tail(task.prompt, 3000)}\n\n— Autobots task \`${task.id}\`. ${verified ? 'Checks passed.' : 'Not verified: this repo has no checks.'}`;
+      const body = `${tail(task.prompt, 3000)}\n\n— Autobots task \`${task.id}\`. ${verified ? 'Checks passed.' : known.length ? `Checks already fail on ${repo.defaultBranch} without this change, and it adds no new failures: ${known.join('; ')}.` : 'Not verified: this repo has no checks.'}${flakyNote()}`;
       const r = await run('gh', ['pr', 'create', '--base', repo.defaultBranch, '--head', branch, '--title', task.title.slice(0, 200), '--body', body], { cwd: wt, timeoutMs: 60_000 });
       const url = r.stdout.trim().split('\n').pop() ?? '';
       return { outcome: 'delivered', reason: r.code === 0 ? `opened a pull request. ${why}`.trim() : `pushed ${branch}, but gh pr create failed`, branch, commit, files, verified, delivered: 'pr', ...(r.code === 0 ? { prUrl: url } : { detail: tail(r.out, 800) }) };
     };
 
-    if (mode === 'branch') {
+    const keepOnBranch = async (): Promise<AttemptResult> => {
       keepBranch = true;
-      return withFlaky({ outcome: 'delivered', reason: `kept on branch ${branch}: ${why || 'delivery is set to branch'}`, branch, commit: await git(wt, ['rev-parse', 'HEAD']), files, verified, delivered: 'branch' });
-    }
-    if (mode === 'pr') return withFlaky(await c.lock(async () => stopped() ?? openPr()));
+      return { outcome: 'delivered', reason: `kept on branch ${branch}: ${why.trim() || 'delivery is set to branch'}`, branch, commit: await git(wt, ['rev-parse', 'HEAD']), files, verified, delivered: 'branch' };
+    };
+    const openPrOrBranch = () => (repo.github && which('gh') ? openPr() : keepOnBranch());
 
-    return withFlaky(await c.lock(async (): Promise<AttemptResult> => {
+    if (mode === 'branch') return withNotes(await keepOnBranch());
+    if (mode === 'pr') return withNotes(await c.lock(async () => stopped() ?? openPr()));
+
+    return withNotes(await c.lock(async (): Promise<AttemptResult> => {
       const early = stopped();
       if (early) return early;
       c.phase('merging to ' + repo.defaultBranch);
@@ -305,12 +278,16 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
         if (newBase !== baseSha) {
           baseSha = newBase;
           const f = await verifyTree();
-          if (f) return { outcome: 'verify-failed', reason: `checks failed after rebasing onto newer ${repo.defaultBranch}`, detail: f.detail, files, verified: false, ...(f.failedCheck ? { failedCheck: f.failedCheck } : {}) };
+          if (f) return asFailure(f, `checks failed after rebasing onto newer ${repo.defaultBranch}`);
+          if (known.length) {
+            why = knownWhy() + flakyNote();
+            return { ...(await openPrOrBranch()), verified: false };
+          }
         }
         const late = stopped();
         if (late) return late;
         const push = await gitRaw(wt, ['push', '--no-verify', 'origin', `HEAD:${repo.defaultBranch}`]);
-        if (push.code === 0) return { outcome: 'delivered', reason: `merged to ${repo.defaultBranch}`, commit: await git(wt, ['rev-parse', 'HEAD']), files, verified, delivered: 'merge' };
+        if (push.code === 0) return { outcome: 'delivered', reason: `merged to ${repo.defaultBranch}.${flakyNote()}`.replace(/\.$/, ''), commit: await git(wt, ['rev-parse', 'HEAD']), files, verified, delivered: 'merge' };
         if (/protected|GH006|GH013|rule violations|not allowed/i.test(push.out)) {
           why = `${repo.defaultBranch} is protected`;
           return openPr();

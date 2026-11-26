@@ -11,7 +11,6 @@ const LABELS = {
   check: 'Review the change',
   verify: "Run the repo's checks",
   install: 'Install dependencies',
-  baseline: 'Check whether the failure was already there',
   screenshot: 'Take a screenshot',
   deliver: 'Deliver the change',
 } as const;
@@ -34,7 +33,6 @@ function describe(phase: string, engine: string): { key: string; label: string; 
   if (phase === 'checking the change') return { key: 'check', label: LABELS.check };
   if (phase === 'verifying') return { key: 'verify', label: LABELS.verify };
   if (phase === 'installing dependencies') return { key: 'install', label: LABELS.install, sub: true };
-  if (phase.startsWith('comparing with ')) return { key: 'baseline', label: LABELS.baseline, sub: true };
   if (phase === 'taking a screenshot') return { key: 'screenshot', label: LABELS.screenshot };
   if (phase === 'opening a pull request' || phase.startsWith('merging to ')) return { key: 'deliver', label: phase.startsWith('merging') ? phase[0]!.toUpperCase() + phase.slice(1) : 'Open a pull request' };
   return { key: `other:${phase}`, label: phase };
@@ -62,7 +60,7 @@ export function enterPhase(a: Attempt, phase: string, now: number) {
     return;
   }
   const fresh: Step = { key: want.key, label: want.label, state: 'running', startedAt: now, ...(want.sub ? { sub: true } : {}) };
-  // Install and the base comparison run inside verify, after any sub-stage already there; a screenshot runs after the checks and before delivery.
+  // Install runs inside verify, after any sub-stage already there; a screenshot runs after the checks and before delivery.
   let at = steps.length;
   if (want.sub) {
     const v = steps.findIndex((s) => s.key === 'verify');

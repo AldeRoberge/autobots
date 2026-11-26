@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { git, gitRaw } from './git.ts';
 import type { Repo, Task } from './types.ts';
 import { run, tail, which } from './util.ts';
-import { detectChecks, install, linkModules, runChecks, unlinkModules, usesNode } from './verify.ts';
+import { detectChecks, install, linkModules, unlinkModules, usesNode, verifyChange } from './verify.ts';
 
 export interface MergeCtx {
   home: string;
@@ -67,6 +67,7 @@ export async function mergeDelivered(c: MergeCtx): Promise<MergeResult> {
       return { ok: false, reason: `the change conflicts with newer work on ${repo.defaultBranch}`, detail: tail(rb.out, 1200) };
     }
     const checks = repo.verify ?? detectChecks(wt);
+    let known: string[] = [];
     if (checks.length) {
       linkModules(repo.path, wt);
       if (usesNode(checks) && !existsSync(join(wt, 'node_modules'))) {
@@ -75,7 +76,10 @@ export async function mergeDelivered(c: MergeCtx): Promise<MergeResult> {
         if (err) return { ok: false, reason: 'installing dependencies failed', detail: err };
       }
       c.phase('verifying');
-      const v = await runChecks(wt, checks, c.verifyTimeoutMs, c.signal, c.log);
+      // You asked for this merge: failures the newest default branch already has without the change do not stop it.
+      const base = await git(wt, ['rev-parse', `origin/${repo.defaultBranch}`]);
+      const v = await verifyChange(wt, checks, base, c.verifyTimeoutMs, c.signal, c.log);
+      known = v.known;
       if (!v.ok) return { ok: false, reason: `the repo's checks failed on top of the newest ${repo.defaultBranch}`, detail: v.failure };
     }
     c.phase(`merging to ${repo.defaultBranch}`);
@@ -88,7 +92,8 @@ export async function mergeDelivered(c: MergeCtx): Promise<MergeResult> {
     const commit = await git(wt, ['rev-parse', 'HEAD']);
     await gitRaw(repo.path, ['branch', '-D', branch]);
     if (remote) await gitRaw(repo.path, ['push', '--no-verify', 'origin', '--delete', branch]);
-    return { ok: true, commit, how: `merged to ${repo.defaultBranch}${checks.length ? ' after the checks passed' : ''}` };
+    const how = !checks.length ? '' : known.length ? ` (the change adds no new failures; these already fail on ${repo.defaultBranch}: ${known.join('; ')})` : ' after the checks passed';
+    return { ok: true, commit, how: `merged to ${repo.defaultBranch}${how}` };
   } finally {
     unlinkModules(wt);
     await gitRaw(repo.path, ['worktree', 'remove', '--force', wt]);

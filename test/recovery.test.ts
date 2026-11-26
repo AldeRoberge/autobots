@@ -6,7 +6,7 @@ import { describe, test } from 'node:test';
 import { changedPaths, stageChanges } from '../src/attempt.ts';
 import { recoveryNote } from '../src/runner.ts';
 import { sameDeps } from '../src/verify.ts';
-import { cleanup, DEMO_FILES, fileAt, FLAKY_FILES, git, harness, headOf, makeRepo, sandbox, type Harness } from './kit.ts';
+import { cleanup, DEMO_FILES, fileAt, git, harness, headOf, makeRepo, sandbox, type Harness } from './kit.ts';
 
 const T = { timeout: 120_000 };
 
@@ -91,7 +91,7 @@ test('the recovery prompt names the check, says where the failure comes from and
   assert.match(pre, /`npm run test` was already failing on the untouched main/);
   assert.match(pre, /Do not delete, skip or loosen tests/);
   assert.match(pre, /FAIL src\/e2e\.test\.ts/);
-  assert.match(recoveryNote({ failedCheck: 'npm run test', preexisting: false }, { defaultBranch: 'main' }), /change broke it/);
+  assert.match(recoveryNote({ failedCheck: 'npm run test', preexisting: false }, { defaultBranch: 'main' }), /failed because of the earlier attempts' change/);
   assert.doesNotMatch(recoveryNote({ failedCheck: 'npm run test' }, { defaultBranch: 'main' }), /untouched/);
 });
 
@@ -109,19 +109,6 @@ describe('recovering from failed checks', { concurrency: true }, () => {
     }
   };
 
-  test('a check that fails once and passes on a rerun is flaky: the task is delivered on its first attempt, with a note', T, () =>
-    withRunner(FLAKY_FILES, async (hx, demo) => {
-      const task = hx.runner.add({ repo: 'demo', prompt: 'Add a file. FLAKY FILE=change.txt' })!;
-      await hx.runner.drain();
-      const t = hx.taskOf(task.id);
-      assert.equal(t.status, 'delivered');
-      assert.equal(t.attempts.length, 1);
-      assert.deepEqual(t.attempts[0]!.flaky, ['npm run test']);
-      assert.match(t.note ?? '', /`npm run test` failed once and passed when run again/);
-      assert.equal(fileAt(demo.origin, 'main', 'change.txt'), 'written by the fake engine');
-    }),
-  );
-
   test('a change that breaks the checks is told so, gets one recovery attempt with the check output, and is delivered when that fixes it', T, () =>
     withRunner(DEMO_FILES, async (hx, demo) => {
       const task = hx.runner.add({ repo: 'demo', prompt: 'Break, then heal. BREAK HEAL FILE=change.txt' })!;
@@ -130,7 +117,7 @@ describe('recovering from failed checks', { concurrency: true }, () => {
       assert.deepEqual(t.attempts.map((a) => a.outcome), ['verify-failed', 'verify-failed', 'delivered']);
       assert.equal(t.attempts[0]!.failedCheck, 'npm run test');
       assert.equal(t.attempts[0]!.preexisting, false);
-      assert.match(t.attempts[0]!.reason ?? '', /this change broke `npm run test` \(it passes on main\)/);
+      assert.match(t.attempts[0]!.reason ?? '', /this change broke `npm run test`/);
       assert.equal(t.status, 'delivered');
       assert.equal(t.recovery, true);
       // The recovery attempt was the one told to fix the check.
@@ -159,18 +146,28 @@ describe('recovering from failed checks', { concurrency: true }, () => {
     }),
   );
 
-  test('a check already failing on the base branch is reported as older than the change, and recovery fixes it', T, () => {
+  test('a check already failing on main does not hold the task back, and autobots queues and finishes a fix for main', T, () => {
     const { ['ok.txt']: _ok, ...broken } = DEMO_FILES;
     return withRunner(broken, async (hx, demo) => {
       const task = hx.runner.add({ repo: 'demo', prompt: 'Bump something. HEAL FILE=change.txt' })!;
       await hx.runner.drain();
+      // The task itself ships on its first attempt, on a branch: never merged while main's checks are red.
       const t = hx.taskOf(task.id);
-      assert.equal(t.attempts[0]!.preexisting, true);
-      assert.match(t.attempts[0]!.reason ?? '', /`npm run test` was already failing on main before this change/);
-      assert.match(t.attempts[0]!.detail ?? '', /fails the same way on the untouched main/);
       assert.equal(t.status, 'delivered');
-      assert.equal(t.attempts.length, 3);
+      assert.equal(t.attempts.length, 1);
+      assert.equal(t.attempts[0]!.delivered, 'branch');
+      assert.deepEqual(t.attempts[0]!.known, ['`npm run test`']);
+      assert.match(t.note ?? '', /checks already fail on main without this change/);
+
+      // The fix task may not excuse the failure it exists to fix: it is retried, then its recovery attempt heals main.
+      const fix = hx.store.state.tasks.find((x) => x.source === 'checks')!;
+      assert.equal(fix.priority, 1);
+      assert.deepEqual(fix.attempts.map((a) => a.outcome), ['verify-failed', 'verify-failed', 'delivered']);
+      assert.equal(fix.attempts[0]!.preexisting, true);
+      assert.match(fix.attempts[0]!.reason ?? '', /`npm run test` already fails on main without this change/);
+      assert.equal(fix.attempts[2]!.delivered, 'merge');
       assert.equal(fileAt(demo.origin, 'main', 'ok.txt'), 'ok');
+      assert.equal(hx.store.state.tasks.filter((x) => x.source === 'checks').length, 1);
     });
   });
 
