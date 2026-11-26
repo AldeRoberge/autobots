@@ -4,13 +4,13 @@ export class GitError extends Error {}
 
 const ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true', GCM_INTERACTIVE: 'never' };
 
-export function gitRaw(cwd: string, args: string[], timeoutMs = 120_000): Promise<RunResult> {
-  return run('git', args, { cwd, timeoutMs, env: ENV });
+export function gitRaw(cwd: string, args: string[], timeoutMs = 120_000, input?: string): Promise<RunResult> {
+  return run('git', args, { cwd, timeoutMs, env: ENV, ...(input === undefined ? {} : { input }) });
 }
 
 /** Run git, return trimmed stdout, throw GitError on failure. */
-export async function git(cwd: string, args: string[], timeoutMs = 120_000): Promise<string> {
-  const r = await gitRaw(cwd, args, timeoutMs);
+export async function git(cwd: string, args: string[], timeoutMs = 120_000, input?: string): Promise<string> {
+  const r = await gitRaw(cwd, args, timeoutMs, input);
   if (r.code !== 0) throw new GitError(`git ${args.slice(0, 3).join(' ')}: ${r.out.trim().slice(-600)}`);
   return r.stdout.trim();
 }

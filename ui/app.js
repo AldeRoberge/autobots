@@ -62,9 +62,18 @@ function elapsed(t) {
   const s = Math.max(0, Math.round((Date.now() - t) / 1000));
   return s < 3600 ? `${Math.floor(s / 60)}m ${pad(s % 60)}s` : `${Math.floor(s / 3600)}h ${pad(Math.floor((s % 3600) / 60))}m`;
 }
-const when = (t, mode = 'ago') => h('span', { 'data-t': t, 'data-m': mode, title: new Date(t).toLocaleString() }, mode === 'ago' ? ago(t) : elapsed(t));
+/** A future time as a countdown: "in 4m", "in 1h 05m", "any moment now". */
+function inTime(t) {
+  const s = Math.round((t - Date.now()) / 1000);
+  if (s < 5) return 'any moment now';
+  if (s < 60) return `in ${s}s`;
+  if (s < 3600) return `in ${Math.ceil(s / 60)}m`;
+  return `in ${Math.floor(s / 3600)}h ${pad(Math.floor((s % 3600) / 60))}m`;
+}
+const fmtWhen = (t, m) => (m === 'ago' ? ago(t) : m === 'in' ? inTime(t) : elapsed(t));
+const when = (t, mode = 'ago') => h('span', { 'data-t': t, 'data-m': mode, title: new Date(t).toLocaleString() }, fmtWhen(t, mode));
 function tick() {
-  for (const e of document.querySelectorAll('[data-t]')) e.textContent = e.dataset.m === 'ago' ? ago(+e.dataset.t) : elapsed(+e.dataset.t);
+  for (const e of document.querySelectorAll('[data-t]')) e.textContent = fmtWhen(+e.dataset.t, e.dataset.m);
 }
 setInterval(tick, 1000);
 
@@ -444,7 +453,7 @@ function homeView() {
   );
   if (blocked.length) frag.append(h('h2', { class: 's-blocked' }, ico('blocked'), 'Needs your attention', blocked.length > 1 ? h('button', { class: 'btn sm primary', style: 'margin-left:auto', type: 'button', onclick: async (e) => { e.currentTarget.disabled = true; for (const t of blocked) await act(`/api/tasks/${t.id}/retry`, {}); toast(`Queued ${blocked.length} tasks again`); } }, 'Retry all') : null), h('div', { class: 'box' }, blocked.sort(byNew).map((t) => taskRow(t))));
   frag.append(h('h2', null, ico('running', run.length ? 'spin s-running' : ''), 'Running now'));
-  frag.append(run.length ? h('div', { class: 'box' }, run.map((t) => taskRow(t))) : h('div', { class: 'box' }, h('div', { class: 'empty' }, S.computer.paused ? 'Paused. Press Resume to continue.' : queued.length ? 'Starting the next task…' : 'Idle. Describe something above, or the scouts will find work.')));
+  frag.append(run.length ? h('div', { class: 'box' }, run.map((t) => taskRow(t))) : h('div', { class: 'box' }, h('div', { class: 'empty' }, S.computer.paused ? 'Paused. Press Resume to continue.' : S.computer.waiting ? [S.computer.waiting.text, S.computer.waiting.until ? [' The first one is back ', when(S.computer.waiting.until, 'in'), '.'] : null] : queued.length ? 'Starting the next task…' : 'Idle. Describe something above, or the scouts will find work.')));
   frag.append(h('h2', null, 'Goals', h('span', { class: 'cnt' }, S.goals.length)));
   frag.append(S.goals.length ? h('div', { class: 'stack' }, S.goals.map(goalCard)) : h('div', { class: 'box' }, h('div', { class: 'empty' }, 'Nothing yet. Type a request in the box above and the bots will plan it across every repo.')));
   frag.append(h('h2', null, ico('delivered', 's-delivered'), 'Delivered', h('span', { class: 'muted sm' }, 'what changed while you were away')));
@@ -717,7 +726,7 @@ function providersView() {
   const frag = h('div', null);
   for (const e of S.pluginErrors) frag.append(h('div', { class: 'bn', style: 'border-radius:6px;margin-bottom:8px' }, `Plugin ${e.file} failed to load: ${e.message}`));
   frag.append(h('h2', null, 'Engines', h('span', { class: 'muted sm' }, 'who can do the work')));
-  frag.append(h('div', { class: 'box' }, S.engines.map((e) => h('div', { class: 'row' }, h('span', { class: `dot ${e.ready ? 'ok' : 'error'}` }), h('div', { class: 'grow' }, h('b', null, e.name), e.reason ? h('div', { class: 'meta' }, e.reason, e.holdUntil ? [' · back ', when(e.holdUntil)] : null) : h('div', { class: 'meta' }, 'ready')), e.fails ? h('span', { class: 'label' }, `${e.fails} recent failures`) : null))));
+  frag.append(h('div', { class: 'box' }, S.engines.map((e) => h('div', { class: 'row' }, h('span', { class: `dot ${e.ready ? 'ok' : 'error'}` }), h('div', { class: 'grow' }, h('b', null, e.name), e.reason ? h('div', { class: 'meta' }, e.reason, e.holdUntil ? [' · back ', when(e.holdUntil, 'in')] : null) : h('div', { class: 'meta' }, 'ready')), e.fails ? h('span', { class: 'label' }, `${e.fails} recent failures`) : null))));
   const PSTATE = { ok: 'Working', error: 'Failing', 'no-key': 'No key', disabled: 'Disabled' };
   const stateOf = (hl) => PSTATE[hl.status] || 'Not checked yet';
   const groups = [['ok', 'available'], ['unchecked', 'not checked yet'], ['error', 'failing'], ['no-key', 'need a key'], ['disabled', 'disabled']];
@@ -765,7 +774,7 @@ function providersView() {
         h('div', { class: 'prow-b' },
           modelPicker(p),
           providerBadge(hl),
-          hl.lastError ? h('div', { class: 'meta s-failed' }, `${hl.lastError.kind}: ${hl.lastError.message}`, hl.holdUntil && hl.holdUntil > Date.now() ? [' · paused, back ', when(hl.holdUntil)] : '') : null,
+          hl.lastError ? h('div', { class: 'meta s-failed' }, `${hl.lastError.kind}: ${hl.lastError.message}`, hl.holdUntil && hl.holdUntil > Date.now() ? [' · paused, back ', when(hl.holdUntil, 'in')] : '') : null,
           p.missing.length ? h('div', { class: 'meta' }, `needs ${p.missing.join(', ')} in data/keys.json or env`) : null,
           p.missing.length && p.signup ? h('div', { style: 'margin-top:6px' }, h('a', { class: 'btn sm', href: p.signup, target: '_blank', rel: 'noopener noreferrer' }, '🔑 Open API key page')) : null,
           p.limits ? h('div', { class: 'meta' }, p.limits) : null,

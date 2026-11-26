@@ -259,6 +259,7 @@ export class Runner {
       x.status = 'queued';
       x.epoch = x.attempts.length;
       x.blockedCount = 0;
+      delete x.recovery;
       delete x.retryAt;
       delete x.note;
     });
@@ -335,6 +336,30 @@ export class Runner {
       const held = h && h.until > now() ? h : undefined;
       return { name: e.name, ready: !why && !held, reason: why ?? (held ? `paused: ${held.reason}` : null), holdUntil: held?.until ?? null, fails: this.store.state.engineFails[e.name] ?? 0 };
     });
+  }
+
+  /**
+   * Why nothing is running while work waits, in words for the dashboard. null when something is running,
+   * nothing waits, or the next task is about to start.
+   */
+  queueStatus(): { text: string; until?: number } | null {
+    const st = this.store.state;
+    if (st.paused || this.running.size) return null;
+    const queued = st.tasks.filter((t) => t.status === 'queued');
+    if (!queued.length) {
+      const inbox = st.tasks.filter((t) => t.status === 'inbox').length;
+      return inbox ? { text: `${inbox} task${inbox === 1 ? '' : 's'} wait${inbox === 1 ? 's' : ''} in the inbox for your approval.` } : null;
+    }
+    const runnable = queued.filter((t) => this.repos.some((r) => r.name === t.repo));
+    if (!runnable.length) return { text: `${queued.length} queued task${queued.length === 1 ? ' is' : 's are'} for projects that are no longer on disk.` };
+    const waits = runnable.map((t) => this.pick(t, this.repos.find((r) => r.name === t.repo)!));
+    if (waits.some((w) => 'engine' in w)) return null;
+    // No queued task can get an engine: say which engines are out and when the first one is back.
+    const held = this.engineStatus().filter((e) => !e.ready);
+    const until = Math.min(...held.map((e) => e.holdUntil ?? Infinity));
+    const why = held.map((e) => `${e.name}: ${e.reason?.replace(/^paused: /, '') ?? 'unavailable'}`).join('; ');
+    const text = `${runnable.length} task${runnable.length === 1 ? ' is' : 's are'} waiting for an engine. ${held.length ? `Every engine is paused (${why}).` : 'No engine is configured.'}`;
+    return Number.isFinite(until) ? { text, until } : { text };
   }
 
   private pick(task: Task, repo: Repo): { engine: Engine } | { wait: string } {
@@ -585,18 +610,20 @@ export class Runner {
 
   private promptFor(task: Task, repo: Repo): string {
     const prev = task.attempts.slice(task.epoch ?? 0).filter((a) => a.outcome && a.outcome !== 'interrupted').at(-1);
-    return [
+    const head = [
       `You are working autonomously in a fresh git worktree of the repo "${repo.name}" (branch cut from ${repo.defaultBranch}).`,
       'Make the change below. Keep it minimal and correct. Run the repo\'s checks if you can. Do not edit TASKS.md/TODO.md.',
       'Just leave your edits and new files in the working tree. Autobots itself stages, commits, verifies and delivers them afterwards, so never run git add/commit/push and never report staging or committing as a step left for the user.',
       '',
       `TASK: ${task.prompt}`,
-      ...(prev ? ['', `A previous attempt failed: ${prev.reason}.`, prev.detail ? `Details:\n${prev.detail}` : '', 'Fix that this time.'] : []),
-    ].join('\n');
+    ];
+    if (task.recovery && prev?.failedCheck) return [...head, '', recoveryNote(prev, repo)].join('\n');
+    return [...head, ...(prev ? ['', `A previous attempt failed: ${prev.reason}.`, prev.detail ? `Details:\n${prev.detail}` : '', 'Fix that this time.'] : [])].join('\n');
   }
 
   private finish(task: Task, engine: Engine, r: AttemptResult, repo?: Repo) {
     const st = this.store.state;
+    let recovering = false;
     this.set(task, (t) => {
       const a = t.attempts.at(-1)!;
       delete t.phase;
@@ -614,7 +641,7 @@ export class Runner {
       finishSteps(a, r.outcome, now());
       if (r.outcome === 'delivered') {
         t.status = 'delivered';
-        t.note = r.reason ?? '';
+        t.note = (r.reason ?? '') + (r.flaky?.length ? ` ${r.flaky.map((c) => `\`${c}\``).join(', ')} failed once and passed when run again, so ${r.flaky.length > 1 ? 'they look' : 'it looks'} flaky.` : '');
         st.engineFails[engine.name] = 0;
         if (r.delivered === 'merge' && r.commit && repo) {
           t.merged = { commit: r.commit, at: now(), branch: repo.defaultBranch, by: 'autobots', how: r.reason ?? 'merged' };
@@ -630,8 +657,13 @@ export class Runner {
         const f = (st.engineFails[engine.name] = (st.engineFails[engine.name] ?? 0) + 1);
         if (f >= 3) st.engineHold[engine.name] = { until: now() + 15 * MIN, reason: `failed ${f} times in a row` };
       }
-      if (counted() < this.cfg.maxAttempts) {
+      if (counted() < this.cfg.maxAttempts + (t.recovery ? 1 : 0)) {
         t.status = 'queued';
+      } else if (r.failedCheck && !t.recovery) {
+        // Out of attempts because the repo's checks keep failing: one more try, aimed only at making them pass.
+        t.recovery = true;
+        t.status = 'queued';
+        recovering = true;
       } else {
         t.status = 'blocked';
         t.note = r.reason ?? 'failed';
@@ -641,7 +673,26 @@ export class Runner {
     });
     const lvl = r.outcome === 'delivered' ? 'ok' : r.outcome === 'cancelled' || r.outcome === 'interrupted' ? 'info' : 'warn';
     this.log.add(lvl, `${r.outcome}: ${r.reason ?? ''} (${task.title})`, task.id);
+    if (recovering) this.log.add('info', `checks still failing after ${this.cfg.maxAttempts} attempts: one recovery attempt to make \`${r.failedCheck}\` pass`, task.id);
   }
+}
+
+/** What the one recovery attempt is told: the failing check, its output, and whether the failure predates the task. */
+export function recoveryNote(prev: { failedCheck?: string; preexisting?: boolean; detail?: string }, repo: Pick<Repo, 'defaultBranch'>): string {
+  const cmd = `\`${prev.failedCheck}\``;
+  const origin =
+    prev.preexisting === true
+      ? `${cmd} was already failing on the untouched ${repo.defaultBranch} before this task. It is not caused by the task, but it still blocks delivery, so fix its cause too.`
+      : prev.preexisting === false
+        ? `${cmd} passes on the untouched ${repo.defaultBranch}, so the earlier attempts' change broke it. Make the task's change in a way that keeps it passing.`
+        : '';
+  return [
+    `RECOVERY: earlier attempts made the change, but the repo's check ${cmd} failed every time. This is the last automatic try before the task is blocked.`,
+    ...(origin ? [origin] : []),
+    `Do the task, then make the smallest change that makes ${cmd} pass, and run ${cmd} yourself before finishing.`,
+    'Fix the cause in the code or the test setup. Do not delete, skip or loosen tests, and do not change the check scripts.',
+    ...(prev.detail ? ['', `Output of the failing check (tail):\n${prev.detail}`] : []),
+  ].join('\n');
 }
 
 function appendLog(file: string, s: string) {

@@ -75,6 +75,12 @@ export interface Attempt {
   detail?: string;
   branch?: string;
   commit?: string;
+  /** The check command that failed, when the repo's checks are what stopped this attempt. */
+  failedCheck?: string;
+  /** true = that check also fails on the untouched base commit, false = the change broke it. Unset when not compared. */
+  preexisting?: boolean;
+  /** Checks that failed once and passed when run again. */
+  flaky?: string[];
   /** true = checks passed, false = failed, null = no checks exist for this repo */
   verified?: boolean | null;
   delivered?: Deliver;
@@ -102,6 +108,8 @@ export interface Task {
   blockedCount: number;
   /** attempts.length when the task was last (re)queued by a human; attempts before it do not count. */
   epoch?: number;
+  /** Set once the one extra recovery attempt for failing checks was granted in the current round. */
+  recovery?: boolean;
   limitHits?: number;
   goal?: string;
   ideaId?: string;

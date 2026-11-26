@@ -6,7 +6,7 @@ import { capture } from './evidence.ts';
 import { git, gitRaw } from './git.ts';
 import type { Attempt, Deliver, Outcome, Repo, Task } from './types.ts';
 import { run, tail, which } from './util.ts';
-import { detectChecks, install, linkModules, runChecks, unlinkModules, usesNode } from './verify.ts';
+import { DEP_FILE, detectChecks, install, linkModules, runChecks, sameDeps, unlinkModules, usesNode } from './verify.ts';
 
 export interface AttemptCtx {
   cfg: Config;
@@ -24,23 +24,53 @@ export interface AttemptCtx {
   lock: <T>(fn: () => Promise<T>) => Promise<T>;
 }
 
-export type AttemptResult = Pick<Attempt, 'reason' | 'detail' | 'branch' | 'commit' | 'verified' | 'delivered' | 'prUrl' | 'files'> & {
+export type AttemptResult = Pick<Attempt, 'reason' | 'detail' | 'branch' | 'commit' | 'verified' | 'delivered' | 'prUrl' | 'files' | 'failedCheck' | 'preexisting' | 'flaky'> & {
   outcome: Outcome;
   limitUntil?: number;
   /** Our own plumbing failed (git, disk): do not blame the engine. */
   infra?: boolean;
 };
 
-// node_modules is deliberately not a pathspec here: git refuses to `add` a pathspec that names a
-// path the repo's .gitignore covers ("The following paths are ignored..."), and the worktree's
-// node_modules link is exactly that. It is unstaged by name after the add instead.
-const EXCLUDE = [':!TASKS.md', ':!TODO.md', ':!docs/TASKS.md'];
+// Task files are the queue itself; the engine must never ship edits to them.
+const TASK_FILES = new Set(['TASKS.md', 'TODO.md', 'docs/TASKS.md']);
+/** The worktree's node_modules link (or anything under it) never belongs in a change. */
+const isModules = (p: string) => p === 'node_modules' || p.startsWith('node_modules/');
 
-/** Stage the engine's work, never the node_modules link or the task files. */
-export async function stageChanges(wt: string) {
-  await git(wt, ['add', '-A', '--', '.', ...EXCLUDE]);
-  await gitRaw(wt, ['rm', '-r', '--cached', '-q', '--ignore-unmatch', '--', 'node_modules']);
+/**
+ * The paths the engine changed that may be committed: modified and deleted tracked files, plus new files that
+ * .gitignore does not cover. Ignored paths are never listed, so they can never reach `git add`.
+ */
+export async function changedPaths(wt: string): Promise<string[]> {
+  const out = await git(wt, ['ls-files', '-z', '--modified', '--deleted', '--others', '--exclude-standard']);
+  return [...new Set(out.split('\0').filter(Boolean))].filter((p) => !TASK_FILES.has(p) && !isModules(p));
 }
+
+/**
+ * Stage the engine's work by explicit path. `git add -A -- .` refuses the whole add when a pathspec touches an
+ * ignored path ("The following paths are ignored by one of your .gitignore files"), and the worktree's
+ * node_modules link is exactly that, so autobots never asks git to add anything it did not list itself.
+ */
+export async function stageChanges(wt: string): Promise<number> {
+  const paths = await changedPaths(wt);
+  if (!paths.length) return 0;
+  await git(wt, ['--literal-pathspecs', 'add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], 120_000, paths.join('\0'));
+  return paths.length;
+}
+/** Whether the dependency files differ between two commits in a way an install would notice. */
+export async function depsChanged(wt: string, from: string, to: string): Promise<boolean> {
+  if (from === to) return false;
+  const files = (await git(wt, ['diff', '--name-only', from, to])).split('\n').filter((f) => DEP_FILE.test(f));
+  const show = async (ref: string, f: string) => {
+    const r = await gitRaw(wt, ['show', `${ref}:${f}`]);
+    return r.code === 0 ? r.stdout : null;
+  };
+  for (const f of files) if (!sameDeps(f, await show(from, f), await show(to, f))) return true;
+  return false;
+}
+
+/** Whether a check fails on a given base commit, per repo, so a slow suite is not run twice for the same base. */
+const baseVerdicts = new Map<string, boolean>();
+
 const SECRET = /AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{36,}|sk-[A-Za-z0-9]{32,}|gsk_[A-Za-z0-9]{40,}|nvapi-[A-Za-z0-9_-]{40,}|sk_live_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[A-Za-z0-9-]{10,}/;
 const MARKER = /^(<{7}|>{7})( |$)/;
 
@@ -151,28 +181,72 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
     }
 
     // ── verify ──
-    const verifyTree = async (): Promise<string | null> => {
+    const startSha = installedAt;
+    const flaky = new Set<string>();
+    type CheckFail = { reason: string; detail: string; failedCheck?: string };
+    const verifyTree = async (): Promise<CheckFail | null> => {
       if (!checks.length) return null;
       c.phase('verifying');
       if (usesNode(checks)) {
-        if (!existsSync(join(wt, 'node_modules')) || (await git(wt, ['diff', '--name-only', installedAt, 'HEAD'])).split('\n').some((f) => /(^|\/)(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/.test(f))) {
-          installedAt = await git(wt, ['rev-parse', 'HEAD']);
+        const head = await git(wt, ['rev-parse', 'HEAD']);
+        // Reinstall only when what gets installed changed: a version bump alone keeps the linked dependencies.
+        if (!existsSync(join(wt, 'node_modules')) || (await depsChanged(wt, installedAt, head))) {
+          installedAt = head;
           c.phase('installing dependencies');
           // Changed dependencies must install into the worktree itself, never into the linked user checkout.
           unlinkModules(wt);
-          const err = await install(wt, cfg.verifyTimeoutMs, signal);
-          if (err) return err;
+          const err = await install(wt, cfg.verifyTimeoutMs, signal, log);
+          if (err) return { reason: 'installing the dependencies failed', detail: err };
           c.phase('verifying');
         }
       }
-      const v = await runChecks(wt, checks, cfg.verifyTimeoutMs, signal, log);
-      return v.ok ? null : (v.failure ?? 'checks failed');
+      const v = await runChecks(wt, checks, cfg.verifyTimeoutMs, signal, log, { rerun: true });
+      for (const f of v.flaky ?? []) flaky.add(f);
+      if (v.ok) return null;
+      return { reason: "the repo's checks failed", detail: v.failure ?? 'checks failed', ...(v.failed ? { failedCheck: v.failed } : {}) };
+    };
+    /**
+     * Run a failing check on the untouched base commit: was it already failing before the engine touched anything?
+     * null when that cannot be told fairly (the change installed different dependencies) or the attempt was stopped.
+     */
+    const failsOnBase = async (check: string): Promise<boolean | null> => {
+      if (installedAt !== startSha) return null;
+      const key = `${repo.path}\0${baseSha}\0${check}`;
+      const known = baseVerdicts.get(key);
+      if (known !== undefined) return known;
+      c.phase(`comparing with ${repo.defaultBranch}`);
+      log(`\n[autobots] Running \`${check}\` on the untouched ${repo.defaultBranch} to see whether this failure was already there.\n`);
+      await git(wt, ['checkout', '-q', '-f', '--detach', baseSha]);
+      let v;
+      try {
+        v = await runChecks(wt, [check], cfg.verifyTimeoutMs, signal, log, { rerun: true });
+      } finally {
+        await git(wt, ['checkout', '-q', '-f', branch]);
+      }
+      if (signal.aborted) return null;
+      baseVerdicts.set(key, !v.ok);
+      return !v.ok;
     };
     const fail = await verifyTree();
     const s2 = stopped();
     if (s2) return s2;
-    if (fail) return { outcome: 'verify-failed', reason: 'the repo\'s checks failed', detail: fail, files, verified: false };
+    if (fail) {
+      const res: AttemptResult = { outcome: 'verify-failed', reason: fail.reason, detail: fail.detail, files, verified: false, ...(fail.failedCheck ? { failedCheck: fail.failedCheck } : {}) };
+      if (!fail.failedCheck) return res;
+      const pre = await failsOnBase(fail.failedCheck);
+      const s3 = stopped();
+      if (s3) return s3;
+      if (pre === null) return res;
+      const cmd = `\`${fail.failedCheck}\``;
+      return {
+        ...res,
+        preexisting: pre,
+        reason: pre ? `the repo's checks failed: ${cmd} was already failing on ${repo.defaultBranch} before this change` : `the repo's checks failed: this change broke ${cmd} (it passes on ${repo.defaultBranch})`,
+        detail: `${pre ? `${cmd} fails the same way on the untouched ${repo.defaultBranch}, so the failure is older than this change.` : `${cmd} passes on the untouched ${repo.defaultBranch}, so this change caused the failure.`}\n\n${fail.detail}`,
+      };
+    }
     const verified = checks.length ? true : null;
+    const withFlaky = (r: AttemptResult): AttemptResult => (flaky.size && r.outcome === 'delivered' ? { ...r, flaky: [...flaky] } : r);
 
     // ── evidence: a screenshot of the finished change, when the repo can be previewed ──
     const pv = cfg.repos[repo.name]?.preview;
@@ -208,11 +282,11 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
 
     if (mode === 'branch') {
       keepBranch = true;
-      return { outcome: 'delivered', reason: `kept on branch ${branch}: ${why || 'delivery is set to branch'}`, branch, commit: await git(wt, ['rev-parse', 'HEAD']), files, verified, delivered: 'branch' };
+      return withFlaky({ outcome: 'delivered', reason: `kept on branch ${branch}: ${why || 'delivery is set to branch'}`, branch, commit: await git(wt, ['rev-parse', 'HEAD']), files, verified, delivered: 'branch' });
     }
-    if (mode === 'pr') return await c.lock(async () => stopped() ?? openPr());
+    if (mode === 'pr') return withFlaky(await c.lock(async () => stopped() ?? openPr()));
 
-    return await c.lock(async (): Promise<AttemptResult> => {
+    return withFlaky(await c.lock(async (): Promise<AttemptResult> => {
       const early = stopped();
       if (early) return early;
       c.phase('merging to ' + repo.defaultBranch);
@@ -227,7 +301,7 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
         if (newBase !== baseSha) {
           baseSha = newBase;
           const f = await verifyTree();
-          if (f) return { outcome: 'verify-failed', reason: `checks failed after rebasing onto newer ${repo.defaultBranch}`, detail: f, files, verified: false };
+          if (f) return { outcome: 'verify-failed', reason: `checks failed after rebasing onto newer ${repo.defaultBranch}`, detail: f.detail, files, verified: false, ...(f.failedCheck ? { failedCheck: f.failedCheck } : {}) };
         }
         const late = stopped();
         if (late) return late;
@@ -239,7 +313,7 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
         }
       }
       return { outcome: 'conflict', reason: `${repo.defaultBranch} kept moving while pushing; retrying`, files, verified };
-    });
+    }));
   } catch (e) {
     return stopped() ?? { outcome: 'engine-error', infra: true, reason: 'unexpected error while preparing or delivering', detail: tail(String((e as Error).message ?? e), 1500) };
   } finally {

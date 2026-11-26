@@ -55,7 +55,10 @@ export interface Sandbox {
 //   CLAIM=<name> report "I created `<name>`" without writing it (an engine whose report is wrong)
 //   WAITFOR=<f>  wait until origin main contains <f>; argv[2] is the origin path
 //   DEPLOYFIX=<f> when the prompt is a deploy fix ("The deploy of ..."), also write <f>
-const FAKE_ENGINE = `import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
+//   HEAL         on the recovery attempt (prompt has "RECOVERY:"), do not BREAK and write ok.txt so the checks pass
+//   FLAKY        write flaky.txt: the FLAKY_FILES test script fails its first run while that file exists
+//   BUMP         change only the version in package.json and package-lock.json
+const FAKE_ENGINE = `import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 const origin = process.argv[2];
 let input = '';
@@ -77,7 +80,15 @@ function run(prompt) {
       }
     }
   }
-  if (prompt.includes('BREAK') && existsSync('ok.txt')) unlinkSync('ok.txt');
+  const heal = prompt.includes('HEAL') && prompt.includes('RECOVERY:');
+  if (heal) writeFileSync('ok.txt', 'ok\\n');
+  else if (prompt.includes('BREAK') && existsSync('ok.txt')) unlinkSync('ok.txt');
+  if (prompt.includes('FLAKY')) writeFileSync('flaky.txt', 'first run fails\\n');
+  if (prompt.includes('BUMP')) {
+    for (const f of ['package.json', 'package-lock.json']) {
+      if (existsSync(f)) writeFileSync(f, readFileSync(f, 'utf8').replaceAll('"version": "1.0.0"', '"version": "2.0.0"'));
+    }
+  }
   const file = /FILE=(\\S+)/.exec(prompt);
   if (file) writeFileSync(file[1], 'written by the fake engine\\n');
   const dfix = /DEPLOYFIX=([\\w.-]+)/.exec(prompt);
@@ -141,6 +152,17 @@ export const DEMO_FILES: Record<string, string> = {
   'package.json':
     JSON.stringify({ name: 'demo', version: '1.0.0', private: true, scripts: { test: "node -e \"process.exit(require('fs').existsSync('ok.txt')?0:1)\"" } }, null, 2) + '\n',
   'ok.txt': 'ok\n',
+};
+
+/**
+ * DEMO_FILES whose test script fails the first time it runs while flaky.txt exists (it leaves a marker),
+ * and passes on every later run: a stand-in for a timing-sensitive test.
+ */
+export const FLAKY_FILES: Record<string, string> = {
+  ...DEMO_FILES,
+  '.gitignore': 'node_modules/\n.ran\n',
+  'package.json': JSON.stringify({ name: 'demo', version: '1.0.0', private: true, scripts: { test: 'node check.cjs' } }, null, 2) + '\n',
+  'check.cjs': "const fs = require('fs');\nif (fs.existsSync('flaky.txt') && !fs.existsSync('.ran')) { fs.writeFileSync('.ran', ''); process.exit(1); }\nprocess.exit(fs.existsSync('ok.txt') ? 0 : 1);\n",
 };
 
 export interface Harness {

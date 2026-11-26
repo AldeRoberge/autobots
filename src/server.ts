@@ -86,7 +86,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     const trim = (t: Task) => ({ ...t, prompt: t.prompt.slice(0, 2500), attempts: t.attempts.map((a) => ({ ...a, detail: a.detail?.slice(0, 900) })) });
     return {
       now: t0,
-      computer: { ...summary(), scouting: store.state.scouting, concurrency: cfg.concurrency, ci: r.ciGh, scanAt: r.lastScanAt, home: undefined },
+      computer: { ...summary(), waiting: r.queueStatus(), scouting: store.state.scouting, concurrency: cfg.concurrency, ci: r.ciGh, scanAt: r.lastScanAt, home: undefined },
       stats: { delivered24h: delivered(t0 - DAY), delivered7d: delivered(t0 - 7 * DAY), days, attempts24h: store.state.tasks.reduce((n, t) => n + t.attempts.filter((a) => (a.endedAt ?? 0) > t0 - DAY).length, 0) },
       tasks: store.state.tasks.map(trim),
       /** Average duration of each stage, from finished attempts on this computer (drives the ETAs). */
