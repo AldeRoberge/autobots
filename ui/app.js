@@ -633,7 +633,7 @@ function projectsView() {
       ro ? null : grip,
       h('span', { class: 'rank', 'aria-hidden': 'true' }, i + 1),
       h('div', { class: 'grow' },
-        h('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' }, repoTag(r.name), S.manualOrder && !r.ranked ? h('span', { class: 'label', title: 'Found after you set the order. It sits below the projects you placed until you move it.' }, 'new') : null),
+        h('div', { class: 'proj-title' }, repoTag(r.name), S.manualOrder && !r.ranked ? h('span', { class: 'label', title: 'Found after you set the order. It sits below your placed projects until you move it.' }, 'new') : null),
         h('div', { class: 'meta' },
           h('span', null, r.remote || (r.hasOrigin ? 'origin' : 'local only')),
           h('span', { class: 'deliver' }, { merge: 'merges when checks pass', pr: 'opens pull requests', branch: 'keeps a local branch' }[r.deliver] || r.deliver),
@@ -648,10 +648,12 @@ function projectsView() {
   return h('div', null,
     h('div', { class: 'proj-head' },
       h('div', { class: 'grow' },
-        h('h2', null, 'Project priority', h('span', { class: 'label', title: S.manualOrder ? 'You set this order by hand' : 'No order set yet: projects are listed A to Z' }, S.manualOrder ? 'your order' : 'A to Z')),
-        h('p', { class: 'muted sm', style: 'margin:0' }, ro ? 'Projects higher up run first when tasks have the same priority, and get scouted first. Change the order from the dashboard on that computer.' : 'Drag a project by its handle, or use the arrows. Projects higher up run first when tasks have the same priority, and get scouted first. The order is saved on the runner, so it stays after a reload or restart.')),
+        h('h2', null, 'Project priority', h('span', { class: 'label', title: S.manualOrder ? 'You set this order by hand' : 'No custom order yet: projects are listed A to Z' }, S.manualOrder ? 'Custom order' : 'A to Z')),
+        h('p', { class: 'muted sm', style: 'margin:0' }, ro ? 'Projects higher up run first when tasks have the same priority, and get scouted first. Change the order from the dashboard on that computer.' : 'Drag a project by its handle, or use the arrows. When tasks share a priority, projects higher up run first and get scouted first. The order is saved on the runner and survives reloads and restarts.')),
       S.manualOrder && !ro ? h('button', { type: 'button', class: 'btn sm', title: 'Forget your order and list projects A to Z', onclick: () => confirm('Forget your project order and go back to A to Z?') && saveOrder(null, null, 'Back to A to Z') }, 'Reset to A to Z') : null),
-    repos.length ? list : h('div', { class: 'box' }, h('div', { class: 'empty' }, 'No projects found yet. autobots lists every git repo under your configured roots.')));
+    repos.length ? list : h('div', { class: 'box' }, h('div', { class: 'empty' },
+      h('div', { class: 'empty-t' }, 'No projects yet'),
+      h('p', { class: 'muted sm', style: 'margin:4px 0 0' }, 'autobots adds every git repo it finds in the folders it scans. Check those folders in ', h('a', { href: '#settings' }, 'Settings'), ', then come back here.'))));
 }
 
 // What each scout is doing right now (or why none is running), replacing the static explainer.
