@@ -434,6 +434,7 @@ Errors return `{ "error": { "code", "message" } }`.
 - **`csrf` (403)**: a POST was sent without the `x-autobots: 1` header. The dashboard sends it; custom scripts must add it.
 - **Tasks say `Cancelled: this project is no longer on disk`** (or `is ignored in the config`): the repo was deleted, moved or set to `ignore`, so its open tasks were cancelled instead of waiting forever. They cannot be retried until the repo is back.
 - **Only one task runs at a time**: tasks wait in the inbox until approved when `autoqueue` (task files) or `scout.autoQueue` is `false`. Use **Approve all** on the Tasks page, or raise `concurrency`/`perRepo` if they are set low.
+- **A goal item or scout says `reply JSON did not parse`**: a model's reply could not be read even after repairing the usual slips (line breaks or quotes inside strings, stray escapes, trailing commas). autobots asks the next provider once more; if that also fails, the item shows both providers. Every unreadable reply is saved whole in `data/replies/` (the newest 50) and named in the activity log, so you can see what the model sent. `it was cut off` means the model stopped mid-reply.
 - **A task is `blocked`**: it hit `maxAttempts`. Check its log (`GET /api/tasks/:id/log`), then retry with `POST /api/tasks/:id/retry`.
 - **Screenshots missing**: a `preview` needs Edge or Chrome installed. A failed screenshot never fails the task.
 
