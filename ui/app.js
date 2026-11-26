@@ -633,7 +633,7 @@ function projectsView() {
       ro ? null : grip,
       h('span', { class: 'rank', 'aria-hidden': 'true' }, i + 1),
       h('div', { class: 'grow' },
-        h('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' }, repoTag(r.name), S.manualOrder && !r.ranked ? h('span', { class: 'label', title: 'Found after you set the order. It sits below the projects you placed until you move it.' }, 'new') : null),
+        h('div', { class: 'proj-title' }, repoTag(r.name), S.manualOrder && !r.ranked ? h('span', { class: 'label', title: 'Found after you set the order. It sits below your placed projects until you move it.' }, 'new') : null),
         h('div', { class: 'meta' },
           h('span', null, r.remote || (r.hasOrigin ? 'origin' : 'local only')),
           h('span', { class: 'deliver' }, { merge: 'merges when checks pass', pr: 'opens pull requests', branch: 'keeps a local branch' }[r.deliver] || r.deliver),
@@ -648,10 +648,12 @@ function projectsView() {
   return h('div', null,
     h('div', { class: 'proj-head' },
       h('div', { class: 'grow' },
-        h('h2', null, 'Project priority', h('span', { class: 'label', title: S.manualOrder ? 'You set this order by hand' : 'No order set yet: projects are listed A to Z' }, S.manualOrder ? 'your order' : 'A to Z')),
-        h('p', { class: 'muted sm', style: 'margin:0' }, ro ? 'Projects higher up run first when tasks have the same priority, and get scouted first. Change the order from the dashboard on that computer.' : 'Drag a project by its handle, or use the arrows. Projects higher up run first when tasks have the same priority, and get scouted first. The order is saved on the runner, so it stays after a reload or restart.')),
+        h('h2', null, 'Project priority', h('span', { class: 'label', title: S.manualOrder ? 'You set this order by hand' : 'No custom order yet: projects are listed A to Z' }, S.manualOrder ? 'Custom order' : 'A to Z')),
+        h('p', { class: 'muted sm', style: 'margin:0' }, ro ? 'Projects higher up run first when tasks have the same priority, and get scouted first. Change the order from the dashboard on that computer.' : 'Drag a project by its handle, or use the arrows. When tasks share a priority, projects higher up run first and get scouted first. The order is saved on the runner and survives reloads and restarts.')),
       S.manualOrder && !ro ? h('button', { type: 'button', class: 'btn sm', title: 'Forget your order and list projects A to Z', onclick: () => confirm('Forget your project order and go back to A to Z?') && saveOrder(null, null, 'Back to A to Z') }, 'Reset to A to Z') : null),
-    repos.length ? list : h('div', { class: 'box' }, h('div', { class: 'empty' }, 'No projects found yet. autobots lists every git repo under your configured roots.')));
+    repos.length ? list : h('div', { class: 'box' }, h('div', { class: 'empty' },
+      h('div', { class: 'empty-t' }, 'No projects yet'),
+      h('p', { class: 'muted sm', style: 'margin:4px 0 0' }, 'autobots adds every git repo it finds in the folders it scans. Check those folders in ', h('a', { href: '#settings' }, 'Settings'), ', then come back here.'))));
 }
 
 // What each scout is doing right now (or why none is running), replacing the static explainer.
@@ -683,31 +685,37 @@ function ideasView() {
   const list = S.ideas.filter((i) => !view.repo || i.repo === view.repo).sort(sortFn('ideas'));
   return h(
     'div',
-    null,
-    h('div', { style: 'display:flex;align-items:flex-start;gap:12px;margin-bottom:12px' }, scoutsNow(), h('button', { class: 'btn', onclick: () => act('/api/scout', { on: !S.computer.scouting }, S.computer.scouting ? 'Scouts paused' : 'Scouts resumed') }, S.computer.scouting ? 'Pause scouts' : 'Resume scouts')),
-    S.ideas.length ? h('div', { style: 'display:flex;gap:8px;align-items:center;margin-bottom:12px' }, repoPicker(S.ideas), sortPicker('ideas')) : null,
+    { class: 'ideas-view' },
+    h('h2', null, 'Ideas', h('span', { class: 'cnt' }, S.ideas.length)),
+    h('div', { class: 'ideas-toolbar-top' }, scoutsNow(), h('button', { class: 'btn', onclick: () => act('/api/scout', { on: !S.computer.scouting }, S.computer.scouting ? 'Scouts paused' : 'Scouts resumed') }, S.computer.scouting ? 'Pause scouts' : 'Resume scouts')),
+    S.ideas.length ? h('div', { class: 'ideas-toolbar' }, repoPicker(S.ideas), sortPicker('ideas')) : null,
     list.length
       ? h('div', { class: 'stack' }, list.map((i) => {
           const key = `idea:${i.id}`;
           const d = h('details', { class: 'box', 'data-k': key, open: openKeys.has(key) },
             h('summary', { class: 'box-h' }, ico('chev', 'chev'), h('span', { class: 'grow' }, repoTag(i.repo), ' ', i.title), i.score != null ? h('span', { class: 'score', title: 'Score = average value − 0.7 × average risk − 0.3 × average effort' }, `score ${i.score}`) : null, h('span', { class: `st s-${(IDEA_STATUS[i.status] || [])[0] || 'active'}` }, (IDEA_STATUS[i.status] || [])[1] || i.status)),
-            h('div', { class: 'row', style: 'display:block' }, h('div', { class: 'prompt' }, i.prompt), h('div', { class: 'meta' }, 'proposed by ', h('b', null, i.proposedBy), ' for ', h('b', null, i.repo), ' · ', when(i.created), i.taskId && task(i.taskId) ? [' · ', h('a', { href: '#', onclick: (e) => (e.preventDefault(), openTask(i.taskId)) }, 'view task')] : null),
-              i.opinions.map((o) => h('div', { class: 'op' }, h('b', null, o.agent), o.provider ? h('span', { class: 'label', style: 'margin-left:6px' }, o.provider) : null, o.value != null ? h('span', { class: 'score', style: 'margin-left:8px' }, `value ${o.value} · risk ${o.risk} · effort ${o.effort}`) : null, h('div', null, o.text)))),
+            h('div', { class: 'row idea-body' }, h('div', { class: 'idea-prompt' }, i.prompt), h('div', { class: 'meta idea-meta' }, 'proposed by ', h('b', null, i.proposedBy), ' for ', h('b', null, i.repo), ' · ', when(i.created), i.taskId && task(i.taskId) ? [' · ', h('a', { href: '#', onclick: (e) => (e.preventDefault(), openTask(i.taskId)) }, 'view task')] : null),
+              i.opinions.map((o) => h('div', { class: 'op idea-op' }, h('b', null, o.agent), o.provider ? h('span', { class: 'label', style: 'margin-left:6px' }, o.provider) : null, o.value != null ? h('span', { class: 'score', style: 'margin-left:8px' }, `value ${o.value} · risk ${o.risk} · effort ${o.effort}`) : null, h('div', null, o.text)))),
           );
           d.addEventListener('toggle', () => (d.open ? openKeys.add(key) : openKeys.delete(key)));
           return d;
         }))
-      : h('div', { class: 'box' }, h('div', { class: 'empty' }, S.ideas.length && view.repo ? `No ideas for ${view.repo} yet.` : S.computer.scouting ? 'Scouts have not proposed anything yet. The first pass starts shortly after the runner boots.' : 'Scouts are paused.')),
+      : h('div', { class: 'box' }, h('div', { class: 'empty ideas-empty' }, S.ideas.length && view.repo
+          ? [h('b', null, 'No ideas yet'), h('div', { class: 'muted sm' }, `No ideas for ${view.repo} yet.`)]
+          : S.computer.scouting
+            ? [h('b', null, 'Waiting for the first pass'), h('div', { class: 'muted sm' }, 'Scouts have not proposed anything yet. The first pass starts shortly after the runner boots.')]
+            : [h('b', null, 'Scouts are paused'), h('div', { class: 'muted sm' }, 'Resume scouts to get new ideas.')])),
   );
 }
 
 /**
  * How each engine is shown. The id stays what config and retries use; this is only the label.
- * `api` and `bionic` are both autobots' own agent loop (file tools, code search, tests); they differ in which models they call.
+ * `api`, `lmlink` and `bionic` are all autobots' own agent loop (file tools, code search, tests); they differ in which models they call.
  */
 const ENGINES = {
   claude: { icon: '✳️', name: 'Claude Code', what: 'Anthropic’s CLI on this computer' },
   codex: { icon: '📘', name: 'Codex', what: 'OpenAI’s CLI on this computer' },
+  lmlink: { icon: '🔗', name: 'LM Link', what: 'built-in agent on the 4090’s model, through Bionic and LM Link' },
   bionic: { icon: '🖥️', name: 'Bionic', what: 'built-in agent on this computer’s own model' },
   api: { icon: '🌐', name: 'Autobots agent', what: 'built-in agent on the model providers below' },
 };
@@ -715,7 +723,7 @@ const engineInfo = (id) => ENGINES[id] || { icon: '🛠️', name: id ? id[0].to
 const engineName = (id) => engineInfo(id).name;
 const cap = (t) => (t ? t[0].toUpperCase() + t.slice(1) : t);
 
-const PROVIDER_ICONS = { bionic: '🖥️', groq: '⚡', cerebras: '🧠', nvidia: '🟩', gemini: '✨', mistral: '🌬️', zai: '🔷',openrouter: '🔀', cloudflare: '☁️', deepseek: '🐋', github: '🐙' };
+const PROVIDER_ICONS = { lmlink: '🔗', bionic: '🖥️', groq: '⚡', cerebras: '🧠', nvidia: '🟩', gemini: '✨', mistral: '🌬️', zai: '🔷',openrouter: '🔀', cloudflare: '☁️', deepseek: '🐋', github: '🐙' };
 
 /** Tiny inline-SVG line chart. `vals` may hold nulls (gaps). Built with DOM calls only. */
 function sparkline(vals, title, opts = {}) {
@@ -929,6 +937,10 @@ function engineReadyDetail(e) {
     const first = ps.slice(0, 3).map((p) => h('span', { class: 'eng-p' }, h('span', { 'aria-hidden': 'true' }, PROVIDER_ICONS[p.id] || '🔌'), ' ', short(p)));
     const chain = first.flatMap((x, i) => (i ? [h('span', { class: 'eng-arrow', 'aria-label': 'then' }, '→'), x] : [x]));
     return h('span', { class: 'eng-chain', title: 'Tries these in order and moves to the next when one is limited or failing' }, 'tries ', ...chain, ps.length > 3 ? h('span', { class: 'muted' }, `+${ps.length - 3} more`) : null);
+  }
+  if (e.name === 'lmlink') {
+    const b = S.providers.find((p) => p.id === 'lmlink');
+    return b ? h('span', null, 'runs ', h('span', { class: 'mono' }, b.model), ' on the linked 4090, no limits') : null;
   }
   if (e.name === 'bionic') {
     const b = S.providers.find((p) => p.id === 'bionic');

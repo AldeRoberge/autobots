@@ -254,6 +254,7 @@ export function buildEngines(cfg: Config, reg: Registry, getIndex: () => CodeInd
   const m = new Map<string, Engine>();
   m.set('claude', cliEngine('claude', 'claude', () => claudeArgs(cfg)));
   m.set('codex', cliEngine('codex', 'codex', () => ['exec', '--sandbox', 'workspace-write', ...codexArgs(cfg), '-']));
+  m.set('lmlink', apiEngine(reg, getIndex, repos, 'lmlink', 'lmlink'));
   m.set('bionic', apiEngine(reg, getIndex, repos, 'bionic', 'bionic'));
   m.set('api', apiEngine(reg, getIndex, repos));
   for (const [name, c] of Object.entries(cfg.engines.custom)) m.set(name, cliEngine(name, c.command, c.args));

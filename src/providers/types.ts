@@ -11,8 +11,8 @@ export interface ProviderPlugin {
   keyless?: boolean;
   /** OpenAI-compatible base URL. `{VAR}` placeholders are filled from vars. */
   baseUrl: string;
-  /** Optional env / keys.json var that overrides `baseUrl` when set (e.g. a custom host or port). */
-  urlVar?: string;
+  /** Optional env / keys.json var that overrides `baseUrl` when set (e.g. a custom host or port). With a list, the first one set wins. */
+  urlVar?: string | string[];
   /** Optional env / keys.json var that overrides `model` when set (e.g. BIONIC_MODEL). */
   modelVar?: string;
   /** Ask the server (GET /models) which model is loaded and use that, unless a `modelVar` override is set. For local servers. */
