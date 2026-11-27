@@ -3,7 +3,10 @@
 // the three bulk operations at the bottom, which never force, never rewrite history and never touch a
 // dirty tree they cannot fast-forward.
 
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { gitRaw } from './git.ts';
+import { midway, syncBranch, updateToDefault } from './projectsync.ts';
 import { run, tail, which } from './util.ts';
 import type { Repo } from './types.ts';
 
@@ -15,6 +18,16 @@ export interface ProjectStatus {
   behind: number;
   /** Files with uncommitted changes (staged, unstaged or untracked). */
   changed: number;
+  /** The project's default branch, and whether the clone is on it. */
+  defaultBranch: string;
+  onDefault: boolean;
+  /** Short commit id of HEAD, what `git describe` says (a tag, else the id), and the version in package.json. */
+  head: string | null;
+  describe: string | null;
+  version: string | null;
+  /** Files with unresolved merge conflicts, and a rebase or merge left half done. */
+  conflicted: number;
+  midway: 'rebase' | 'merge' | null;
   /** Unix ms of the newest commit on HEAD. */
   lastCommitAt: number | null;
   lastCommit: string | null;
@@ -75,16 +88,38 @@ async function githubState(repo: Repo): Promise<ProjectStatus['github']> {
   return g;
 }
 
-export async function projectStatus(repo: Repo): Promise<ProjectStatus> {
-  const s: ProjectStatus = { name: repo.name, branch: null, upstream: null, ahead: 0, behind: 0, changed: 0, lastCommitAt: null, lastCommit: null, github: null };
+/** The version in package.json, if there is one. */
+function pkgVersion(dir: string): string | null {
   try {
-    const [br, up, st, lg] = await Promise.all([
+    const f = join(dir, 'package.json');
+    if (!existsSync(f)) return null;
+    const v = (JSON.parse(readFileSync(f, 'utf8')) as { version?: unknown }).version;
+    return typeof v === 'string' && v ? v.slice(0, 40) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function projectStatus(repo: Repo): Promise<ProjectStatus> {
+  const s: ProjectStatus = { name: repo.name, branch: null, upstream: null, ahead: 0, behind: 0, changed: 0, defaultBranch: repo.defaultBranch, onDefault: false, head: null, describe: null, version: null, conflicted: 0, midway: null, lastCommitAt: null, lastCommit: null, github: null };
+  try {
+    const [br, up, st, lg, hd, ds, un, mid] = await Promise.all([
       gitRaw(repo.path, ['branch', '--show-current'], 15_000),
       gitRaw(repo.path, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], 15_000),
       gitRaw(repo.path, ['status', '--porcelain'], 30_000),
       gitRaw(repo.path, ['log', '-1', '--format=%ct%x09%s'], 15_000),
+      gitRaw(repo.path, ['rev-parse', '--short', 'HEAD'], 15_000),
+      gitRaw(repo.path, ['describe', '--tags', '--always'], 15_000),
+      gitRaw(repo.path, ['diff', '--name-only', '--diff-filter=U'], 15_000),
+      midway(repo.path),
     ]);
     s.branch = br.stdout.trim() || '(detached)';
+    s.onDefault = s.branch === repo.defaultBranch;
+    if (hd.code === 0) s.head = hd.stdout.trim() || null;
+    if (ds.code === 0) s.describe = ds.stdout.trim() || null;
+    s.version = pkgVersion(repo.path);
+    s.conflicted = un.code === 0 ? un.stdout.split('\n').filter(Boolean).length : 0;
+    s.midway = mid;
     if (up.code === 0) {
       s.upstream = up.stdout.trim();
       const cnt = await gitRaw(repo.path, ['rev-list', '--left-right', '--count', 'HEAD...@{u}'], 15_000);
@@ -105,16 +140,33 @@ export async function projectStatus(repo: Repo): Promise<ProjectStatus> {
   return s;
 }
 
-export type GitOp = 'fetch' | 'pull' | 'push' | 'commit';
+export type GitOp = 'fetch' | 'pull' | 'push' | 'commit' | 'sync' | 'update';
+export const GIT_OPS: GitOp[] = ['fetch', 'pull', 'push', 'commit', 'sync', 'update'];
 export interface OpResult {
   name: string;
   ok: boolean;
   /** What happened, or why nothing did. */
   detail: string;
+  /** Files that conflicted when local work could not be put on top of the remote's. */
+  conflicts?: string[];
+  /** Set when local commits were saved on a branch so a task can reapply them on top of the remote's. */
+  saved?: { branch: string; base: string; commits: number };
+  /** Set when uncommitted changes were put in a stash to make room. */
+  stashed?: string;
 }
 
-/** Run one operation in one clone. Fast-forward only, no force. A refusal is a result, not an error. */
-export async function projectOp(repo: Repo, op: GitOp, message = ''): Promise<OpResult> {
+export interface OpOptions {
+  message?: string;
+  /** update: what to do with uncommitted changes. 'stash' saves them in a stash (never lost); 'skip' leaves the project alone. */
+  dirty?: 'stash' | 'skip';
+  /** update and sync: when local commits conflict with the remote's, save them on a branch and make the branch match the remote, so a task can reapply them. */
+  fix?: boolean;
+}
+
+/** Run one operation in one clone. Never forces. A refusal is a result, not an error. */
+export async function projectOp(repo: Repo, op: GitOp, opts: OpOptions | string = {}): Promise<OpResult> {
+  const o: OpOptions = typeof opts === 'string' ? { message: opts } : opts;
+  const message = o.message ?? '';
   const res = (ok: boolean, detail: string): OpResult => ({ name: repo.name, ok, detail });
   if (op === 'commit') {
     if (!message.trim()) return res(false, 'a commit message is required');
@@ -130,6 +182,8 @@ export async function projectOp(repo: Repo, op: GitOp, message = ''): Promise<Op
     const r = await gitRaw(repo.path, ['fetch', '--all', '--prune'], 120_000);
     return r.code === 0 ? res(true, 'fetched') : res(false, tail(r.out.trim(), 300));
   }
+  if (op === 'update') return updateToDefault(repo, o);
+  if (op === 'sync') return syncBranch(repo, o);
   const cur = (await gitRaw(repo.path, ['branch', '--show-current'], 15_000)).stdout.trim();
   if (!cur) return res(false, 'detached HEAD');
   if ((await gitRaw(repo.path, ['rev-parse', '--abbrev-ref', '@{u}'], 15_000)).code !== 0) return res(false, `${cur} has no upstream`);

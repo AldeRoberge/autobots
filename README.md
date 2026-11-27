@@ -63,6 +63,25 @@ A goal is one request for all repos. `POST /api/goals` (or `node src/cli.ts goal
 
 The API accepts the request. The bundled `ui/index.html` does not yet include a chat box, so for now use the CLI or the API.
 
+## Keeping every clone up to date
+
+The **Status** table on the **Projects** tab shows, for each project, its branch (with a "not main" flag when it is somewhere else), what is waiting to push or pull, uncommitted changes, the **version** it is running (the `package.json` version and the short commit id; hover for `git describe`), pull requests and CI. A rebase or merge left half done shows as "stuck".
+
+When more than one computer is set up (see [Multiple computers](#multiple-computers)), a row of buttons above the table switches it to another computer: the status, details and every button then run on that computer, through its own autobots, using the shared token. A computer that is offline is greyed out.
+
+Tick projects (or use **Update all** for every project shown) and use:
+
+| button | `op` | what it does |
+| --- | --- | --- |
+| Fetch | `fetch` | ask the remotes for news |
+| Pull | `pull` | fast-forward only |
+| Commit | `commit` | stage everything and commit with the message you type |
+| Push | `push` | push unpushed commits, never forced |
+| Sync | `sync` | fetch, bring the current branch level with its remote (fast-forward, or rebase when both moved), then push |
+| Update to main | `update` | fetch, switch to the default branch and bring it level with `origin` |
+
+**Update** never throws work away. Uncommitted changes (new files included) are saved in a git stash named `autobots update <time>`; on the default branch they are put back afterwards, and when the project was on another branch they stay in the stash (`git stash pop`). Commits on the branch you leave stay on it. Local commits on the default branch are rebased on top of the remote's. If they conflict, the rebase is aborted and nothing changes, unless **fix conflicts** is ticked (the default): then the commits are saved on a branch `autobots/saved-<branch>-<time>`, the branch is made to match the remote, and a task (key `reapply:<project>:<branch>`) is queued to make the same changes on top of the current code, so it is checked and delivered like any other task. A clone with an unresolved merge or a half-done rebase is skipped with a reason. `POST /api/repos/git` takes `{ op, repos, message?, dirty?: "stash" | "skip", fix?: boolean, computer? }`; `GET /api/repos/status?computer=<name>` reads another computer.
+
 ## Project priority
 
 The **Projects** tab lists every project autobots found. Drag a project by its handle, use the arrow buttons, or focus a handle and press ↑, ↓, Home or End to put the projects in the order you care about. The order is saved in `data/state.json` (`repoOrder`), so it is the same in every browser and survives restarts.

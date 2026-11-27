@@ -572,3 +572,4 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
   .row-acts { flex: 1 1 0; min-width: 0; margin-left: 26px; justify-content: flex-start; }
 }
 .ideas-off { margin: 0 0 12px; }
+.ptabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }

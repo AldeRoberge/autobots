@@ -677,13 +677,15 @@ function projHeadRow(ro) {
 // One row per project: branch, what is waiting to push or pull, local changes, pull requests, CI. Tick rows
 // (shift-click for a range) to fetch, pull or push them together. Pull is fast-forward only and push never
 // forces, so a bulk action cannot damage a clone; a row that cannot do it says why.
-const PS = { data: null, at: 0, loading: false, err: '', sel: new Set(), last: null, sort: ['name', 1], q: '', busy: '', notes: new Map(), timer: 0, open: new Set(), det: new Map() };
+const PS = { computer: '', fix: true, data: null, at: 0, loading: false, err: '', sel: new Set(), last: null, sort: ['name', 1], q: '', busy: '', notes: new Map(), timer: 0, open: new Set(), det: new Map() };
 async function loadStatus(force) {
   if (hosted || S?.hosted || PS.loading || (!force && PS.data && Date.now() - PS.at < 20000)) return;
   PS.loading = true;
   paintStatus();
   try {
-    const j = await api('/api/repos/status');
+    const cp = PS.computer;
+    const j = await api('/api/repos/status' + (cp ? '?computer=' + encodeURIComponent(cp) : ''));
+    if (cp !== PS.computer) return;
     PS.data = j.repos;
     PS.at = j.at;
     PS.err = '';
@@ -695,7 +697,7 @@ async function loadStatus(force) {
   }
 }
 const statusRows = () => {
-  const open = new Map((S.repos || []).map((r) => [r.name, r.open]));
+  const open = new Map(PS.computer ? [] : (S.repos || []).map((r) => [r.name, r.open]));
   return (PS.data || []).map((x) => ({ ...x, open: open.get(x.name) || 0 }));
 };
 const SCOL = {
@@ -705,10 +707,11 @@ const SCOL = {
   changed: (x) => x.changed,
   prs: (x) => x.github?.prs ?? -1,
   ci: (x) => ({ failure: 0, running: 1, none: 2, success: 3 }[x.github?.ci] ?? 4),
+  version: (x) => x.version || x.head || '',
   last: (x) => x.lastCommitAt || 0,
   open: (x) => x.open,
 };
-const PS_HEAD = [['name', 'Project'], ['branch', 'Branch'], ['sync', 'Sync'], ['changed', 'Changes'], ['prs', 'PRs'], ['ci', 'CI'], ['last', 'Last commit'], ['open', 'Open tasks']];
+const PS_HEAD = [['name', 'Project'], ['branch', 'Branch'], ['sync', 'Sync'], ['changed', 'Changes'], ['version', 'Version'], ['prs', 'PRs'], ['ci', 'CI'], ['last', 'Last commit'], ['open', 'Open tasks']];
 const pill = (cls, text, title) => h('span', { class: `pill ${cls}`, title }, text);
 function statusCells(x) {
   const g = x.github;
@@ -716,9 +719,10 @@ function statusCells(x) {
   const ci = !g ? pill('muted', '–', 'GitHub status unavailable (not a GitHub project, gh missing, or no answer)') : g.ci === 'success' ? pill('ok', 'passing', 'Latest default-branch runs passed') : g.ci === 'failure' ? h('a', { class: 'pill bad', href: g.ciUrl || '#', target: '_blank', rel: 'noopener noreferrer', title: 'A workflow on the default branch is failing. Open the run.' }, 'failing') : g.ci === 'running' ? pill('info', `running ${g.running}`, `${g.running} workflow run(s) in progress`) : pill('muted', 'none', 'No workflow runs found');
   return [
     h('td', { class: 'p-name' }, h('button', { type: 'button', class: 'p-exp', 'aria-expanded': String(PS.open.has(x.name)), 'aria-label': `Details for ${x.name}`, title: 'Changed files and commits', onclick: (e) => { e.stopPropagation(); toggleDetail(x.name); } }, PS.open.has(x.name) ? '▾' : '▸'), repoTag(x.name)),
-    h('td', null, h('span', { class: 'mono' }, x.branch || '–')),
+    h('td', null, h('span', { class: 'mono' }, x.branch || '–'), x.branch && x.defaultBranch && !x.onDefault ? [' ', pill('warn', `not ${x.defaultBranch}`, `On ${x.branch}; the default branch is ${x.defaultBranch}. “Update to ${x.defaultBranch}” switches it.`)] : null, x.midway ? [' ', pill('bad', `${x.midway} stuck`, `A ${x.midway} was left half done${x.conflicted ? ` with ${x.conflicted} conflicted file(s)` : ''}`)] : null),
     h('td', null, sync),
     h('td', null, x.changed ? pill('warn', `${x.changed} file${x.changed === 1 ? '' : 's'}`, 'Uncommitted changes in the working tree') : pill('muted', 'clean', 'No uncommitted changes')),
+    h('td', { title: x.describe ? `git describe: ${x.describe}` : '' }, x.version ? h('span', { class: 'mono' }, 'v' + x.version, ' ') : null, x.head ? h('span', { class: 'mono muted' }, x.head) : (x.version ? null : h('span', { class: 'muted' }, '–'))),
     h('td', null, g ? (g.prs ? pill('info', String(g.prs), `${g.prs} open pull request(s)`) : h('span', { class: 'muted' }, '0')) : h('span', { class: 'muted' }, '–')),
     h('td', null, ci),
     h('td', { title: x.lastCommit || '' }, x.lastCommitAt ? when(x.lastCommitAt) : h('span', { class: 'muted' }, '–')),
@@ -729,7 +733,7 @@ async function toggleDetail(name) {
   if (PS.open.has(name)) { PS.open.delete(name); return paintStatus(); }
   PS.open.add(name);
   paintStatus();
-  try { PS.det.set(name, await api('/api/repos/detail?name=' + encodeURIComponent(name))); } catch (e) { PS.det.set(name, { error: e.message }); }
+  try { PS.det.set(name, await api('/api/repos/detail?name=' + encodeURIComponent(name) + (PS.computer ? '&computer=' + encodeURIComponent(PS.computer) : ''))); } catch (e) { PS.det.set(name, { error: e.message }); }
   paintStatus();
 }
 function detailBody(name) {
@@ -752,19 +756,19 @@ function statusRowsView() {
     .filter((x) => !q || `${x.name} ${x.branch || ''}`.toLowerCase().includes(q) || (q === 'dirty' && x.changed) || (q === 'failing' && x.github?.ci === 'failure') || (q === 'behind' && x.behind) || (q === 'ahead' && x.ahead))
     .sort((a, b) => { const A = SCOL[key](a), B = SCOL[key](b); return (A < B ? -1 : A > B ? 1 : 0) * dir || a.name.localeCompare(b.name); });
 }
-async function bulkOp(op) {
-  const names = [...PS.sel];
+async function bulkOp(op, all) {
+  const names = all ? statusRowsView().map((x) => x.name) : [...PS.sel];
   if (!names.length || PS.busy) return;
-  const verb = { fetch: 'Fetch', pull: 'Pull (fast-forward only)', push: 'Push', commit: 'Commit all changes in' }[op];
+  const verb = { fetch: 'Fetch', pull: 'Pull (fast-forward only)', push: 'Push', commit: 'Commit all changes in', sync: 'Sync (fetch, rebase onto the remote, push)', update: 'Update to the default branch' }[op];
   let message;
   if (op === 'commit') {
     message = prompt(`Commit message for ${names.length} project${names.length === 1 ? '' : 's'}.\nEverything changed in each (new files included) is staged and committed, so check the rows for files you do not want in:\n\n${names.slice(0, 12).join('\n')}`);
     if (!message?.trim()) return;
-  } else if (op !== 'fetch' && !confirm(`${verb} ${names.length} project${names.length === 1 ? '' : 's'}?\n\n${names.slice(0, 12).join('\n')}${names.length > 12 ? `\n…and ${names.length - 12} more` : ''}`)) return;
+  } else if (op !== 'fetch' && !confirm(`${verb} ${names.length} project${names.length === 1 ? '' : 's'}${PS.computer ? ` on ${PS.computer}` : ''}?${op === 'update' ? `\n\nEach one is switched to its default branch and brought level with its remote. Uncommitted changes are saved in a git stash first (never discarded).${PS.fix ? ' Local commits that conflict with the remote are saved on an autobots/saved-… branch, and a task is queued to reapply them.' : ' A conflict leaves the project untouched.'}` : ''}\n\n${names.slice(0, 12).join('\n')}${names.length > 12 ? `\n…and ${names.length - 12} more` : ''}`)) return;
   PS.busy = op;
   paintStatus();
   try {
-    const j = await api('/api/repos/git', { op, repos: names, message });
+    const j = await api('/api/repos/git', { op, repos: names, message, fix: PS.fix, dirty: 'stash', ...(PS.computer ? { computer: PS.computer } : {}) });
     let bad = 0;
     for (const r of j.results) { PS.notes.set(r.name, { ok: r.ok, text: r.detail, op }); if (!r.ok) bad++; }
     toast(`${verb}: ${j.results.length - bad} done${bad ? `, ${bad} could not (see the rows)` : ''}`, !!bad);
@@ -807,18 +811,23 @@ function paintStatus() {
       } })), statusCells(x));
     const det = PS.open.has(x.name) ? h('tr', { class: 'p-det' }, h('td'), h('td', { colspan: PS_HEAD.length }, detailBody(x.name))) : null;
     if (!note && !x.error) return det ? [tr, det] : tr;
-    return [tr, det, h('tr', { class: 'p-note' }, h('td'), h('td', { colspan: PS_HEAD.length }, x.error ? h('span', { class: 'bad' }, x.error) : h('span', { class: note.ok ? 'ok' : 'bad' }, `${{ fetch: 'Fetch', pull: 'Pull', push: 'Push', commit: 'Commit' }[note.op]}: ${note.text}`)))];
+    return [tr, det, h('tr', { class: 'p-note' }, h('td'), h('td', { colspan: PS_HEAD.length }, x.error ? h('span', { class: 'bad' }, x.error) : h('span', { class: note.ok ? 'ok' : 'bad' }, `${{ fetch: 'Fetch', pull: 'Pull', push: 'Push', commit: 'Commit', sync: 'Sync', update: 'Update' }[note.op]}: ${note.text}`)))];
   });
   statusBox.replaceChildren(
     h('div', { class: 'ptools' },
       h('input', { type: 'search', class: 'ptq', placeholder: 'Filter: name, branch, or dirty / behind / ahead / failing', 'aria-label': 'Filter projects', value: PS.q, oninput: (e) => { PS.q = e.target.value; const pos = e.target.selectionStart; paintStatus(); const el = $('.ptq'); el?.focus(); el?.setSelectionRange(pos, pos); } }),
       h('span', { class: 'grow muted sm' }, n ? `${n} selected` : PS.data ? `${rows.length} of ${PS.data.length} projects` : ''),
       opBtn('fetch', 'Fetch', 'Ask the remotes for news. Changes no file in your working folders.'),
+      opBtn('sync', 'Sync', 'Fetch, rebase local commits onto the remote when both moved, then push. Never forces.'),
       opBtn('pull', 'Pull', 'Fast-forward each selected project to its remote. Refuses if it would need a merge.'),
       opBtn('commit', 'Commit', 'Stage and commit every change in each selected project, with one message you type.'),
       opBtn('push', 'Push', 'Push each selected project’s unpushed commits. Never forces.'),
+      opBtn('update', 'Update to main', 'Switch each selected project to its default branch and bring it level with the remote. Uncommitted changes go into a stash.'),
+      h('button', { type: 'button', class: 'btn sm primary', disabled: !PS.data || !!PS.busy, title: 'Switch every project shown to its default branch and bring it level with its remote', onclick: () => bulkOp('update', true) }, PS.busy === 'update' ? 'Working…' : 'Update all'),
+      h('label', { class: 'sm muted', style: 'display:inline-flex;gap:4px;align-items:center', title: 'When local commits conflict with the remote, save them on a branch and queue a task to reapply them' }, h('input', { type: 'checkbox', checked: PS.fix, onchange: (e) => (PS.fix = e.target.checked) }), 'fix conflicts'),
       h('button', { type: 'button', class: 'btn sm', disabled: PS.loading, title: 'Read git and GitHub again', onclick: () => loadStatus(true) }, PS.loading ? 'Refreshing…' : 'Refresh')),
-    PS.err ? h('p', { class: 'bad sm' }, `Could not read project status: ${PS.err}`) : null,
+    (S.computers || []).length > 1 ? h('div', { class: 'ptabs', role: 'tablist', 'aria-label': 'Computer' }, S.computers.map((c) => { const key = c.self ? '' : c.name; return h('button', { type: 'button', role: 'tab', class: `btn sm${PS.computer === key ? ' primary' : ''}`, 'aria-selected': String(PS.computer === key), disabled: !c.online, title: c.online ? `Show the projects on ${c.name}` : `${c.name} is offline`, onclick: () => { PS.computer = key; PS.data = null; PS.sel.clear(); PS.notes.clear(); PS.open.clear(); PS.det.clear(); PS.err = ''; paintStatus(); loadStatus(true); } }, c.name, c.self ? ' (this one)' : ''); })) : null,
+    PS.err ? h('p', { class: 'bad sm' }, `Could not read project status${PS.computer ? ' on ' + PS.computer : ''}: ${PS.err}`) : null,
     PS.data ? h('div', { class: 'box ptable-wrap' }, h('table', { class: 'ptable' }, h('thead', null, h('tr', null, h('th', { class: 'p-chk' }, all), th)), h('tbody', null, body)), rows.length ? null : h('div', { class: 'empty' }, 'No project matches.')) : h('div', { class: 'box' }, h('div', { class: 'empty' }, 'Reading your projects…')),
     PS.at ? h('p', { class: 'muted sm', style: 'margin:6px 0 0' }, 'Read ', when(PS.at), '. Ahead and behind compare with the last fetch; GitHub data is cached for 90 seconds.') : null);
 }

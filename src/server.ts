@@ -5,7 +5,7 @@ import { join, normalize, sep } from 'node:path';
 import { askAssistant, type ChatTurn } from './assistant.ts';
 import { createGoal } from './brain.ts';
 import { PROJECT_ROOT } from './config.ts';
-import { projectDetail, projectOp, projectStatus, type GitOp } from './projectstatus.ts';
+import { GIT_OPS, projectDetail, projectOp, projectStatus, type GitOp } from './projectstatus.ts';
 import type { Runner } from './runner.ts';
 import { STATS_CAP, summarizeStats } from './store.ts';
 import { estimateSpend } from './usage.ts';
@@ -173,6 +173,28 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     if (!u.port && u.protocol === 'http:' && !/^http:\/\/[^/]+:\d+/i.test(a)) u.port = '4790';
     return u.origin;
   };
+  /** Ask another computer's autobots to do something and hand back its answer, so one dashboard can drive them all. */
+  const forward = async (computer: string, path: string, body?: Record<string, unknown>): Promise<unknown> => {
+    const p = peerCfg.find((x) => x.name === computer);
+    const info = peers.get(computer);
+    if (!p || !info) throw new HttpError(404, 'no_such_peer', `no computer called "${computer}"`);
+    const t = p.token || cfg.token;
+    let res: Response;
+    try {
+      res = await fetch(info.url + path, {
+        method: body ? 'POST' : 'GET',
+        headers: { ...(t ? { authorization: `Bearer ${t}` } : {}), 'x-autobots': '1', ...(body ? { 'content-type': 'application/json' } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(body ? 600_000 : 120_000),
+      });
+    } catch (e) {
+      throw new HttpError(502, 'peer_unreachable', `couldn't reach ${computer}: ${oneLine(String((e as Error).cause ?? (e as Error).message), 80)}`);
+    }
+    const j = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+    if (res.status === 401) throw new HttpError(502, 'peer_token', `${computer} uses a different token`);
+    if (!res.ok) throw new HttpError(res.status === 404 ? 502 : res.status, 'peer_error', `${computer}: ${j.error?.message || `HTTP ${res.status}`}${res.status === 400 && /op must be/.test(j.error?.message ?? '') ? ' (update autobots on that computer)' : ''}`);
+    return j;
+  };
   const pollPeers = async () => {
     await Promise.all(
       peerCfg.map(async (p) => {
@@ -263,6 +285,12 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     if (req.method === 'GET') {
       if (path === '/api/state') return json(res, 200, view());
       if (path === '/api/summary') return json(res, 200, summary());
+      const remote = url.searchParams.get('computer');
+      if (remote && (path === '/api/repos/detail' || path === '/api/repos/status')) {
+        const q = new URLSearchParams(url.searchParams);
+        q.delete('computer');
+        return json(res, 200, await forward(remote, `${path}${q.size ? '?' + q : ''}`));
+      }
       if (path === '/api/repos/detail') {
         const name = url.searchParams.get('name') ?? '';
         const repo = r.repos.find((x) => x.name === name);
@@ -433,8 +461,12 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         return json(res, 200, { order, repos: r.repos.map((x) => x.name) });
       }
       if (path === '/api/repos/git') {
+        if (typeof b.computer === 'string' && b.computer) {
+          const { computer, ...rest } = b;
+          return json(res, 200, await forward(computer, '/api/repos/git', rest));
+        }
         const op = String(b.op ?? '') as GitOp;
-        if (!['fetch', 'pull', 'push', 'commit'].includes(op)) throw new HttpError(400, 'bad_op', 'op must be fetch, pull, push or commit');
+        if (!GIT_OPS.includes(op)) throw new HttpError(400, 'bad_op', `op must be one of ${GIT_OPS.join(', ')}`);
         const message = String(b.message ?? '');
         if (op === 'commit' && !message.trim()) throw new HttpError(400, 'bad_message', 'a commit message is required');
         const names = Array.isArray(b.repos) ? b.repos.map(String) : [];
@@ -443,7 +475,23 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const missing = names.filter((_, i) => !picked[i]);
         if (missing.length) throw new HttpError(404, 'no_project', `no project named "${missing[0]}"`);
         const results: Awaited<ReturnType<typeof projectOp>>[] = [];
-        for (const repo of picked as Repo[]) results.push(await projectOp(repo, op, message));
+        const opts = { message, dirty: b.dirty === 'skip' ? ('skip' as const) : ('stash' as const), fix: b.fix === true };
+        for (const repo of picked as Repo[]) {
+          const out = await projectOp(repo, op, opts);
+          // Local commits that conflicted were saved on a branch: queue a task that puts them back on top of the remote's code.
+          if (out.saved) {
+            const { branch, base, commits } = out.saved;
+            const files = out.conflicts?.length ? ` The conflicts were in: ${out.conflicts.join(', ')}.` : '';
+            const t = r.add({
+              repo: repo.name,
+              key: `reapply:${repo.name}:${branch}`,
+              priority: 2,
+              prompt: `Reapply local work that conflicted with ${base}.\n\nThe ${commits} commit${commits === 1 ? '' : 's'} on the local branch "${branch}" were never pushed and could not be rebased onto ${base} without conflicts.${files} Look at them with read-only git (git log ${base}..${branch}, git diff ${base}...${branch}) and make the same changes on top of the current code, resolving each conflict so both sides' intent is kept. Do not delete or weaken tests. If a change is already present or no longer applies, leave it out and say so in your report.`,
+            });
+            if (t) out.detail += ` Task queued to reapply them (${t.id}).`;
+          }
+          results.push(out);
+        }
         return json(res, 200, { op, results });
       }
       if (path === '/api/repos/switch') {
