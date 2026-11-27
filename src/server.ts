@@ -5,6 +5,7 @@ import { join, normalize, sep } from 'node:path';
 import { askAssistant, type ChatTurn } from './assistant.ts';
 import { createGoal } from './brain.ts';
 import { PROJECT_ROOT } from './config.ts';
+import { projectDetail, projectOp, projectStatus, type GitOp } from './projectstatus.ts';
 import type { Runner } from './runner.ts';
 import { STATS_CAP, summarizeStats } from './store.ts';
 import { estimateSpend } from './usage.ts';
@@ -262,6 +263,16 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     if (req.method === 'GET') {
       if (path === '/api/state') return json(res, 200, view());
       if (path === '/api/summary') return json(res, 200, summary());
+      if (path === '/api/repos/detail') {
+        const name = url.searchParams.get('name') ?? '';
+        const repo = r.repos.find((x) => x.name === name);
+        if (!repo) throw new HttpError(404, 'no_project', `no project named "${name}"`);
+        return json(res, 200, await projectDetail(repo));
+      }
+      if (path === '/api/repos/status') {
+        const list = await Promise.all(r.repos.map((x) => projectStatus(x)));
+        return json(res, 200, { at: now(), repos: list });
+      }
       const pm = /^\/api\/providers\/([\w-]+)\/models$/.exec(path);
       if (pm) {
         try {
@@ -420,6 +431,20 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const order = r.setRepoOrder(o ?? []);
         push();
         return json(res, 200, { order, repos: r.repos.map((x) => x.name) });
+      }
+      if (path === '/api/repos/git') {
+        const op = String(b.op ?? '') as GitOp;
+        if (!['fetch', 'pull', 'push', 'commit'].includes(op)) throw new HttpError(400, 'bad_op', 'op must be fetch, pull, push or commit');
+        const message = String(b.message ?? '');
+        if (op === 'commit' && !message.trim()) throw new HttpError(400, 'bad_message', 'a commit message is required');
+        const names = Array.isArray(b.repos) ? b.repos.map(String) : [];
+        if (!names.length || names.length > 100) throw new HttpError(400, 'bad_repos', 'repos must be a list of 1 to 100 project names');
+        const picked = names.map((n) => r.repos.find((x) => x.name === n));
+        const missing = names.filter((_, i) => !picked[i]);
+        if (missing.length) throw new HttpError(404, 'no_project', `no project named "${missing[0]}"`);
+        const results: Awaited<ReturnType<typeof projectOp>>[] = [];
+        for (const repo of picked as Repo[]) results.push(await projectOp(repo, op, message));
+        return json(res, 200, { op, results });
       }
       if (path === '/api/repos/switch') {
         const name = String(b.repo ?? '');

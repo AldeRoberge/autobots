@@ -673,6 +673,164 @@ function projHeadRow(ro) {
     ro ? null : h('span', { class: 'proj-acts th-acts' }, 'Order'));
 }
 
+// ───────── projects: live status table ─────────
+// One row per project: branch, what is waiting to push or pull, local changes, pull requests, CI. Tick rows
+// (shift-click for a range) to fetch, pull or push them together. Pull is fast-forward only and push never
+// forces, so a bulk action cannot damage a clone; a row that cannot do it says why.
+const PS = { data: null, at: 0, loading: false, err: '', sel: new Set(), last: null, sort: ['name', 1], q: '', busy: '', notes: new Map(), timer: 0, open: new Set(), det: new Map() };
+async function loadStatus(force) {
+  if (hosted || S?.hosted || PS.loading || (!force && PS.data && Date.now() - PS.at < 20000)) return;
+  PS.loading = true;
+  paintStatus();
+  try {
+    const j = await api('/api/repos/status');
+    PS.data = j.repos;
+    PS.at = j.at;
+    PS.err = '';
+  } catch (e) {
+    PS.err = e.message;
+  } finally {
+    PS.loading = false;
+    paintStatus();
+  }
+}
+const statusRows = () => {
+  const open = new Map((S.repos || []).map((r) => [r.name, r.open]));
+  return (PS.data || []).map((x) => ({ ...x, open: open.get(x.name) || 0 }));
+};
+const SCOL = {
+  name: (x) => x.name.toLowerCase(),
+  branch: (x) => x.branch || '',
+  sync: (x) => x.ahead + x.behind * 1000,
+  changed: (x) => x.changed,
+  prs: (x) => x.github?.prs ?? -1,
+  ci: (x) => ({ failure: 0, running: 1, none: 2, success: 3 }[x.github?.ci] ?? 4),
+  last: (x) => x.lastCommitAt || 0,
+  open: (x) => x.open,
+};
+const PS_HEAD = [['name', 'Project'], ['branch', 'Branch'], ['sync', 'Sync'], ['changed', 'Changes'], ['prs', 'PRs'], ['ci', 'CI'], ['last', 'Last commit'], ['open', 'Open tasks']];
+const pill = (cls, text, title) => h('span', { class: `pill ${cls}`, title }, text);
+function statusCells(x) {
+  const g = x.github;
+  const sync = !x.upstream ? pill('muted', 'no upstream', 'This branch is not tracking a remote branch') : !x.ahead && !x.behind ? pill('ok', 'in sync', `Up to date with ${x.upstream} (as of the last fetch)`) : h('span', { class: 'pills' }, x.ahead ? pill('info', `↑${x.ahead}`, `${x.ahead} commit(s) to push to ${x.upstream}`) : null, x.behind ? pill('warn', `↓${x.behind}`, `${x.behind} commit(s) to pull from ${x.upstream}`) : null);
+  const ci = !g ? pill('muted', '–', 'GitHub status unavailable (not a GitHub project, gh missing, or no answer)') : g.ci === 'success' ? pill('ok', 'passing', 'Latest default-branch runs passed') : g.ci === 'failure' ? h('a', { class: 'pill bad', href: g.ciUrl || '#', target: '_blank', rel: 'noopener noreferrer', title: 'A workflow on the default branch is failing. Open the run.' }, 'failing') : g.ci === 'running' ? pill('info', `running ${g.running}`, `${g.running} workflow run(s) in progress`) : pill('muted', 'none', 'No workflow runs found');
+  return [
+    h('td', { class: 'p-name' }, h('button', { type: 'button', class: 'p-exp', 'aria-expanded': String(PS.open.has(x.name)), 'aria-label': `Details for ${x.name}`, title: 'Changed files and commits', onclick: (e) => { e.stopPropagation(); toggleDetail(x.name); } }, PS.open.has(x.name) ? '▾' : '▸'), repoTag(x.name)),
+    h('td', null, h('span', { class: 'mono' }, x.branch || '–')),
+    h('td', null, sync),
+    h('td', null, x.changed ? pill('warn', `${x.changed} file${x.changed === 1 ? '' : 's'}`, 'Uncommitted changes in the working tree') : pill('muted', 'clean', 'No uncommitted changes')),
+    h('td', null, g ? (g.prs ? pill('info', String(g.prs), `${g.prs} open pull request(s)`) : h('span', { class: 'muted' }, '0')) : h('span', { class: 'muted' }, '–')),
+    h('td', null, ci),
+    h('td', { title: x.lastCommit || '' }, x.lastCommitAt ? when(x.lastCommitAt) : h('span', { class: 'muted' }, '–')),
+    h('td', null, x.open ? h('a', { href: '#tasks', onclick: (e) => (e.preventDefault(), showRepo(x.name)) }, x.open) : h('span', { class: 'muted' }, '0')),
+  ];
+}
+async function toggleDetail(name) {
+  if (PS.open.has(name)) { PS.open.delete(name); return paintStatus(); }
+  PS.open.add(name);
+  paintStatus();
+  try { PS.det.set(name, await api('/api/repos/detail?name=' + encodeURIComponent(name))); } catch (e) { PS.det.set(name, { error: e.message }); }
+  paintStatus();
+}
+function detailBody(name) {
+  const d = PS.det.get(name);
+  if (!d) return h('span', { class: 'muted' }, 'Reading…');
+  if (d.error) return h('span', { class: 'bad' }, d.error);
+  const list = (title, items, f) => items.length ? h('div', { class: 'det-col' }, h('b', null, title), h('ul', null, items.map((i) => h('li', null, f(i))))) : null;
+  const c = (i) => [h('span', { class: 'mono muted' }, i.sha + ' '), i.subject];
+  return h('div', { class: 'det' },
+    list('Changed files', d.files, (f) => [h('span', { class: 'mono muted' }, f.code + ' '), f.path]) && h('div', { class: 'det-col' }, h('b', null, 'Changed files'), h('ul', null, d.files.map((f) => h('li', null, h('span', { class: 'mono muted' }, f.code + ' '), f.path)), d.filesMore ? h('li', { class: 'muted' }, `…and ${d.filesMore} more`) : null)),
+    list('Will be pushed', d.outgoing, c),
+    list('Will be pulled', d.incoming, c),
+    list('Recent commits', d.recent, (i) => [h('span', { class: 'mono muted' }, i.sha + ' '), i.subject, ' ', h('span', { class: 'muted' }, ago(i.at))]),
+    !d.files.length && !d.outgoing.length && !d.incoming.length && !d.recent.length ? h('span', { class: 'muted' }, 'Nothing to show.') : null);
+}
+function statusRowsView() {
+  const q = PS.q.trim().toLowerCase();
+  const [key, dir] = PS.sort;
+  return statusRows()
+    .filter((x) => !q || `${x.name} ${x.branch || ''}`.toLowerCase().includes(q) || (q === 'dirty' && x.changed) || (q === 'failing' && x.github?.ci === 'failure') || (q === 'behind' && x.behind) || (q === 'ahead' && x.ahead))
+    .sort((a, b) => { const A = SCOL[key](a), B = SCOL[key](b); return (A < B ? -1 : A > B ? 1 : 0) * dir || a.name.localeCompare(b.name); });
+}
+async function bulkOp(op) {
+  const names = [...PS.sel];
+  if (!names.length || PS.busy) return;
+  const verb = { fetch: 'Fetch', pull: 'Pull (fast-forward only)', push: 'Push', commit: 'Commit all changes in' }[op];
+  let message;
+  if (op === 'commit') {
+    message = prompt(`Commit message for ${names.length} project${names.length === 1 ? '' : 's'}.\nEverything changed in each (new files included) is staged and committed, so check the rows for files you do not want in:\n\n${names.slice(0, 12).join('\n')}`);
+    if (!message?.trim()) return;
+  } else if (op !== 'fetch' && !confirm(`${verb} ${names.length} project${names.length === 1 ? '' : 's'}?\n\n${names.slice(0, 12).join('\n')}${names.length > 12 ? `\n…and ${names.length - 12} more` : ''}`)) return;
+  PS.busy = op;
+  paintStatus();
+  try {
+    const j = await api('/api/repos/git', { op, repos: names, message });
+    let bad = 0;
+    for (const r of j.results) { PS.notes.set(r.name, { ok: r.ok, text: r.detail, op }); if (!r.ok) bad++; }
+    toast(`${verb}: ${j.results.length - bad} done${bad ? `, ${bad} could not (see the rows)` : ''}`, !!bad);
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    PS.busy = '';
+    await loadStatus(true);
+  }
+}
+let statusBox = null;
+function paintStatus() {
+  if (!statusBox || !statusBox.isConnected) return;
+  const rows = statusRowsView();
+  const shown = new Set(rows.map((x) => x.name));
+  const selShown = rows.filter((x) => PS.sel.has(x.name)).length;
+  const all = h('input', { type: 'checkbox', 'aria-label': 'Select all shown', checked: rows.length > 0 && selShown === rows.length, onchange: (e) => { rows.forEach((x) => (e.target.checked ? PS.sel.add(x.name) : PS.sel.delete(x.name))); paintStatus(); } });
+  all.indeterminate = selShown > 0 && selShown < rows.length;
+  const th = PS_HEAD.map(([k, label]) => h('th', { 'aria-sort': PS.sort[0] === k ? (PS.sort[1] > 0 ? 'ascending' : 'descending') : 'none' },
+    h('button', { type: 'button', class: 'th-btn', onclick: () => { PS.sort = PS.sort[0] === k ? [k, -PS.sort[1]] : [k, 1]; paintStatus(); } }, label, PS.sort[0] === k ? (PS.sort[1] > 0 ? ' ▲' : ' ▼') : '')));
+  const n = PS.sel.size;
+  const opBtn = (op, label, tip) => h('button', { type: 'button', class: 'btn sm', disabled: !n || !!PS.busy, title: tip, onclick: () => bulkOp(op) }, PS.busy === op ? 'Working…' : label);
+  const body = rows.map((x) => {
+    const note = PS.notes.get(x.name);
+    const tr = h('tr', { class: PS.sel.has(x.name) ? 'sel' : '', 'data-name': x.name,
+      onclick: (e) => {
+        if (e.target.closest('a,button,input')) return;
+        PS.sel.has(x.name) ? PS.sel.delete(x.name) : PS.sel.add(x.name);
+        PS.last = x.name;
+        paintStatus();
+      } },
+      h('td', { class: 'p-chk' }, h('input', { type: 'checkbox', 'aria-label': `Select ${x.name}`, checked: PS.sel.has(x.name), onclick: (e) => {
+        e.stopPropagation();
+        if (e.shiftKey && PS.last && shown.has(PS.last)) {
+          const names = rows.map((r) => r.name); const a = names.indexOf(PS.last), b = names.indexOf(x.name);
+          names.slice(Math.min(a, b), Math.max(a, b) + 1).forEach((m) => PS.sel.add(m));
+        } else e.target.checked ? PS.sel.add(x.name) : PS.sel.delete(x.name);
+        PS.last = x.name;
+        paintStatus();
+      } })), statusCells(x));
+    const det = PS.open.has(x.name) ? h('tr', { class: 'p-det' }, h('td'), h('td', { colspan: PS_HEAD.length }, detailBody(x.name))) : null;
+    if (!note && !x.error) return det ? [tr, det] : tr;
+    return [tr, det, h('tr', { class: 'p-note' }, h('td'), h('td', { colspan: PS_HEAD.length }, x.error ? h('span', { class: 'bad' }, x.error) : h('span', { class: note.ok ? 'ok' : 'bad' }, `${{ fetch: 'Fetch', pull: 'Pull', push: 'Push', commit: 'Commit' }[note.op]}: ${note.text}`)))];
+  });
+  statusBox.replaceChildren(
+    h('div', { class: 'ptools' },
+      h('input', { type: 'search', class: 'ptq', placeholder: 'Filter: name, branch, or dirty / behind / ahead / failing', 'aria-label': 'Filter projects', value: PS.q, oninput: (e) => { PS.q = e.target.value; const pos = e.target.selectionStart; paintStatus(); const el = $('.ptq'); el?.focus(); el?.setSelectionRange(pos, pos); } }),
+      h('span', { class: 'grow muted sm' }, n ? `${n} selected` : PS.data ? `${rows.length} of ${PS.data.length} projects` : ''),
+      opBtn('fetch', 'Fetch', 'Ask the remotes for news. Changes no file in your working folders.'),
+      opBtn('pull', 'Pull', 'Fast-forward each selected project to its remote. Refuses if it would need a merge.'),
+      opBtn('commit', 'Commit', 'Stage and commit every change in each selected project, with one message you type.'),
+      opBtn('push', 'Push', 'Push each selected project’s unpushed commits. Never forces.'),
+      h('button', { type: 'button', class: 'btn sm', disabled: PS.loading, title: 'Read git and GitHub again', onclick: () => loadStatus(true) }, PS.loading ? 'Refreshing…' : 'Refresh')),
+    PS.err ? h('p', { class: 'bad sm' }, `Could not read project status: ${PS.err}`) : null,
+    PS.data ? h('div', { class: 'box ptable-wrap' }, h('table', { class: 'ptable' }, h('thead', null, h('tr', null, h('th', { class: 'p-chk' }, all), th)), h('tbody', null, body)), rows.length ? null : h('div', { class: 'empty' }, 'No project matches.')) : h('div', { class: 'box' }, h('div', { class: 'empty' }, 'Reading your projects…')),
+    PS.at ? h('p', { class: 'muted sm', style: 'margin:6px 0 0' }, 'Read ', when(PS.at), '. Ahead and behind compare with the last fetch; GitHub data is cached for 90 seconds.') : null);
+}
+function statusSection() {
+  if (S.hosted) return null;
+  statusBox = h('div', { class: 'pstatus' });
+  clearInterval(PS.timer);
+  PS.timer = setInterval(() => (view.name === 'projects' && !document.hidden ? loadStatus() : 0), 30000);
+  queueMicrotask(() => { paintStatus(); loadStatus(); });
+  return h('div', { class: 'pstatus-sec' }, h('h2', null, 'Status'), h('p', { class: 'muted sm', style: 'margin:0 0 10px' }, 'Where each project stands right now. Tick rows (shift-click for a range) to fetch, pull or push several at once.'), statusBox);
+}
+
 function projectsView() {
   const repos = S.repos || [];
   const last = repos.length - 1;
@@ -706,7 +864,8 @@ function projectsView() {
     list.append(row);
   });
   return h('div', null,
-    h('div', { class: 'proj-head' },
+    statusSection(),
+    h('div', { class: 'proj-head', style: 'margin-top:28px' },
       h('div', { class: 'grow' },
         h('h2', null, 'Project priority', h('span', { class: 'label', title: S.manualOrder ? 'You set this order by hand' : 'No custom order yet: projects are listed A to Z' }, S.manualOrder ? 'Custom order' : 'A to Z')),
         h('p', { class: 'muted sm', style: 'margin:0' }, ro ? 'Projects higher up run first when tasks have the same priority, and get scouted first. Change the order from the dashboard on that computer.' : 'Drag a project by its handle, or use the arrows. When tasks share a priority, projects higher up run first and get scouted first. The switch columns choose what autobots does in each project on its own; hover a column name for details. Both are saved on the runner and survive reloads and restarts.')),

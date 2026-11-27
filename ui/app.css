@@ -401,6 +401,34 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
 }
 
 /* projects: priority order */
+/* Projects: live status table */
+.pstatus-sec h2 { margin: 0 0 4px; }
+.ptools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.ptq { flex: 1 1 260px; max-width: 380px; }
+.ptable-wrap { overflow-x: auto; }
+.ptable { width: 100%; border-collapse: collapse; font-size: 13px; }
+.ptable th, .ptable td { padding: 8px 10px; text-align: left; white-space: nowrap; vertical-align: middle; }
+.ptable thead th { background: var(--subtle); color: var(--muted); font: 600 12px/1.25 var(--sans); border-bottom: 1px solid var(--border); }
+.ptable tbody tr + tr td { border-top: 1px solid var(--border); }
+.ptable tbody tr:not(.p-note):hover { background: var(--subtle); cursor: pointer; }
+.ptable tr.sel { background: var(--accent-bg); }
+.ptable .p-chk { width: 28px; padding-right: 0; }
+.ptable tr.p-note td { border-top: 0; padding-top: 0; font-size: 12px; white-space: normal; }
+.ptable .ok { color: #2a9d5c; } .ptable .bad, .pstatus .bad { color: #d64545; }
+.p-exp { all: unset; cursor: pointer; width: 18px; display: inline-block; color: var(--muted); }
+.p-exp:focus-visible { outline: 2px solid var(--accent); }
+.ptable tr.p-det td { border-top: 0; white-space: normal; background: var(--subtle); cursor: default; }
+.det { display: flex; gap: 28px; flex-wrap: wrap; font-size: 12px; }
+.det-col ul { margin: 4px 0 0; padding: 0; list-style: none; }
+.det-col li { padding: 1px 0; overflow-wrap: anywhere; }
+.th-btn { all: unset; cursor: pointer; font: inherit; color: inherit; }
+.th-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pills { display: inline-flex; gap: 4px; }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; line-height: 18px; background: var(--subtle); color: var(--muted); border: 1px solid var(--border); text-decoration: none; }
+.pill.ok { color: #2a9d5c; border-color: currentColor; background: transparent; }
+.pill.warn { color: #c98a12; border-color: currentColor; background: transparent; }
+.pill.bad { color: #d64545; border-color: currentColor; background: transparent; }
+.pill.info { color: var(--accent); border-color: currentColor; background: transparent; }
 .proj-head { display: flex; gap: 16px; align-items: flex-start; margin-bottom: 14px; }
 .proj-head h2 { margin: 0 0 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .proj-head h2 .label { font-weight: 500; }

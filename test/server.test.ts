@@ -183,6 +183,39 @@ describe('autobots server', () => {
     });
   });
 
+  describe('project status table', () => {
+    it('reports branch and local state for each project', async () => {
+      const r = await fetch(h.url + '/api/repos/status');
+      assert.equal(r.status, 200);
+      const s = (await r.json()) as Json;
+      const demo = s.repos.find((x: Json) => x.name === 'demo');
+      assert.ok(demo, 'demo is listed');
+      assert.equal(typeof demo.branch, 'string');
+      assert.equal(typeof demo.changed, 'number');
+    });
+
+    it('refuses a bad operation, an empty list and an unknown project', async () => {
+      assert.equal((await post(h.url, '/api/repos/git', { op: 'reset', repos: ['demo'] })).status, 400);
+      assert.equal((await post(h.url, '/api/repos/git', { op: 'pull', repos: [] })).status, 400);
+      assert.equal((await post(h.url, '/api/repos/git', { op: 'pull', repos: ['nope'] })).status, 404);
+    });
+
+    it('needs a message to commit, and lists details for a project', async () => {
+      assert.equal((await post(h.url, '/api/repos/git', { op: 'commit', repos: ['demo'] })).status, 400);
+      const d = (await (await fetch(h.url + '/api/repos/detail?name=demo')).json()) as Json;
+      assert.ok(Array.isArray(d.files) && Array.isArray(d.recent));
+      assert.equal((await fetch(h.url + '/api/repos/detail?name=nope')).status, 404);
+    });
+
+    it('says why a project without a remote cannot pull', async () => {
+      const r = await post(h.url, '/api/repos/git', { op: 'pull', repos: ['demo'] });
+      assert.equal(r.status, 200);
+      const j = (await r.json()) as Json;
+      assert.equal(j.results[0].ok, false);
+      assert.equal(j.results[0].detail, 'no remote');
+    });
+  });
+
   describe('GET /api/state', () => {
     it('returns tasks, repos, engines, providers and this computer', async () => {
       const r = await fetch(h.url + '/api/state');
