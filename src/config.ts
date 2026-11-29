@@ -64,6 +64,8 @@ export interface Config {
   repos: Record<string, RepoConfig>;
   /** Local code search for every engine: an index of all repos, served to CLI engines as an MCP server. */
   codeIndex: boolean;
+  /** Every 30 minutes, cancel vague, duplicate and stale auto-found tasks and suggest tasks from TODO/FIXME notes. */
+  orchestrator: boolean;
   /** Extra MCP servers (name → how to start it) handed to the claude and codex engines. */
   mcpServers: Record<string, McpServerConfig>;
   /** Push a read-only copy of the dashboard to the hosted Worker (alderoberge.com/autobots). Empty url = off. */
@@ -117,6 +119,7 @@ export function defaults(home: string): Config {
     engines: { order: ['claude', 'codex', 'lmlink', 'bionic', 'api'], custom: {} },
     repos: {},
     codeIndex: true,
+    orchestrator: true,
     mcpServers: {},
     publish: { url: process.env.AUTOBOTS_PUBLISH_URL ?? '', token: process.env.AUTOBOTS_PUBLISH_TOKEN ?? '', minGapMs: 2 * 60_000 },
   };
@@ -169,6 +172,7 @@ export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT
     },
     repos: m.repos ?? {},
     codeIndex: m.codeIndex ?? base.codeIndex,
+    orchestrator: typeof m.orchestrator === 'boolean' ? m.orchestrator : base.orchestrator,
     publish: {
       url: (typeof m.publish?.url === 'string' && m.publish.url ? m.publish.url : base.publish.url).replace(/\/+$/, ''),
       token: typeof m.publish?.token === 'string' && m.publish.token ? m.publish.token : base.publish.token,

@@ -264,6 +264,15 @@ The CLI tokens are only read, and only while they are valid: autobots never refr
 
 Spend this month comes from `spendUsd` on accounts that report one (today: `data/manual.json`, counted only when its `updatedAt` is in the current UTC month). A reached cap pauses the engines it covers (`claude`, `codex`, and any custom engine named in a cap; `total` covers all of them) until the first of next month. A cap with no figure shows "spend unknown" and never blocks work. Free engines (`api`, `bionic`, `lmlink`) are never capped.
 
+## Orchestrator
+
+Every 30 minutes (and on `POST /api/orchestrate`) a rules-based pass keeps the task list worth running. Every decision names its rule in the task's note and the activity log.
+
+- **Triage.** Waiting tasks that never started are checked: **vague** ("Improve the code", one word), **bloated** (over 6,000 characters, more than 12 list items, or "rewrite everything"), **stale** (waited over 30 days), **duplicate** (same words as another waiting task in the project; the higher priority, then the older, stays) and **flood** (more than 15 auto-found tasks waiting in one project; the lowest ranked go). Tasks autobots found by itself (task files, scouts, TODO suggestions) are cancelled. Tasks you added, goals, CI and deploy fixes are only given a note. Retry undoes a cancel, and a task you retried is never judged again.
+- **TODO/FIXME suggestions.** Notes (`TODO`, `FIXME`, `HACK`, `XXX` in a real comment, not in a string) are read from the files on the default branch, skipping tests, vendored and generated files. A file with three or more notes, or any FIXME, becomes one suggestion in the **inbox** (source `todo`), at most three waiting per project, and never the same file twice. Projects with **Task files** off are skipped.
+
+`"orchestrator": false` in `data/config.json` turns it off.
+
 ## Statistics
 
 The **Statistics** tab charts what this computer measured over the last 30 days (SVG, no chart library):
@@ -466,6 +475,7 @@ Served on `cfg.host:cfg.port`. Routes marked *token* need the token (bearer head
 | POST | `/api/ideas/:id/veto` | | veto an idea; cancels its open task. Returns `{ task: "cancelled" \| "kept" \| "none" }` (token) |
 | POST | `/api/ideas/:id/restore` | | undo a veto; puts back a task it cancelled. Returns `{ task: "restored" \| "none" }` (token) |
 | POST | `/api/providers/:id/probe` | | check one provider now (token) |
+| POST | `/api/orchestrate` | | run an orchestrator pass now; returns `{ decisions, suggested }` (token) |
 | POST | `/api/accounts/refresh` | | read every AI account's usage now; returns `{ accounts }` (token) |
 | POST | `/api/limits` | `{ "monthlyUsd": { "total"?, "<provider>"?: usd }, "warnPercent"? }` | replace the monthly spend caps (token) |
 

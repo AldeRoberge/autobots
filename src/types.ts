@@ -8,7 +8,7 @@ export type Outcome =
   | 'interrupted'
   | 'cancelled';
 export type Deliver = 'merge' | 'pr' | 'branch';
-export type Source = 'manual' | 'file' | 'ci' | 'goal' | 'scout' | 'deploy' | 'checks';
+export type Source = 'manual' | 'file' | 'ci' | 'goal' | 'scout' | 'deploy' | 'checks' | 'todo';
 
 /** A request typed into the chat box, fanned out into one child per repo. */
 export interface Goal {

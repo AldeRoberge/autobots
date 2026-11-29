@@ -463,6 +463,11 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         push();
         return json(res, 200, { repo: name, switches });
       }
+      if (path === '/api/orchestrate') {
+        const { decisions, suggested } = await r.orchestrate();
+        push();
+        return json(res, 200, { decisions, suggested });
+      }
       if (path === '/api/accounts/refresh') {
         await r.accounts?.poll();
         push();

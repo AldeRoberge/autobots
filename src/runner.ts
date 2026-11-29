@@ -11,6 +11,7 @@ import { buildEngines, type Engine } from './engines.ts';
 import { gitRaw } from './git.ts';
 import { fixPrompt, runDeploy } from './deploy.ts';
 import { mergeDelivered, pendingDelivery } from './merge.ts';
+import { findCodeNotes, proposeFromNotes, triage, type Decision } from './orchestrator.ts';
 import { enterPhase, finishSteps, planSteps } from './progress.ts';
 import { Registry } from './providers/registry.ts';
 import type { Log, Store } from './store.ts';
@@ -61,6 +62,7 @@ export class Runner {
   lastScanAt = 0;
   private refreshing?: Promise<void>;
   lastCiAt = 0;
+  lastOrchestrateAt = 0;
   startedAt = now();
   ciGh: 'ok' | 'missing' | 'unknown' = 'unknown';
   readonly council = new Council(this);
@@ -322,6 +324,41 @@ export class Runner {
     return t;
   }
 
+  /**
+   * One orchestrator pass (every 30 minutes, see orchestrator.ts): cancel waiting tasks that autobots found by itself and
+   * that are vague, bloated, stale, duplicated or part of a flood; note the same on tasks you added; then suggest up to
+   * three tasks per project from TODO/FIXME notes on its default branch, into the inbox. Projects with Task files off are skipped.
+   */
+  async orchestrate(): Promise<{ decisions: Decision[]; suggested: number }> {
+    this.lastOrchestrateAt = now();
+    const decisions = triage(this.store.state.tasks, { now: now() });
+    for (const d of decisions) {
+      const t = this.store.state.tasks.find((x) => x.id === d.id);
+      if (!t) continue;
+      if (d.action === 'cancel') {
+        this.set(t, (x) => ((x.status = 'cancelled'), (x.note = `Cancelled by the orchestrator (${d.rule}): ${d.reason} Retry runs it anyway.`)));
+        this.log.add('warn', `orchestrator cancelled a ${t.source} task (${d.rule}): ${d.reason}`, t.id);
+      } else if (!t.note) {
+        this.set(t, (x) => void (x.note = `Orchestrator (${d.rule}): ${d.reason}`));
+        this.log.add('info', `orchestrator flagged a task (${d.rule}): ${d.reason}`, t.id);
+      }
+    }
+    let suggested = 0;
+    const PER_REPO = 3;
+    for (const repo of this.repos) {
+      if (this.stopping || !this.projectOn(repo.name, 'files')) continue;
+      const waiting = this.store.state.tasks.filter((t) => t.repo === repo.name && t.source === 'todo' && ['inbox', 'queued', 'running'].includes(t.status)).length;
+      if (waiting >= PER_REPO) continue;
+      const ref = repo.hasOrigin ? `origin/${repo.defaultBranch}` : repo.defaultBranch;
+      for (const p of proposeFromNotes(await findCodeNotes(repo.path, ref), PER_REPO - waiting)) {
+        const t = this.add({ repo: repo.name, prompt: p.prompt, priority: p.priority, source: 'todo', key: `todo:${repo.name}:${hash(p.file)}`, status: 'inbox' });
+        if (t) suggested++;
+      }
+    }
+    if (decisions.length || suggested) this.log.add('info', `orchestrator: ${decisions.filter((d) => d.action === 'cancel').length} cancelled, ${decisions.filter((d) => d.action === 'flag').length} flagged, ${suggested} suggested from TODO/FIXME notes`);
+    return { decisions, suggested };
+  }
+
   approve(t: Task) {
     this.set(t, (x) => void (x.status === 'inbox' && (x.status = 'queued')));
   }
@@ -565,6 +602,7 @@ export class Runner {
           .catch((e) => this.log.add('warn', `repo scan failed: ${oneLine(String((e as Error)?.message ?? e), 120)}`))
           .finally(() => (this.refreshing = undefined));
       }
+      if (this.cfg.orchestrator && this.lastScanAt && now() - this.lastOrchestrateAt > 30 * MIN) void this.orchestrate().catch((e) => this.log.add('warn', `orchestrator failed: ${oneLine(String((e as Error)?.message ?? e), 120)}`));
       if (this.cfg.ci && now() - this.lastCiAt > 5 * MIN) void this.scanCi().catch((e) => this.log.add('warn', `CI scan failed: ${oneLine(String(e.message))}`));
       for (const t of this.store.state.tasks) {
         if (t.status === 'blocked' && t.retryAt && t.retryAt <= now()) {
