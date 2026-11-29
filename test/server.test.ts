@@ -527,3 +527,38 @@ describe('peers', () => {
     }
   });
 });
+
+describe('orchestrator summary', () => {
+  it('reports each agent with its project, engine, branch and stage, plus what needs you and what finished', async () => {
+    const h = await harness();
+    try {
+      const t0 = Date.now();
+      const base = { key: '', prompt: 'p', priority: 2 as const, source: 'manual' as const, blockedCount: 0, created: t0, updated: t0 };
+      h.runner.store.mutate((s) => {
+        s.tasks.push(
+          { ...base, id: 'run1', key: 'k1', repo: 'demo', title: 'Working', status: 'running', phase: 'engine is editing', attempts: [{ n: 1, engine: 'claude', startedAt: t0, steps: [{ key: 'worktree', label: 'Worktree', state: 'done' }, { key: 'engine:claude', label: 'Run engine', state: 'running' }, { key: 'verify', label: 'Repo checks', state: 'pending' }] }] },
+          { ...base, id: 'blk1', key: 'k2', repo: 'demo', title: 'Stuck', status: 'blocked', note: 'checks failed', attempts: [] },
+          { ...base, id: 'del1', key: 'k3', repo: 'demo', title: 'Done', status: 'delivered', attempts: [{ n: 1, engine: 'claude', startedAt: t0, outcome: 'delivered', delivered: 'pr', branch: 'autobots/del1', prUrl: 'https://example.invalid/pr/1' }] },
+        );
+      });
+      const sum: Json = await (await fetch(h.url + '/api/summary')).json();
+      const a = sum.running.find((x: Json) => x.id === 'run1');
+      assert.equal(a.repo, 'demo');
+      assert.equal(a.engine, 'claude');
+      assert.equal(a.branch, 'autobots/run1');
+      assert.equal(a.base, 'main');
+      assert.equal(a.step, 'Run engine');
+      assert.deepEqual([a.done, a.steps], [1, 3]);
+      assert.deepEqual(sum.needsYou.map((x: Json) => x.id), ['blk1']);
+      assert.equal(sum.needsYou[0].note, 'checks failed');
+      const d = sum.reports.find((x: Json) => x.id === 'del1');
+      assert.equal(d.how, 'pr');
+      assert.equal(d.branch, 'autobots/del1');
+      // The same report reaches every dashboard (and the hosted copy) through `computers`.
+      const self = (await getState(h.url)).computers.find((c: Json) => c.self);
+      assert.equal(self.data.running[0].branch, 'autobots/run1');
+    } finally {
+      await teardown(h);
+    }
+  });
+});

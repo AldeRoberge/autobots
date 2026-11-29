@@ -335,13 +335,11 @@ function repoTag(name) {
   return h('button', { type: 'button', class: 'repo', title: tip, 'aria-label': 'Project ' + name + ', show its tasks', onclick: (e) => { e.stopPropagation(); e.preventDefault(); showRepo(name); } },
     ico('repo', '', 12), h('span', null, name), r?.remote && r.remote.split('/').pop().toLowerCase() !== name.split('/').pop().toLowerCase() ? h('span', { class: 'repo-r' }, r.remote) : null);
 }
+// A project name anywhere opens that project's page: its agents, what needs you, what is next and what landed.
 function showRepo(name) {
   if (drawerId) closeDrawer();
-  view.filter = 'all';
-  view.q = '';
-  view.repo = name;
-  if (location.hash === '#tasks') render(true);
-  else location.hash = '#tasks';
+  view.project = name;
+  location.hash = `#project/${encodeURIComponent(name)}`;
 }
 // Project picker shared by Tasks and Ideas: narrows the list to one repo.
 function repoPicker(items) {
@@ -364,6 +362,9 @@ function sigOf(s, view) {
 function taskRow(t, onClick = true) {
   const a = t.attempts.at(-1);
   const meta = [h('span', { class: 'mono' }, t.id), h('span', null, 'opened ', when(t.created))];
+  // The hosted copy merges every computer that publishes, so say where each task lives and on which branch.
+  if (t.computer) meta.push(h('span', null, 'on ', h('b', null, t.computer)));
+  if (t.computer && t.status === 'running') meta.push(h('span', { class: 'mono' }, `autobots/${t.id}`));
   if (t.status === 'running' && a) meta.push(h('span', null, `attempt ${a.n} · `, when(a.startedAt, 'elapsed')));
   else if (t.attempts.length) meta.push(h('span', null, `${t.attempts.length} attempt${t.attempts.length > 1 ? 's' : ''}`));
   const gone = S?.repos && ['inbox', 'queued', 'blocked'].includes(t.status) && !S.repos.some((r) => r.name === t.repo);
@@ -388,6 +389,7 @@ function taskRow(t, onClick = true) {
 function rowActions(t) {
   const btn = (label, cls, path, ok) => h('button', { class: `btn sm ${cls}`, type: 'button', onclick: async (e) => { e.stopPropagation(); e.currentTarget.disabled = true; await act(`/api/tasks/${t.id}/${path}`, {}, ok); } }, label);
   const out = [];
+  if (S?.hosted) return [copyBtn(() => t.id)]; // the read-only copy refuses every change
   if (t.status === 'inbox') out.push(btn('Approve', 'primary', 'approve', 'Approved'));
   if (t.status === 'blocked' || t.status === 'cancelled') out.push(btn('Retry', 'primary', 'retry', 'Queued again'));
   if (['inbox', 'queued', 'running', 'blocked'].includes(t.status)) out.push(btn('Cancel', 'danger', 'cancel', 'Cancelled'));
@@ -457,6 +459,8 @@ function homeView() {
   const shots = delivered.filter((t) => t.evidence?.length);
   const rest = delivered.filter((t) => !t.evidence?.length);
   const frag = h('div', null);
+  // Your orchestrators (one per computer) report up to you first: who is working, and what needs you.
+  frag.append(h('h2', { class: 'orch-title' }, tabIcon('team'), 'Reports from your computers', h('a', { href: '#team', class: 'sm', style: 'margin-left:auto;font-weight:400' }, 'All agents ›')), h('div', { class: 'orchs' }, (S.computers || []).map((c) => orchestratorCard(c, { compact: true }))));
   frag.append(
     h(
       'div',
@@ -864,6 +868,7 @@ function projectsView() {
     list.append(row);
   });
   return h('div', null,
+    h('div', { class: 'phone-only' }, h('h2', null, 'Projects', h('span', { class: 'cnt' }, (S.repos || []).length)), projectCards()),
     statusSection(),
     h('div', { class: 'proj-head', style: 'margin-top:28px' },
       h('div', { class: 'grow' },
@@ -1727,17 +1732,17 @@ function computersView() {
   return h('div', { class: 'grid' }, S.computers.map((c) => {
     const d = c.data;
     return h('div', { class: 'box', style: 'padding:12px 16px' },
-      h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('span', { class: `dot ${c.online ? 'ok' : 'error'}`, style: 'margin:0' }), h('b', { class: 'grow' }, c.name, c.self ? ' (this computer)' : ''), c.url ? h('a', { href: c.url, target: '_blank', rel: 'noreferrer', class: 'sm' }, 'open') : null, c.self ? null : h('button', { class: 'btn sm', title: 'Stop showing this computer', onclick: () => confirm(`Remove ${c.name}?`) && act('/api/peers/remove', { name: c.name }, `Removed ${c.name}`) }, 'Remove')),
+      h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('span', { class: `dot ${c.online ? 'ok' : 'error'}`, style: 'margin:0' }), h('b', { class: 'grow' }, c.name, c.self ? ' (this computer)' : ''), c.url ? h('a', { href: c.url, target: '_blank', rel: 'noreferrer', class: 'sm' }, 'open') : null, c.self || S.hosted ? null : h('button', { class: 'btn sm', title: 'Stop showing this computer', onclick: () => confirm(`Remove ${c.name}?`) && act('/api/peers/remove', { name: c.name }, `Removed ${c.name}`) }, 'Remove')),
       c.online && d
         ? [h('div', { class: 'meta' }, h('span', { class: d.paused ? 's-running' : 's-ok', style: 'font-weight:600' }, d.paused ? 'Paused' : 'Running'), ' · loop ', when(d.tickAt), ' · up ', when(d.startedAt, 'elapsed')),
            h('div', { class: 'meta' }, ...(c.self
              ? [`${d.repos} repos · `,h('a', { href: '#tasks', onclick: () => ((view.filter = 'queued'), (view.q = '')) }, `${d.queued} queued`), ' · ', h('a', { href: '#tasks', onclick: () => ((view.filter = 'blocked'), (view.q = '')) }, `${d.blocked} blocked`), ' · ', h('a', { href: '#tasks', onclick: () => ((view.filter = 'done'), (view.q = '')) }, `${d.delivered24h} delivered in 24h`)]
              : [`${d.repos} repos · ${d.queued} queued · ${d.blocked} blocked · ${d.delivered24h} delivered in 24h`])),
            d.machine ? machineStats(d.machine) : null,
-           d.running.length ? h('div', { class: 'stack', style: 'margin-top:8px' }, d.running.map((r) => h('div', { class: c.self && task(r.id) ? 'click' : null, title: c.self && task(r.id) ? 'Open this task' : null, onclick: c.self && task(r.id) ? () => openTask(r.id) : null }, ico('running', 'spin s-running', 12), ' ', repoTag(r.repo), ' ', r.title, r.phase ? h('div', { class: 'meta' }, r.phase) : null))) : h('div', { class: 'meta' }, 'idle')]
+           d.running.length ? h('div', { class: 'stack', style: 'margin-top:8px' }, d.running.map((r) => { const open = (c.self || S.hosted) && task(r.id); return h('div', { class: open ? 'click' : null, title: open ? 'Open this task' : null, onclick: open ? () => openTask(r.id) : null }, ico('running', 'spin s-running', 12), ' ', repoTag(r.repo), ' ', r.title, h('div', { class: 'meta' }, r.branch ? h('span', { class: 'mono' }, r.branch) : null, r.branch && r.phase ? ' · ' : null, r.phase || null)); })) : h('div', { class: 'meta' }, 'idle')]
         : h('div', { class: 'meta s-failed' }, c.error || 'offline', c.seenAt ? [' · last seen ', when(c.seenAt)] : ''),
     );
-  }).concat([form]));
+  }).concat(S.hosted ? [] : [form]));
 }
 
 function activityStats() {
@@ -1977,6 +1982,7 @@ function drawChat() {
 }
 function openChat(id) {
   closeChat();
+  if (S?.hosted) return; // the assistant runs on your computer, not on the hosted copy
   chatEl = h('section', { class: 'chat', 'aria-label': 'AI assistant' });
   document.body.append(chatEl);
   const c = chatOf(id);
@@ -1993,18 +1999,241 @@ function closeChat() {
   chatEl = null;
 }
 
+// ───────── your team: you → one orchestrator per computer → its agents ─────────
+// Each computer's runner is an orchestrator. Its agents are the engines working on tasks (each in its own worktree
+// and branch) and, while a pass runs, the scouts. Every computer reports them in its summary, so this view shows
+// the whole team, also on the hosted copy, where only the computer that publishes is connected.
+ICONS.branch = '<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5" r="1.5"/><path d="M4.5 5v6M11.5 6.5c0 2.5-3 2.5-7 4.5"/>';
+ICONS.computer = '<rect x="2" y="2.5" width="12" height="8.5" rx="1.5"/><path d="M6 14h4M8 11v3"/>';
+ICONS.scout = '<circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/>';
+ICONS.you = '<circle cx="8" cy="5.5" r="3"/><path d="M2.5 14c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5"/>';
+ICONS.pr = '<circle cx="4" cy="3.5" r="1.6"/><circle cx="4" cy="12.5" r="1.6"/><circle cx="12" cy="12.5" r="1.6"/><path d="M4 5.1v5.8M12 10.9V6.5a2 2 0 0 0-2-2H7.5M9 3l-1.5 1.5L9 6"/>';
+ICONS.merged = '<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="8" r="1.5"/><path d="M4.5 5v6M4.5 5c0 2.5 2.5 3 5.5 3"/>';
+ICONS.idea = '<path d="M6 12.5h4M6.5 14.5h3M8 1.8a4.2 4.2 0 0 0-2.6 7.5c.5.4.6.9.6 1.4h4c0-.5.1-1 .6-1.4A4.2 4.2 0 0 0 8 1.8z"/>';
+
+const DAY_MS = 86_400_000;
+/** Every agent at work, on every computer: { kind: 'task' | 'scout', computer, ... }. */
+function allAgents() {
+  const out = [];
+  for (const c of S.computers || []) {
+    if (!c.online || !c.data) continue;
+    for (const a of c.data.running || []) out.push({ kind: 'task', computer: c, ...a });
+    const sc = c.data.scouts;
+    if (sc) for (const x of sc.agents || []) if (x.state === 'working') out.push({ kind: 'scout', computer: c, repo: sc.repo, stage: sc.stage, ...x, id: `${c.name}:${x.name}` });
+  }
+  return out;
+}
+// The hosted copy merges every publishing computer's tasks, so any agent there can open its task.
+const localTask = (a) => (a.computer?.self || S.hosted) && a.kind === 'task' ? task(a.id) : null;
+const branchChip = (name, title) => h('span', { class: 'brch', title: title || name }, ico('branch', '', 12), h('span', null, name));
+
+function agentRow(a, { showComputer = false, showRepo = true } = {}) {
+  const open = localTask(a);
+  if (a.kind === 'scout') {
+    return h('div', { class: 'agent' },
+      h('span', { class: 'av scout', 'aria-hidden': 'true' }, ico('scout', '', 16)),
+      h('div', { class: 'grow' },
+        h('div', { class: 'agent-h' }, h('b', null, a.name), h('span', { class: 'label' }, 'scout'), a.provider ? h('span', { class: 'muted sm' }, a.provider) : null),
+        h('div', { class: 'agent-t' }, showRepo ? [repoTag(a.repo), ' '] : null, a.doing),
+        h('div', { class: 'meta agent-m' }, showComputer ? h('span', null, ico('computer', '', 12), ' ', a.computer.name) : null, h('span', null, when(a.since, 'elapsed')))));
+  }
+  const info = engineInfo(a.engine);
+  const pct = a.steps ? Math.round(((a.done || 0) / a.steps) * 100) : null;
+  return h('div', { class: `agent${open ? ' click' : ''}`, role: open ? 'button' : null, tabindex: open ? '0' : null, title: open ? 'Open this task' : null, onclick: open ? () => openTask(a.id) : null, onkeydown: open ? (e) => e.key === 'Enter' && openTask(a.id) : null },
+    h('span', { class: 'av', 'aria-hidden': 'true' }, h('i', null, info.icon), h('span', { class: 'ring' })),
+    h('div', { class: 'grow' },
+      h('div', { class: 'agent-h' }, h('b', null, info.name), showRepo ? repoTag(a.repo) : null, a.attempt > 1 ? h('span', { class: 'label', title: 'Attempt number' }, `try ${a.attempt}`) : null),
+      h('div', { class: 'agent-t' }, a.title),
+      h('div', { class: 'meta agent-m' },
+        a.branch ? branchChip(a.branch, `Works on ${a.branch}${a.base ? `, lands on ${a.base}` : ''}`) : null,
+        a.base ? h('span', { class: 'muted' }, '→ ', a.base) : null,
+        showComputer ? h('span', { class: 'on-pc' }, ico('computer', '', 12), ' ', a.computer.name) : null),
+      h('div', { class: 'meta agent-m' }, h('span', { class: 's-running' }, a.step || a.phase || 'Working'), a.steps ? h('span', null, `${a.done || 0}/${a.steps}`) : null, a.startedAt ? h('span', null, when(a.startedAt, 'elapsed')) : null),
+      pct != null ? h('div', { class: 'bar thin' }, h('i', { style: `width:${Math.max(4, pct)}%` })) : null));
+}
+
+const REPORT = { delivered: ['delivered', 's-delivered'], merged: ['merged', 's-done'], cancelled: ['cancelled', 'muted'], blocked: ['blocked', 's-blocked'] };
+function reportRow(x, c) {
+  const local = c?.self || S.hosted ? task(x.id) : null;
+  const [icon, cls] = REPORT[x.status] || ['queued', 'muted'];
+  const how = x.status === 'merged' ? 'Merged' : x.how === 'pr' ? 'PR opened' : x.how === 'branch' ? 'Left on a branch' : x.status === 'blocked' ? 'Needs you' : STATUS[x.status] || x.status;
+  return h('div', { class: `report${local ? ' click' : ''}`, onclick: local ? () => openTask(x.id) : null },
+    h('span', { class: cls }, ico(icon, '', 14)),
+    h('div', { class: 'grow' },
+      h('div', { class: 'title sm' }, repoTag(x.repo), ' ', x.title),
+      h('div', { class: 'meta' }, h('span', { class: cls }, how), ' · ', when(x.at), x.branch && x.status !== 'merged' ? [' · ', branchChip(x.branch)] : null, x.prUrl ? [' · ', h('a', { href: x.prUrl, target: '_blank', rel: 'noreferrer', onclick: (e) => e.stopPropagation() }, 'pull request')] : null),
+      x.note && x.status === 'blocked' ? h('div', { class: 'meta row-note s-blocked' }, x.note) : null));
+}
+
+/** One line an orchestrator would say to you about its computer. */
+function orchSentence(c) {
+  const d = c.data;
+  if (!c.online || !d) return c.error ? `Offline: ${c.error}` : 'Offline';
+  if (d.paused) return [h('span', { class: 's-attn' }, 'Paused'), ` · ${d.queued} queued`];
+  const n = (d.running || []).length + (d.scouts?.agents?.filter((x) => x.state === 'working').length || 0);
+  const parts = [n ? h('span', { class: 's-running' }, plural(n, 'agent') + ' working') : 'Idle'];
+  if (d.blocked) parts.push(h('b', { class: 's-blocked' }, `${d.blocked} need${d.blocked === 1 ? 's' : ''} you`));
+  if (d.queued) parts.push(`${d.queued} queued`);
+  parts.push(`${d.delivered24h} delivered today`);
+  return parts.flatMap((p, i) => (i ? [' · ', p] : [p]));
+}
+
+function orchestratorCard(c, { compact = false } = {}) {
+  const d = c.data;
+  const ag = allAgents().filter((a) => a.computer === c);
+  const state = !c.online ? 'off' : d?.paused ? 'paused' : ag.length ? 'busy' : 'idle';
+  const head = h('div', { class: 'orch-h' },
+    h('span', { class: `av pc ${state}`, 'aria-hidden': 'true' }, ico('computer', '', 18)),
+    h('div', { class: 'grow' },
+      h('div', { class: 'orch-n' }, h('b', null, c.name), c.self ? h('span', { class: 'label' }, S.hosted ? 'publishing' : 'this computer') : null),
+      h('div', { class: 'meta' }, 'Orchestrator · ', c.online && d ? ['up ', when(d.startedAt, 'elapsed'), ' · checked in ', when(c.seenAt || d.tickAt)] : c.seenAt ? ['last seen ', when(c.seenAt)] : 'never seen')),
+    h('span', { class: `dot ${c.online ? (d?.paused ? 'unchecked' : 'ok') : 'error'}`, title: state }));
+  const say = h('div', { class: 'orch-say' }, orchSentence(c));
+  if (compact) return h('a', { class: 'orch compact', href: '#team' }, head, say);
+  const body = [head, say];
+  if (ag.length) body.push(h('div', { class: 'tree-l' }, ag.map((a) => agentRow(a))));
+  else if (c.online && d) body.push(h('div', { class: 'meta orch-empty' }, d.paused ? 'All work on this computer is paused.' : d.queued ? 'Starting the next task…' : 'No agent is working right now.'));
+  const needs = d?.needsYou || [];
+  const reps = d?.reports || [];
+  if (needs.length || reps.length) {
+    const k = `rep:${c.name}`;
+    const det = h('details', { class: 'reports', 'data-k': k, open: openKeys.has(k) || (!openKeys.has('~' + k) && needs.length > 0) },
+      h('summary', null, ico('chev', 'chev', 12), 'Reports', h('span', { class: 'cnt' }, needs.length + reps.length), needs.length ? h('span', { class: 'cnt attn' }, `${needs.length} need you`) : null),
+      needs.map((x) => reportRow(x, c)), reps.map((x) => reportRow(x, c)));
+    det.addEventListener('toggle', () => (det.open ? (openKeys.add(k), openKeys.delete('~' + k)) : (openKeys.delete(k), openKeys.add('~' + k))));
+    body.push(det);
+  }
+  return h('section', { class: 'orch' }, body);
+}
+
+/** You, at the top of the tree: everything your orchestrators report, in one card. */
+function youCard() {
+  const comps = S.computers || [];
+  const online = comps.filter((c) => c.online);
+  const ag = allAgents();
+  const need = online.reduce((n, c) => n + (c.data?.blocked || 0), 0);
+  const done = online.reduce((n, c) => n + (c.data?.delivered24h || 0), 0);
+  const projects = new Set(ag.map((a) => a.repo));
+  return h('div', { class: 'you' },
+    h('span', { class: 'av you-av', 'aria-hidden': 'true' }, ico('you', '', 18)),
+    h('div', { class: 'grow' },
+      h('div', { class: 'you-t' }, ag.length ? `${plural(ag.length, 'agent')} working` : 'All quiet', ' ', h('span', { class: 'muted' }, `in ${plural(projects.size, 'project')} on ${online.length}/${plural(comps.length, 'computer')}`)),
+      h('div', { class: 'you-k' },
+        h('button', { type: 'button', class: `kchip${need ? ' attn' : ''}`, onclick: () => showTasks('blocked') }, h('b', null, need), ' need you'),
+        h('button', { type: 'button', class: 'kchip', onclick: () => showTasks('done') }, h('b', null, done), ' delivered today'))));
+}
+
+const teamBy = () => { try { return localStorage.getItem('teamBy') || 'computer'; } catch { return 'computer'; } };
+function teamView() {
+  const by = teamBy();
+  const seg = (k, label) => h('button', { type: 'button', class: `seg-b${by === k ? ' on' : ''}`, 'aria-pressed': String(by === k), onclick: () => { try { localStorage.setItem('teamBy', k); } catch {} render(true); } }, label);
+  const top = [youCard(), h('div', { class: 'seg', role: 'group', 'aria-label': 'Group agents by' }, seg('computer', 'By computer'), seg('project', 'By project'))];
+  if (by === 'project') {
+    const ag = allAgents();
+    const names = [...new Set([...(S.repos || []).map((r) => r.name), ...ag.map((a) => a.repo)])].filter((n) => ag.some((a) => a.repo === n));
+    return h('div', { class: 'team' }, top,
+      names.length ? names.map((n) => h('section', { class: 'orch' },
+        h('a', { class: 'orch-h', href: `#project/${encodeURIComponent(n)}` }, h('span', { class: 'av pc', 'aria-hidden': 'true' }, ico('repo', '', 18)), h('div', { class: 'grow' }, h('b', null, n), h('div', { class: 'meta' }, S.repos?.find((r) => r.name === n)?.remote || '')), h('span', { class: 'cnt' }, ag.filter((a) => a.repo === n).length), ico('chev', 'muted')),
+        h('div', { class: 'tree-l' }, ag.filter((a) => a.repo === n).map((a) => agentRow(a, { showComputer: true, showRepo: false })))))
+        : h('div', { class: 'box' }, h('div', { class: 'empty' }, 'No agent is working in any project right now.')));
+  }
+  const comps = [...(S.computers || [])].sort((a, b) => Number(b.online) - Number(a.online));
+  return h('div', { class: 'team' }, top, comps.map((c) => orchestratorCard(c)),
+    h('p', { class: 'muted sm', style: 'text-align:center' }, 'Add another computer on the ', h('a', { href: '#computers' }, 'Computers'), ' tab. Each one runs its own orchestrator and reports here.'));
+}
+
+// ───────── one project, like a repository page ─────────
+function projectView() {
+  const name = view.project;
+  const r = S.repos?.find((x) => x.name === name);
+  const tasks = S.tasks.filter((t) => t.repo === name);
+  const ag = allAgents().filter((a) => a.repo === name);
+  const blocked = tasks.filter((t) => t.status === 'blocked').sort(byNew);
+  const open = tasks.filter((t) => ['inbox', 'queued'].includes(t.status)).sort(byNew);
+  const done = tasks.filter((t) => t.status === 'delivered').sort(byNew);
+  const ideas = (S.ideas || []).filter((i) => i.repo === name && !i.vetoed);
+  const go = (hash, filter) => () => { view.repo = name; view.filter = filter || view.filter; view.q = ''; location.hash = hash; };
+  const item = (icon, cls, label, n, onclick) => h('button', { type: 'button', class: 'li', onclick }, h('span', { class: `li-i ${cls}` }, ico(icon, '', 16)), h('span', { class: 'grow' }, label), h('span', { class: 'muted' }, n), ico('chev', 'muted'));
+  const paused = r && !switchOn(r, 'run');
+  return h('div', { class: 'proj-page' },
+    h('a', { class: 'back', href: '#projects' }, '‹ Projects'),
+    h('div', { class: 'pp-h' },
+      h('span', { class: 'av pc', 'aria-hidden': 'true' }, ico('repo', '', 20)),
+      h('div', { class: 'grow' }, h('h1', null, name), h('div', { class: 'meta' }, r ? (r.remote || (r.hasOrigin ? 'origin' : 'local only')) : 'not found on disk'))),
+    r ? h('div', { class: 'pp-tags' },
+      branchChip(r.defaultBranch || 'main', 'Default branch'),
+      h('span', { class: 'label' }, !r.hasOrigin ? 'local branch' : { merge: 'merges when checks pass', pr: 'opens pull requests', branch: 'keeps a branch' }[r.deliver] || r.deliver),
+      paused ? h('span', { class: 'label paused' }, 'Paused') : null,
+      r.deploy ? h('span', { class: 'label' }, 'deploys') : null) : null,
+    h('div', { class: 'box lis' },
+      item('running', 's-running', 'Agents working', ag.length, () => document.getElementById('pp-agents')?.scrollIntoView({ behavior: 'smooth' })),
+      item('blocked', 's-blocked', 'Needs you', blocked.length, go('#tasks', 'blocked')),
+      item('queued', '', 'Open tasks', open.length + tasks.filter((t) => t.status === 'running').length, go('#tasks', 'open')),
+      item('idea', 's-attn', 'Ideas', ideas.length, go('#ideas')),
+      item('delivered', 's-delivered', 'Delivered', done.length, go('#tasks', 'done'))),
+    S.hosted ? null : h('button', { class: 'btn primary wide', type: 'button', onclick: () => newTask(name) }, 'New task for ', name),
+    h('h2', { id: 'pp-agents' }, ico('running', ag.length ? 'spin s-running' : ''), 'Agents working', h('span', { class: 'cnt' }, ag.length)),
+    ag.length ? h('div', { class: 'box agents' }, ag.map((a) => agentRow(a, { showComputer: true, showRepo: false }))) : h('div', { class: 'box' }, h('div', { class: 'empty' }, 'No agent is working here right now.')),
+    blocked.length ? [h('h2', { class: 's-blocked' }, ico('blocked'), 'Needs you'), h('div', { class: 'box' }, blocked.map((t) => taskRow(t)))] : null,
+    open.length ? [h('h2', null, 'Up next', h('span', { class: 'cnt' }, open.length)), h('div', { class: 'box' }, open.slice(0, 8).map((t) => taskRow(t)))] : null,
+    done.length ? [h('h2', null, ico('delivered', 's-delivered'), 'Recently delivered'), h('div', { class: 'box' }, done.slice(0, 6).map((t) => taskRow(t)))] : null);
+}
+
+/** Compact list of projects for phones, like a repository list: tap one to open its page. */
+function projectCards() {
+  const ag = allAgents();
+  return h('div', { class: 'box lis proj-cards' }, (S.repos || []).map((r) => {
+    const n = ag.filter((a) => a.repo === r.name).length;
+    const b = S.tasks.filter((t) => t.repo === r.name && t.status === 'blocked').length;
+    return h('a', { class: 'li', href: `#project/${encodeURIComponent(r.name)}` },
+      h('span', { class: 'li-i' }, ico('repo', '', 16)),
+      h('span', { class: 'grow' }, h('b', null, r.name), h('div', { class: 'meta' }, r.remote || (r.hasOrigin ? 'origin' : 'local only'))),
+      n ? h('span', { class: 'st s-running', title: `${n} agent${n > 1 ? 's' : ''} working` }, ico('running', 'spin', 12), n) : null,
+      b ? h('span', { class: 'cnt attn', title: `${b} need you` }, b) : r.open ? h('span', { class: 'cnt' }, r.open) : null,
+      ico('chev', 'muted'));
+  }));
+}
+
+// ───────── phone tab bar, like the GitHub and Claude apps ─────────
+const BAR = [['home', 'Home'], ['team', 'Agents'], ['projects', 'Projects'], ['tasks', 'Tasks']];
+function paintTabbar(counts) {
+  const cur = view.name === 'project' ? 'projects' : view.name;
+  const more = !BAR.some(([k]) => k === cur);
+  const ag = allAgents().length;
+  const badge = { home: counts.home, team: ag || '', tasks: counts.tasks || '' };
+  $('#tabbar').replaceChildren(
+    ...BAR.map(([k, label]) => h('a', { href: `#${k}`, 'aria-current': cur === k ? 'page' : null }, tabIcon(k), h('span', null, label), badge[k] ? h('i', { class: `tb-n${k === 'home' ? ' attn' : ''}` }, badge[k]) : null)),
+    h('button', { type: 'button', 'aria-current': more ? 'page' : null, 'aria-haspopup': 'true', onclick: openMore }, tabIcon('more'), h('span', null, 'More')));
+}
+function openMore() {
+  const sheet = $('#sheet');
+  const close = () => sheet.classList.remove('on');
+  const go = (k) => () => { close(); location.hash = `#${k}`; };
+  sheet.replaceChildren(
+    h('div', { class: 'sheet-bg', onclick: close }),
+    h('div', { class: 'sheet-in', role: 'dialog', 'aria-label': 'More' },
+      h('div', { class: 'grab' }),
+      TABS.filter(([k]) => !BAR.some(([b]) => b === k)).map(([k, label]) => h('button', { type: 'button', class: 'li', onclick: go(k) }, h('span', { class: 'li-i' }, tabIcon(k)), h('span', { class: 'grow' }, label), ico('chev', 'muted'))),
+      S && !S.hosted ? h('button', { type: 'button', class: 'li', onclick: () => { close(); act('/api/runner', { paused: !S.computer.paused }); } }, h('span', { class: 'li-i' }, tabIcon(S.computer.paused ? 'play' : 'pause')), h('span', { class: 'grow' }, S.computer.paused ? 'Resume all work' : 'Pause all work')) : null,
+      h('button', { type: 'button', class: 'li', onclick: () => { close(); $('#theme').click(); } }, h('span', { class: 'li-i' }, tabIcon('theme')), h('span', { class: 'grow' }, 'Toggle light or dark'))));
+  sheet.classList.add('on');
+}
+
 // ───────── drawer ─────────
 let drawerId = null;
 let logTimer = null;
 let logEl = null;
 // The address names the open view and, while a task drawer is open, that task: #tasks/<id>.
 // Opening or closing the drawer adds a history entry, so Back undoes it; reopening the link restores both.
+// A project page keeps its project in the address too: #project/<name>[/<task id>].
 function setUrl(name, id) {
-  const want = `#${name}${id ? '/' + encodeURIComponent(id) : ''}`;
+  const at = name === 'project' && view.project ? `project/${encodeURIComponent(view.project)}` : name;
+  const want = `#${at}${id ? '/' + encodeURIComponent(id) : ''}`;
   if (location.hash !== want) history.pushState(null, '', want);
 }
 function parseUrl() {
   const [n, ...rest] = location.hash.slice(1).split('/');
+  if (n === 'project') return rest[0] ? { name: n, project: decodeURIComponent(rest[0]), id: rest[1] ? decodeURIComponent(rest.slice(1).join('/')) : null } : { name: 'projects', id: null };
   return { name: VIEWS[n] ? n : 'home', id: rest.length ? decodeURIComponent(rest.join('/')) : null };
 }
 function closeDrawer() {
@@ -2087,6 +2316,7 @@ function renderDrawer() {
   const last = t.attempts.at(-1);
   if (t.status === 'delivered' && !t.merged && last && (last.delivered === 'branch' || last.delivered === 'pr')) acts.push(h('button', { class: 'btn primary', title: 'Rebase on the newest default branch, run the checks again and merge', onclick: () => act(`/api/tasks/${t.id}/merge`, {}, 'Merging…') }, 'Merge to main'));
   if (t.merged && S.repos.find((r) => r.name === t.repo)?.deploy && !['pending', 'running'].includes(t.deploy?.state)) acts.push(h('button', { class: 'btn', onclick: () => act(`/api/tasks/${t.id}/deploy`, {}, 'Deploy queued') }, t.deploy ? 'Deploy again' : 'Deploy'));
+  if (S.hosted) acts.length = 0; // the read-only copy refuses every change, so offer none
   acts.push(h('button', { class: 'btn', type: 'button', title: 'Copy a prompt that asks an agent to fix this issue', onclick: (e) => copyFixPrompt(t, e.currentTarget) }, 'Copy prompt'));
   const tl = t.attempts.map((a) => h('div', null,
     ico(a.outcome === 'delivered' ? 'delivered' : a.outcome ? 'blocked' : 'running', `${a.outcome === 'delivered' ? 's-delivered' : a.outcome ? 's-blocked' : 's-running spin'}`, 14),
@@ -2098,7 +2328,7 @@ function renderDrawer() {
     a.detail ? h('div', null, copyBtn(() => a.detail), h('pre', { class: 'log mono', style: 'max-height:160px;margin-top:6px' }, a.detail)) : null,
   ));
   el.replaceChildren(
-    h('div', { class: 'dh' }, h('div', { class: 'dtags' }, taskBadge(t), repoTag(t.repo), h('span', { class: 'label' }, t.source), h('span', { class: 'mono muted' }, t.id), copyBtn(() => t.id), h('span', { class: 'grow' }), h('button', { class: 'btn sm icon', onclick: closeDrawer, 'aria-label': 'Close' }, '✕')), h('div', { class: 'title', style: 'font-size:16px;margin-top:8px' }, t.title), h('div', { class: 'dact' }, acts), t.phase && t.status === 'running' ? h('div', { class: 'shimmer' }) : null, t.phase ? h('div', { class: 'meta' }, t.phase) : null),
+    h('div', { class: 'dh' }, h('div', { class: 'dtags' }, taskBadge(t), repoTag(t.repo), h('span', { class: 'label' }, t.source), h('span', { class: 'mono muted' }, t.id), copyBtn(() => t.id), h('span', { class: 'grow' }), h('button', { class: 'btn sm icon', onclick: closeDrawer, 'aria-label': 'Close' }, '✕')), h('div', { class: 'title', style: 'font-size:16px;margin-top:8px' }, t.title), last?.branch || t.status === 'running' ? h('div', { class: 'meta agent-m', style: 'margin-top:6px' }, branchChip(last?.branch || `autobots/${t.id}`), h('span', { class: 'muted' }, '→ ', S.repos?.find((r) => r.name === t.repo)?.defaultBranch || 'main')) : null, h('div', { class: 'dact' }, acts), t.phase && t.status === 'running' ? h('div', { class: 'shimmer' }) : null, t.phase ? h('div', { class: 'meta' }, t.phase) : null),
     h('div', { class: 'db' },
       t.note ? h('div', { class: (t.status === 'blocked' ? 's-blocked' : 'muted') + ' dnote' }, t.note) : null,
       t.evidence?.length ? [h('h3', null, 'Screenshot'), t.evidence.map((f) => h('a', { href: `evidence/${f}`, target: '_blank' }, h('img', { class: 'shot', src: `evidence/${f}`, alt: 'Result screenshot' })))] : null,
@@ -2169,7 +2399,7 @@ function showConnHelp() {
 
 // ───────── shell ─────────
 const view ={ name: 'home' };
-const TABS = [['home', 'Overview'], ['tasks', 'Tasks'], ['projects', 'Projects'], ['branches', 'Branches'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['stats', 'Stats'], ['computers', 'Computers'], ['activity', 'Activity'], ['settings', 'Settings']];
+const TABS = [['home', 'Overview'], ['team', 'Agents'], ['tasks', 'Tasks'], ['projects', 'Projects'], ['branches', 'Branches'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['stats', 'Stats'], ['computers', 'Computers'], ['activity', 'Activity'], ['settings', 'Settings']];
 // Themes. 'system' follows the OS; 'dark'/'light' are built in; the rest are custom (CSS in app.css).
 const THEMES = [
   { id: 'system', name: 'Match my computer', note: 'Light or dark, whichever your system uses' },
@@ -2207,6 +2437,11 @@ function settingsView() {
 // Inline SVG icons for the header tabs (static strings, stroke uses currentColor).
 const TAB_ICONS = {
   home: '<path d="M2 7.5 8 2.5l6 5V14H10v-3.5H6V14H2z"/>',
+  team: '<rect x="3.5" y="5.5" width="9" height="7" rx="2"/><path d="M8 2.5v3M1.5 9v1.5M14.5 9v1.5"/><circle cx="6.3" cy="9" r=".6" fill="currentColor"/><circle cx="9.7" cy="9" r=".6" fill="currentColor"/>',
+  pause: '<path d="M5.5 3.5v9M10.5 3.5v9"/>',
+  play: '<path d="M4.5 2.8v10.4L13 8z"/>',
+  theme: '<circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/>',
+  more: '<circle cx="3.5" cy="8" r="1" fill="currentColor"/><circle cx="8" cy="8" r="1" fill="currentColor"/><circle cx="12.5" cy="8" r="1" fill="currentColor"/>',
   tasks: '<rect x="2" y="2" width="12" height="12" rx="2"/><path d="m5 8.3 2 2 4-4.3"/>',
   projects: '<path d="M2 4.5c0-.8.7-1.5 1.5-1.5h3l1.5 1.5h4.5c.8 0 1.5.7 1.5 1.5v6c0 .8-.7 1.5-1.5 1.5h-9c-.8 0-1.5-.7-1.5-1.5z"/><path d="M5.5 8.5h5M5.5 10.8h3"/>',
   ideas: '<path d="M6 12.5h4M6.5 14.5h3M8 1.8a4.2 4.2 0 0 0-2.6 7.5c.5.4.6.9.6 1.4h4c0-.5.1-1 .6-1.4A4.2 4.2 0 0 0 8 1.8z"/>',
@@ -2224,7 +2459,7 @@ const tabIcon = (k) => {
   s.innerHTML = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${TAB_ICONS[k]}</svg>`;
   return s;
 };
-const VIEWS = { home: homeView, tasks: tasksView, projects: projectsView, branches: branchesView, ideas: ideasView, providers: providersView, stats: statsView, computers: computersView, activity: activityView, settings: settingsView };
+const VIEWS = { home: homeView, team: teamView, project: projectView, tasks: tasksView, projects: projectsView, branches: branchesView, ideas: ideasView, providers: providersView, stats: statsView, computers: computersView, activity: activityView, settings: settingsView };
 let lastSig = '';
 let cmdBuilt = false;
 
@@ -2258,16 +2493,18 @@ function buildCmd() {
 
 function render(force) {
   if (!S) return;
-  const sig = sigOf(S, view.name + (view.filter || '') + (view.q || '') + '|' + (view.repo || ''));
+  const sig = sigOf(S, view.name + (view.filter || '') + (view.q || '') + '|' + (view.repo || '') + '|' + (view.name === 'project' ? view.project : ''));
   const changed = force || sig !== lastSig;
   lastSig = sig;
-  $('#cmd').hidden = view.name !== 'home';
+  $('#cmd').hidden = view.name !== 'home' || !!S.hosted; // the hosted copy cannot plan goals
   // header
   const open = S.tasks.filter(isOpen).length;
   const blocked = S.tasks.filter((t) => t.status === 'blocked').length;
   const okP = S.providers.filter((p) => p.health.status === 'ok').length;
-  const counts = { tasks: open, projects: (S.repos || []).length, ideas: S.ideas.filter((i) => !i.vetoed).length, providers: `${okP}/${S.providers.filter((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled').length}`, computers: S.computers.filter((c) => c.online).length, home: blocked || '' };
-  $('#nav').replaceChildren(...TABS.map(([k, label]) => h('a', { href: `#${k}`, 'aria-current': view.name === k ? 'page' : null }, tabIcon(k), label, counts[k] || counts[k] === 0 ? h('span', { class: `cnt${k === 'home' && blocked ? ' attn' : ''}` }, counts[k]) : null)));
+  const counts = { tasks: open, projects: (S.repos || []).length, ideas: S.ideas.filter((i) => !i.vetoed).length, providers: `${okP}/${S.providers.filter((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled').length}`, computers: S.computers.filter((c) => c.online).length, home: blocked || '', team: allAgents().length };
+  const navCur = view.name === 'project' ? 'projects' : view.name;
+  paintTabbar(counts);
+  $('#nav').replaceChildren(...TABS.map(([k, label]) => h('a', { href: `#${k}`, 'aria-current': navCur === k ? 'page' : null }, tabIcon(k), label, counts[k] || counts[k] === 0 ? h('span', { class: `cnt${k === 'home' && blocked ? ' attn' : ''}` }, counts[k]) : null)));
   const pause = $('#pause');
   pause.textContent = S.computer.paused ? 'Resume' : 'Pause';
   pause.className = `btn sm${S.computer.paused ? ' primary' : ''}`;
@@ -2287,7 +2524,7 @@ function render(force) {
     const since = lostAt ?? pageStart;
     b.push(h('div', { class: 'bn' }, lastOkAt ? 'Lost connection to the runner ' : 'Cannot reach the runner (no connection since this page opened ', when(since), lastOkAt ? '. ' : '). ', 'Retrying automatically… ', h('button', { class: 'btn sm', type: 'button', onclick: showConnHelp, title: 'Possible causes and how to fix them' }, 'ⓘ Why? How to fix')));
   }
-  else if (S.hosted) b.push(h('div', { class: `bn${stalled ? ' warn' : ''}` }, 'Read-only copy of ', h('b', null, S.computer.name), ', updated ', when(S.pushedAt), '. ', stalled ? 'Autobots on that computer may be off or not publishing. ' : '', 'Make changes from the dashboard on that computer.'));
+  else if (S.hosted) b.push(h('div', { class: `bn${stalled ? ' warn' : ''}` }, 'Read-only copy of ', h('b', null, S.computer.name), ', updated ', when(S.pushedAt), '. ', stalled ? 'Autobots may be off or not publishing. ' : '', 'Make changes from the dashboard on the computer itself.'));
   else if (stalled) b.push(h('div', { class: 'bn' }, 'The runner loop has not ticked for over 30 s. It may be stuck: check the terminal running autobots.'));
   if (live && !S.providers.some((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled') && !S.engines.some((e) => e.ready)) b.push(h('div', { class: 'bn warn' }, 'No engine or AI provider is ready, so nothing can run. See the Providers tab.'));
   else if (S.computer.paused) b.push(h('div', { class: 'bn warn' }, 'All work is paused. Press Resume in the header to continue.'));
@@ -2309,10 +2546,11 @@ function render(force) {
 }
 
 function route() {
-  const { name, id } = parseUrl();
+  const { name, id, project } = parseUrl();
   view.name = name;
   watchBranches();
-  document.title = `${TABS.find((t) => t[0] === view.name)[1]} · Autobots`;
+  if (project) view.project = project;
+  document.title = `${name === 'project' ? project : TABS.find((t) => t[0] === view.name)[1]} · Autobots`;
   render(true);
   if (!S) return; // boot calls route again once the state has loaded
   if (id && id !== drawerId && task(id)) openTask(id);

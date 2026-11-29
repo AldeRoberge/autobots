@@ -67,6 +67,15 @@ A goal is one request for all repos. `POST /api/goals` (or `node src/cli.ts goal
 
 The API accepts the request. The bundled `ui/index.html` does not yet include a chat box, so for now use the CLI or the API.
 
+## Agents and orchestrators
+
+Each computer running autobots is an **orchestrator**: its runner hands tasks to **agents** (a coding engine working on one task, in that task's own worktree and `autobots/<taskId>` branch) and, while a scouting pass runs, to scout agents. Every orchestrator reports up to you in its `/api/summary`: each agent's project, engine, branch, the default branch it lands on, the stage it is in and how long it has run, plus what is blocked on you and what finished in the last 24 hours. Computers you add on the **Computers** tab share that summary, so one dashboard (and the hosted copy at alderoberge.com/autobots, which only the publishing computer pushes) shows the whole team.
+
+- **Overview** starts with one report card per computer.
+- **Agents** shows you, then each orchestrator, then the agents working under it, grouped by computer or by project. Tap an agent on the computer you are looking at to open its task.
+- **Project pages** (`#project/<name>`, opened by tapping any project name) show who is working there, what needs you, what is next and what landed.
+- On a phone the sections move to a bottom tab bar (Home, Agents, Projects, Tasks, More).
+
 ## Project priority
 
 The **Projects** tab lists every project autobots found. Drag a project by its handle, use the arrow buttons, or focus a handle and press ↑, ↓, Home or End to put the projects in the order you care about. The order is saved in `data/state.json` (`repoOrder`), so it is the same in every browser and survives restarts.
@@ -413,6 +422,7 @@ There is no sign-in flow. A browser gives the token once by posting it to `POST 
 
 A read-only copy of the dashboard is served at **https://alderoberge.com/autobots**, the same way management's dashboard is served at `/management`: a Cloudflare Worker (`worker/`) on the route `alderoberge.com/autobots*`, while the rest of the domain stays on Firebase Hosting.
 
+- **Every computer at once.** Each computer that runs autobots with `publish` set pushes its own copy; the Worker keeps one per computer and shows them merged: one card per computer with its running agents (project, branch `autobots/<task id>` and phase), and every task marked with the computer it runs on. A computer that has not pushed for 15 minutes shows as offline. Copy the `publish` block from one computer's `data/config.json` to the others.
 - **What it shows.** The runner on your computer pushes its `/api/state` to `PUT /autobots/ingest` with a bearer token (`src/publish.ts`), on changes and at least every 5 minutes, never more often than every 2 minutes (Workers KV allows 1,000 writes a day on the free plan). Other computers' LAN addresses are removed first. The Worker keeps the last push in KV and the page reloads it every 30 seconds. The banner says how old the copy is.
 - **What it cannot do.** Every write (new task, pause, retry, chat) answers 403, and task logs and screenshots stay on your computer. Make changes from the local dashboard.
 - **Who can open it.** Google sign-in, only accounts in `ALLOWED_EMAILS` (code copied from management, cookie `autobots_session`, 7 days), with Cloudflare Access in front as a second lock. The UI files themselves are only served after sign-in.

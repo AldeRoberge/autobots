@@ -60,6 +60,30 @@ test('worker: ingest needs the token, then signed-in readers get the state marke
   assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
 });
 
+test('worker: every publishing computer shows up, with its tasks marked and its running branch', async () => {
+  const e = env();
+  const push = (body: unknown) => handle(new Request(ORIGIN + '/autobots/ingest', { method: 'PUT', headers: { authorization: `Bearer ${INGEST}` }, body: JSON.stringify(body) }), e);
+  const running = (id: string, repo: string) => ({ id, title: 't', repo, branch: `autobots/${id}` });
+  const pc = (name: string, taskId: string, repo: string) => ({
+    now: 1,
+    computer: { name, running: [running(taskId, repo)] },
+    tasks: [{ id: taskId, repo, status: 'running' }],
+    repos: [{ name: repo, open: 1 }, { name: 'shared', open: 1 }],
+    activity: [{ t: 1, level: 'info', msg: 'hi' }],
+    computers: [{ name, self: true, online: true, data: { name, running: [running(taskId, repo)] } }],
+  });
+  assert.equal((await push(pc('desk', 'a1', 'autobots'))).status, 200);
+  assert.equal((await push(pc('laptop', 'b2', 'management'))).status, 200);
+  assert.equal((await push(pc('desk', 'a1', 'autobots'))).status, 200); // a second push replaces, never duplicates
+  const s = await (await handle(get('/autobots/api/state', { cookie: await session() }), e)).json();
+  assert.deepEqual(s.computers.map((c: { name: string }) => c.name).sort(), ['desk', 'laptop']);
+  assert.ok(s.computers.every((c: { online: boolean }) => c.online));
+  assert.deepEqual(s.tasks.map((t: { id: string; computer: string }) => `${t.id}@${t.computer}`).sort(), ['a1@desk', 'b2@laptop']);
+  assert.equal(s.repos.find((r: { name: string }) => r.name === 'shared').open, 2);
+  assert.equal(s.computers.find((c: { name: string }) => c.name === 'laptop').data.running[0].branch, 'autobots/b2');
+  assert.equal(s.computer.running.length, 2);
+});
+
 test('worker: a short INGEST_TOKEN never authorizes a push', async () => {
   const e = env({ INGEST_TOKEN: 'short' });
   const r = await handle(new Request(ORIGIN + '/autobots/ingest', { method: 'PUT', headers: { authorization: 'Bearer short' }, body: JSON.stringify(state) }), e);
