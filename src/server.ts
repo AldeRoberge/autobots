@@ -6,6 +6,7 @@ import { askAssistant, type ChatTurn } from './assistant.ts';
 import { createGoal } from './brain.ts';
 import { PROJECT_ROOT } from './config.ts';
 import { projectDetail, projectOp, projectStatus, type GitOp } from './projectstatus.ts';
+import type { MachineStats } from './machine.ts';
 import type { Runner } from './runner.ts';
 import { STATS_CAP, summarizeStats } from './store.ts';
 import { estimateSpend } from './usage.ts';
@@ -49,6 +50,8 @@ interface Summary {
   blocked: number;
   delivered24h: number;
   repos: number;
+  /** CPU, memory, disk, GPUs and runners. Absent from peers on an older version. */
+  machine?: MachineStats | null;
 }
 
 export function startServer(r: Runner): Promise<{ server: Server; port: number; close: () => Promise<void> }> {
@@ -70,6 +73,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     blocked: store.state.tasks.filter((t) => t.status === 'blocked').length,
     delivered24h: delivered(now() - DAY),
     repos: r.repos.length,
+    machine: r.machine.get(),
   });
 
   const rollup = (g: Goal) => {

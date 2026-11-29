@@ -1679,6 +1679,26 @@ function branchesView() {
         activityList(d.events, levelCls))));
 }
 
+// One computer's CPU, memory, disk, GPUs and self-hosted runners, as small bars.
+const GB = 1024 ** 3;
+function meter(label, pct, text, tip) {
+  return h('div', { class: 'spend', style: 'padding-left:0', title: tip || '' },
+    h('span', { class: 'muted sm', style: 'min-width:62px' }, label),
+    h('div', { class: `bar${pct == null ? ' unk' : ''}` }, h('i', { class: pct >= 90 ? 'low' : pct >= 75 ? 'mid' : '', style: `width:${pct ?? 0}%` })),
+    h('span', { class: 'muted sm spend-t' }, text));
+}
+function machineStats(m) {
+  const mem = Math.round((100 * m.memory.usedBytes) / m.memory.totalBytes);
+  const disk = m.disk ? Math.round((100 * (m.disk.totalBytes - m.disk.freeBytes)) / m.disk.totalBytes) : null;
+  return h('div', { class: 'machine' },
+    meter('CPU', m.cpu.usagePercent, m.cpu.usagePercent == null ? 'measuring…' : `${Math.round(m.cpu.usagePercent)}% · ${m.cpu.cores} cores${m.cpu.load1 != null ? ` · load ${m.cpu.load1}` : ''}`, m.cpu.model),
+    meter('Memory', mem, `${(m.memory.usedBytes / GB).toFixed(1)} of ${(m.memory.totalBytes / GB).toFixed(1)} GB`),
+    m.disk ? meter('Disk', disk, `${(m.disk.freeBytes / GB).toFixed(0)} GB free of ${(m.disk.totalBytes / GB).toFixed(0)} GB`, 'The disk holding the autobots data folder, where worktrees are made') : null,
+    m.gpus.map((g) => meter('GPU', g.usagePercent, `${g.usagePercent ?? '–'}%${g.tempC != null ? ` · ${g.tempC}°C` : ''}${g.memTotalMB ? ` · ${(g.memUsedMB / 1024).toFixed(1)} of ${(g.memTotalMB / 1024).toFixed(0)} GB` : ''}`, g.name)),
+    m.runners.length ? h('div', { class: 'meta' }, 'GitHub runners: ', m.runners.map((r, i) => [i ? ', ' : '', h('span', { class: r.running ? 's-ok' : 's-failed', title: r.name }, r.repo || r.name, r.running ? '' : ' (stopped)')])) : null,
+    h('div', { class: 'meta' }, m.os, ' · booted ', when(Date.now() - m.uptimeSec * 1000)));
+}
+
 function computersView() {
   const addr = h('input', { type: 'text', placeholder: 'Address, e.g. 192.168.1.20', 'aria-label': 'Address of the other computer', style: 'flex:1;min-width:0' });
   const tok = h('input', { type: 'password', placeholder: 'Token (only if different)', 'aria-label': 'Token', style: 'display:none;width:100%;margin-top:8px' });
@@ -1713,6 +1733,7 @@ function computersView() {
            h('div', { class: 'meta' }, ...(c.self
              ? [`${d.repos} repos · `,h('a', { href: '#tasks', onclick: () => ((view.filter = 'queued'), (view.q = '')) }, `${d.queued} queued`), ' · ', h('a', { href: '#tasks', onclick: () => ((view.filter = 'blocked'), (view.q = '')) }, `${d.blocked} blocked`), ' · ', h('a', { href: '#tasks', onclick: () => ((view.filter = 'done'), (view.q = '')) }, `${d.delivered24h} delivered in 24h`)]
              : [`${d.repos} repos · ${d.queued} queued · ${d.blocked} blocked · ${d.delivered24h} delivered in 24h`])),
+           d.machine ? machineStats(d.machine) : null,
            d.running.length ? h('div', { class: 'stack', style: 'margin-top:8px' }, d.running.map((r) => h('div', { class: c.self && task(r.id) ? 'click' : null, title: c.self && task(r.id) ? 'Open this task' : null, onclick: c.self && task(r.id) ? () => openTask(r.id) : null }, ico('running', 'spin s-running', 12), ' ', repoTag(r.repo), ' ', r.title, r.phase ? h('div', { class: 'meta' }, r.phase) : null))) : h('div', { class: 'meta' }, 'idle')]
         : h('div', { class: 'meta s-failed' }, c.error || 'offline', c.seenAt ? [' · last seen ', when(c.seenAt)] : ''),
     );

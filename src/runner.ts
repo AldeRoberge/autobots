@@ -11,6 +11,7 @@ import { buildEngines, type Engine } from './engines.ts';
 import { gitRaw } from './git.ts';
 import { fixPrompt, runDeploy } from './deploy.ts';
 import { mergeDelivered, pendingDelivery } from './merge.ts';
+import { Machine } from './machine.ts';
 import { findCodeNotes, proposeFromNotes, triage, type Decision } from './orchestrator.ts';
 import { enterPhase, finishSteps, planSteps } from './progress.ts';
 import { Registry } from './providers/registry.ts';
@@ -72,6 +73,8 @@ export class Runner {
   private stopping = false;
   /** Usage of the accounts behind the CLI engines; set by the CLI before start(). Without it every engine has quota. */
   accounts: Accounts | null = null;
+  /** CPU, memory, disk, GPUs and self-hosted runners of this computer, for the Computers tab and peers. */
+  readonly machine: Machine;
   /** Local code search index over every repo; opened by start(), null until then. */
   index: CodeIndex | null = null;
   private indexTimer?: NodeJS.Timeout;
@@ -87,6 +90,7 @@ export class Runner {
     this.log = log;
     this.registry = registry;
     this.engines = buildEngines(cfg, registry, () => this.index, () => this.repos);
+    this.machine = new Machine(cfg.home);
   }
 
   // ───────────── lifecycle ─────────────

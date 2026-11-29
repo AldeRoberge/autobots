@@ -606,3 +606,4 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
 .br-dot.live { animation: br-pulse 1.2s ease-in-out infinite; }
 @keyframes br-pulse { 50% { opacity: .35; } }
 .br-live { display: flex; gap: 8px; align-items: center; padding: 10px 12px; margin-bottom: 12px; }
+.machine { margin-top: 8px; display: grid; gap: 2px; }
