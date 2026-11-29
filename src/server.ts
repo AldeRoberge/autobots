@@ -48,7 +48,7 @@ interface AgentSummary {
   /** Engine running the attempt, e.g. "claude". */
   engine?: string;
   /** The worktree branch the agent commits to, e.g. "autobots/t-12". */
-  branch?: string;
+  branch: string;
   /** The project's default branch the work starts from and lands on. */
   base?: string;
   attempt?: number;
@@ -108,7 +108,8 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       title: t.title,
       repo: t.repo,
       ...(t.phase ? { phase: t.phase } : {}),
-      ...(a ? { engine: a.engine, attempt: a.n, startedAt: a.startedAt, branch: a.branch || `autobots/${t.id}` } : {}),
+      branch: a?.branch || `autobots/${t.id}`,
+      ...(a ? { engine: a.engine, attempt: a.n, startedAt: a.startedAt } : {}),
       ...(repo ? { base: repo.defaultBranch } : {}),
       ...(cur ? { step: cur.label } : {}),
       ...(steps.length ? { done: steps.filter((x) => !x.sub && ['done', 'skipped'].includes(x.state)).length, steps: steps.filter((x) => !x.sub).length } : {}),
