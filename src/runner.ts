@@ -1,5 +1,6 @@
 import { appendFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { ENGINE_ACCOUNTS, engineQuota, type Accounts, type Quota } from './accounts.ts';
 import { attempt, type AttemptResult } from './attempt.ts';
 import { Council } from './brain.ts';
 import { ciStatus, failedLog } from './ci.ts';
@@ -10,12 +11,15 @@ import { buildEngines, type Engine } from './engines.ts';
 import { gitRaw } from './git.ts';
 import { fixPrompt, runDeploy } from './deploy.ts';
 import { mergeDelivered, pendingDelivery } from './merge.ts';
+import { Machine } from './machine.ts';
+import { findCodeNotes, proposeFromNotes, triage, type Decision } from './orchestrator.ts';
 import { enterPhase, finishSteps, planSteps } from './progress.ts';
 import { Registry } from './providers/registry.ts';
 import type { Log, Store } from './store.ts';
 import type { Deliver, Deploy, DeployConfig, Idea, ProjectSwitch, Repo, Source, Task } from './types.ts';
 import { PROJECT_SWITCHES, hash, newId, now, oneLine, projectOn, repoRank, sortByOrder } from './util.ts';
 import { unlinkModules } from './verify.ts';
+import { budgetFor, buildSpendReport, nextMonthUtc, readLimits } from './spend.ts';
 
 /** Shown on a queued task while its project has "Run tasks" off. */
 export const PROJECT_PAUSED = 'waiting: this project is paused';
@@ -59,6 +63,9 @@ export class Runner {
   lastScanAt = 0;
   private refreshing?: Promise<void>;
   lastCiAt = 0;
+  lastOrchestrateAt = 0;
+  /** The orchestrator pass in progress, awaited by stop() so no git process outlives the runner. */
+  private orchestrating?: Promise<void>;
   startedAt = now();
   ciGh: 'ok' | 'missing' | 'unknown' = 'unknown';
   readonly council = new Council(this);
@@ -66,6 +73,10 @@ export class Runner {
   private timer?: NodeJS.Timeout;
   private locks = new Map<string, Promise<unknown>>();
   private stopping = false;
+  /** Usage of the accounts behind the CLI engines; set by the CLI before start(). Without it every engine has quota. */
+  accounts: Accounts | null = null;
+  /** CPU, memory, disk, GPUs and self-hosted runners of this computer, for the Computers tab and peers. */
+  readonly machine: Machine;
   /** Local code search index over every repo; opened by start(), null until then. */
   index: CodeIndex | null = null;
   private indexTimer?: NodeJS.Timeout;
@@ -81,6 +92,7 @@ export class Runner {
     this.log = log;
     this.registry = registry;
     this.engines = buildEngines(cfg, registry, () => this.index, () => this.repos);
+    this.machine = new Machine(cfg.home);
   }
 
   // ───────────── lifecycle ─────────────
@@ -120,6 +132,7 @@ export class Runner {
       void this.registry.probe();
       this.startIndex();
       setInterval(() => void this.registry.probe(), 5 * MIN).unref();
+      this.accounts?.start();
       this.timer = setInterval(() => void this.tick(), this.cfg.pollMs);
       void this.tick();
     });
@@ -128,11 +141,13 @@ export class Runner {
   async stop() {
     this.stopping = true;
     clearInterval(this.timer);
+    this.accounts?.stop();
     clearInterval(this.indexTimer);
     this.indexAc.abort();
     for (const r of this.running.values()) r.ac.abort('shutdown');
     for (const d of this.deploying.values()) d.ac.abort('shutdown');
     await Promise.all([...this.running.values(), ...this.deploying.values()].map((r) => r.done));
+    await this.orchestrating;
     this.store.flush();
     this.index?.close();
     this.index = null;
@@ -316,6 +331,41 @@ export class Runner {
     return t;
   }
 
+  /**
+   * One orchestrator pass (every 30 minutes, see orchestrator.ts): cancel waiting tasks that autobots found by itself and
+   * that are vague, bloated, stale, duplicated or part of a flood; note the same on tasks you added; then suggest up to
+   * three tasks per project from TODO/FIXME notes on its default branch, into the inbox. Projects with Task files off are skipped.
+   */
+  async orchestrate(): Promise<{ decisions: Decision[]; suggested: number }> {
+    this.lastOrchestrateAt = now();
+    const decisions = triage(this.store.state.tasks, { now: now() });
+    for (const d of decisions) {
+      const t = this.store.state.tasks.find((x) => x.id === d.id);
+      if (!t) continue;
+      if (d.action === 'cancel') {
+        this.set(t, (x) => ((x.status = 'cancelled'), (x.note = `Cancelled by the orchestrator (${d.rule}): ${d.reason} Retry runs it anyway.`)));
+        this.log.add('warn', `orchestrator cancelled a ${t.source} task (${d.rule}): ${d.reason}`, t.id);
+      } else if (!t.note) {
+        this.set(t, (x) => void (x.note = `Orchestrator (${d.rule}): ${d.reason}`));
+        this.log.add('info', `orchestrator flagged a task (${d.rule}): ${d.reason}`, t.id);
+      }
+    }
+    let suggested = 0;
+    const PER_REPO = 3;
+    for (const repo of this.repos) {
+      if (this.stopping || !this.projectOn(repo.name, 'files')) continue;
+      const waiting = this.store.state.tasks.filter((t) => t.repo === repo.name && t.source === 'todo' && ['inbox', 'queued', 'running'].includes(t.status)).length;
+      if (waiting >= PER_REPO) continue;
+      const ref = repo.hasOrigin ? `origin/${repo.defaultBranch}` : repo.defaultBranch;
+      for (const p of proposeFromNotes(await findCodeNotes(repo.path, ref), PER_REPO - waiting)) {
+        const t = this.add({ repo: repo.name, prompt: p.prompt, priority: p.priority, source: 'todo', key: `todo:${repo.name}:${hash(p.file)}`, status: 'inbox' });
+        if (t) suggested++;
+      }
+    }
+    if (decisions.length || suggested) this.log.add('info', `orchestrator: ${decisions.filter((d) => d.action === 'cancel').length} cancelled, ${decisions.filter((d) => d.action === 'flag').length} flagged, ${suggested} suggested from TODO/FIXME notes`);
+    return { decisions, suggested };
+  }
+
   approve(t: Task) {
     this.set(t, (x) => void (x.status === 'inbox' && (x.status = 'queued')));
   }
@@ -455,6 +505,22 @@ export class Runner {
     return task.engine ? [task.engine, ...base.filter((e) => e !== task.engine)] : base;
   }
 
+  /**
+   * How much an engine may still spend: its accounts' usage windows and the monthly caps in limits.json.
+   * Only engines that cost money are capped (claude, codex, and any engine named in a cap); free engines are always "ok".
+   */
+  quota(engine: string): Quota {
+    const accounts = this.accounts?.list() ?? [];
+    const limits = readLimits(this.cfg.home);
+    const q = engineQuota(engine, accounts);
+    if (!ENGINE_ACCOUNTS[engine] && limits.monthlyUsd[engine] == null) return q;
+    const b = budgetFor(buildSpendReport(accounts, limits), [engine, ...(ENGINE_ACCOUNTS[engine] ?? [])]);
+    const name = b?.key === 'total' ? 'total monthly' : `${b?.key} monthly`;
+    if (b?.state === 'over') return { state: 'exhausted', reason: `${name} spend cap of $${b.limitUsd} reached ($${b.spentUsd} spent)`, until: nextMonthUtc(now()) };
+    if (q.state === 'ok' && b?.state === 'warn') return { state: 'low', reason: `${b.percent}% of the ${name} spend cap used` };
+    return q;
+  }
+
   /** What each engine can do right now, for the UI. */
   engineStatus() {
     const hold = this.store.state.engineHold;
@@ -462,7 +528,16 @@ export class Runner {
       const why = e.unavailable();
       const h = hold[e.name];
       const held = h && h.until > now() ? h : undefined;
-      return { name: e.name, ready: !why && !held, reason: why ?? (held ? `paused: ${held.reason}` : null), holdUntil: held?.until ?? null, fails: this.store.state.engineFails[e.name] ?? 0 };
+      const q = this.quota(e.name);
+      const out = q.state === 'exhausted' ? q : undefined;
+      return {
+        name: e.name,
+        ready: !why && !held && !out,
+        reason: why ?? (held ? `paused: ${held.reason}` : out ? `paused: ${out.reason}` : null),
+        holdUntil: held?.until ?? out?.until ?? null,
+        fails: this.store.state.engineFails[e.name] ?? 0,
+        quota: q,
+      };
     });
   }
 
@@ -493,6 +568,7 @@ export class Runner {
   private pick(task: Task, repo: Repo): { engine: Engine } | { wait: string } {
     const hold = this.store.state.engineHold;
     const why: string[] = [];
+    let low: Engine | undefined;
     for (const name of this.engineOrder(task, repo)) {
       const e = this.engines.get(name);
       if (!e) continue;
@@ -506,8 +582,19 @@ export class Runner {
         why.push(`${name}: ${h.reason}`);
         continue;
       }
+      const q = this.quota(name);
+      if (q.state === 'exhausted') {
+        why.push(`${name}: ${q.reason}`);
+        continue;
+      }
+      // An engine close to its limit is kept as a fallback: one with room to spare goes first.
+      if (q.state === 'low') {
+        low ??= e;
+        continue;
+      }
       return { engine: e };
     }
+    if (low) return { engine: low };
     return { wait: why.length ? `waiting for an engine (${why.join('; ')})` : 'no engine configured' };
   }
 
@@ -531,6 +618,12 @@ export class Runner {
       }
       this.deployTick();
       if (this.store.state.paused) return;
+      // Not while paused: nothing would run the tasks it keeps or suggests, and it reads every repo.
+      if (this.cfg.orchestrator && this.lastScanAt && !this.orchestrating && now() - this.lastOrchestrateAt > 30 * MIN) {
+        this.orchestrating = this.orchestrate()
+          .catch((e) => void this.log.add('warn', `orchestrator failed: ${oneLine(String((e as Error)?.message ?? e), 120)}`))
+          .then(() => void (this.orchestrating = undefined));
+      }
       this.council.maybe();
       const queued = this.store.state.tasks
         .filter((t) => t.status === 'queued')

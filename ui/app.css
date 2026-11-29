@@ -1,4 +1,5 @@
 :root {
+  --c1: #4493f8; --c2: #db6d28;
   --bg: #0d1117; --subtle: #161b22; --inset: #010409; --border: #30363d; --border-m: #21262d;
   --fg: #e6edf3; --muted: #8d96a0; --accent: #2f81f7; --accent-bg: #388bfd1a;
   --success: #3fb950; --done: #a371f7; --danger: #f85149; --attn: #d29922;
@@ -10,7 +11,7 @@
 }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
-    --bg: #fff; --subtle: #f6f8fa; --inset: #eaeef2; --border: #d0d7de; --border-m: #d8dee4;
+    --bg: #fff; --subtle: #f6f8fa; --inset: #eaeef2; --border: #d0d7de; --border-m: #d8dee4; --c1: #0969da; --c2: #bc4c00;
     --fg: #1f2328; --muted: #59636e; --accent: #0969da; --accent-bg: #ddf4ff;
     --success: #1a7f37; --done: #8250df; --danger: #d1242f; --attn: #9a6700;
     --btn: #f6f8fa; --btn-h: #eaeef2; --green: #1f883d; --green-h: #1a7f37;
@@ -18,7 +19,7 @@
   }
 }
 :root[data-theme="light"] {
-  --bg: #fff; --subtle: #f6f8fa; --inset: #eaeef2; --border: #d0d7de; --border-m: #d8dee4;
+  --bg: #fff; --subtle: #f6f8fa; --inset: #eaeef2; --border: #d0d7de; --border-m: #d8dee4; --c1: #0969da; --c2: #bc4c00;
   --fg: #1f2328; --muted: #59636e; --accent: #0969da; --accent-bg: #ddf4ff;
   --success: #1a7f37; --done: #8250df; --danger: #d1242f; --attn: #9a6700;
   --btn: #f6f8fa; --btn-h: #eaeef2; --green: #1f883d; --green-h: #1a7f37;
@@ -572,6 +573,40 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
   .row-acts { flex: 1 1 0; min-width: 0; margin-left: 26px; justify-content: flex-start; }
 }
 .ideas-off { margin: 0 0 12px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; }
+
+/* Statistics charts */
+.chart { width: 100%; height: auto; display: block; overflow: visible; }
+.ch-grid { stroke: var(--border-m); stroke-width: 1; }
+.ch-ax { fill: var(--muted); font-size: 11px; }
+.ch-lab { fill: var(--fg); font-size: 11px; font-weight: 600; }
+.ch-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.ch-line.c1 { stroke: var(--c1); } .ch-line.c2 { stroke: var(--c2); }
+.ch-dot { stroke: var(--subtle); stroke-width: 2; } .ch-dot.c1, .ch-bar.c1 { fill: var(--c1); } .ch-dot.c2, .ch-bar.c2 { fill: var(--c2); }
+.ch-hit { fill: transparent; } .ch-hit:hover { fill: var(--accent-bg); }
+.ch-legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.ch-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.ch-legend i.c1 { background: var(--c1); } .ch-legend i.c2 { background: var(--c2); }
+.tbl { width: 100%; border-collapse: collapse; font-size: 13px; } .tbl th, .tbl td { text-align: left; padding: 6px 12px; border-bottom: 1px solid var(--border-m); } .tbl th { color: var(--muted); font-weight: 600; }
+
+/* Branches graph */
+.br-wrap { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 900px) { .br-wrap { grid-template-columns: 1fr; } }
+.br-graph { overflow: hidden; }
+.br-scroll { display: flex; max-height: 75vh; overflow: auto; padding: 4px 0; }
+.br-svg { flex: none; }
+.br-rows { flex: 1; min-width: 0; }
+.br-row { display: flex; align-items: center; gap: 6px; padding-right: 10px; font-size: 13px; white-space: nowrap; }
+.br-subj { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.br-when { min-width: 64px; text-align: right; }
+.br-ref { font-family: var(--mono); font-size: 11px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.br-edge { fill: none; stroke-width: 2; } .br-edge.c1 { stroke: var(--c1); } .br-edge.c2 { stroke: var(--c2); opacity: .8; }
+.br-dot { stroke: var(--subtle); stroke-width: 2; } .br-dot.c1 { fill: var(--c1); } .br-dot.c2 { fill: var(--c2); }
+.br-dot.merge { fill: var(--subtle); stroke-width: 2; } .br-dot.merge.c1 { stroke: var(--c1); } .br-dot.merge.c2 { stroke: var(--c2); }
+.br-dot.live { animation: br-pulse 1.2s ease-in-out infinite; }
+@keyframes br-pulse { 50% { opacity: .35; } }
+.br-live { display: flex; gap: 8px; align-items: center; padding: 10px 12px; margin-bottom: 12px; }
+.machine { margin-top: 8px; display: grid; gap: 2px; }
 
 /* ───────── your team: you → orchestrators (one per computer) → agents ───────── */
 .s-attn { color: var(--attn); }

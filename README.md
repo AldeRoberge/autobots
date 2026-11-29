@@ -18,6 +18,10 @@ Then open http://127.0.0.1:4790.
 
 `npm run doctor` checks Node, git, gh, each engine, each provider key, plugin load errors, the configured roots and how many repos it found.
 
+### Windows: install the agent CLIs
+
+`setup.bat` (double-click it) runs `scripts/install-harnesses.ps1`, which finds or installs the coding-agent CLIs (Claude Code, Codex, Gemini CLI, Qwen Code, opencode, Aider), proves each one runs, then walks through the API keys for `.env` (paste a key, or just copy it in the browser and it is picked up from the clipboard) and signing in to each tool. It then runs `npm install` and the doctor. Safe to re-run. `setup.bat -Update` also upgrades installed tools, `setup.bat -Check` only reports, and `powershell -File scripts\install-harnesses.ps1 -Only claude,codex` limits it to some tools.
+
 ## npm scripts
 
 | script | runs | what it does |
@@ -245,6 +249,62 @@ An engine runs a task in a worktree. Order is `engines.order` (default `claude`,
 }
 ```
 
+## AI accounts and spend caps
+
+The **Providers** tab shows the subscription accounts behind the engines, each window as a bar of what is used ("5-hour", "7-day", "Weekly", "Billing cycle"), polled every 5 minutes:
+
+| account | where autobots reads it | label |
+| --- | --- | --- |
+| Claude | the token the `claude` CLI saved (`~/.claude/.credentials.json`), and any account added with `node src/cli.ts signin claude` | `cli` / `api` |
+| Codex (ChatGPT) | the token the `codex` CLI saved (`~/.codex/auth.json`), and any account added with `node src/cli.ts signin codex` | `cli` / `api` |
+| Cursor | the Cookie header of a signed-in cursor.com request, in `CURSOR_COOKIE` (`.env`) | `scraped` |
+| Antigravity, or anything else | entered by hand in `data/manual.json` | `manual` |
+
+The CLI tokens are only read, and only while they are valid: autobots never refreshes them, because a refresh would rotate the CLI's own token. Accounts added with `signin` are saved in `data/tokens.json` and refreshed by autobots. The hosted copy shows the provider name instead of an account's email.
+
+```json
+[{ "id": "antigravity", "label": "Antigravity", "plan": "Pro", "updatedAt": "2026-11-21T10:00:00Z", "spendUsd": 20,
+   "windows": [{ "label": "Weekly", "usedPercent": 40, "resetsAt": "2026-11-25T00:00:00Z" }] }]
+```
+
+**Pausing at 100%.** The `claude` engine follows Claude accounts, `codex` follows Codex and OpenAI ones. When every account of an engine with numbers is at 100% of a window, the engine is paused until the earliest of those windows resets, and tasks go to the next engine. At 90% or more it is "close to its limit": it still runs, but only when no other engine is free. Accounts with errors or stale manual numbers are not counted; with none left, the engine runs and its own error says if it is out.
+
+**Monthly spend caps.** "Set a cap" on the Providers tab (or `POST /api/limits`) writes `data/limits.json`:
+
+```json
+{ "monthlyUsd": { "total": 100, "claude": 50, "codex": 30 }, "warnPercent": 80 }
+```
+
+Spend this month comes from `spendUsd` on accounts that report one (today: `data/manual.json`, counted only when its `updatedAt` is in the current UTC month). A reached cap pauses the engines it covers (`claude`, `codex`, and any custom engine named in a cap; `total` covers all of them) until the first of next month. A cap with no figure shows "spend unknown" and never blocks work. Free engines (`api`, `bionic`, `lmlink`) are never capped.
+
+## Orchestrator
+
+Every 30 minutes while the runner is not paused (and on `POST /api/orchestrate`) a rules-based pass keeps the task list worth running. Every decision names its rule in the task's note and the activity log.
+
+- **Triage.** Waiting tasks that never started are checked: **vague** ("Improve the code", one word), **bloated** (over 6,000 characters, more than 12 list items, or "rewrite everything"), **stale** (waited over 30 days), **duplicate** (same words as another waiting task in the project; the higher priority, then the older, stays) and **flood** (more than 15 auto-found tasks waiting in one project; the lowest ranked go). Tasks autobots found by itself (task files, scouts, TODO suggestions) are cancelled. Tasks you added, goals, CI and deploy fixes are only given a note. Retry undoes a cancel, and a task you retried is never judged again.
+- **TODO/FIXME suggestions.** Notes (`TODO`, `FIXME`, `HACK`, `XXX` in a real comment, not in a string) are read from the files on the default branch, skipping tests, vendored and generated files. A file with three or more notes, or any FIXME, becomes one suggestion in the **inbox** (source `todo`), at most three waiting per project, and never the same file twice. Projects with **Task files** off are skipped.
+
+`"orchestrator": false` in `data/config.json` turns it off.
+
+## Branches
+
+The **Branches** tab draws one project's branches as a graph, the way GitKraken does: the default branch is the straight line on the left, each branch its own lane, merges as rings. It reads git only (`log`, `for-each-ref`, `cherry`) and refreshes every 2 seconds while open, so autobots' merges show live. Next to it, every branch with its state, and the project's activity:
+
+- **Merging now**: a task is rebasing, pushing or merging that branch (it pulses in the graph).
+- **Waiting to merge**: it has commits the default branch lacks.
+- **Conflict**: its task's last attempt ended in a rebase conflict.
+- **Merged**: nothing left to merge. A branch whose commits reached the default branch as rebased or cherry-picked copies counts too.
+
+`GET /api/branches?repo=<name>&limit=200&since=<sig>` returns the same; with an unchanged `since` it answers `{ same: true }`.
+
+## Statistics
+
+The **Statistics** tab charts what this computer measured over the last 30 days (SVG, no chart library):
+
+- **Quality over 7-day windows**: the share of attempts that delivered a change, and of those delivered with the repo's checks passing. Each point covers that day and the 6 before it. Cancelled, interrupted and conflicted attempts are not counted.
+- **Tokens per day**: tokens sent and received by the built-in agent's providers. The claude and codex CLIs report no tokens, so they are not in it. The call log keeps the latest 500 calls per provider, so older days may be incomplete.
+- **Engines**: attempts, deliveries and average time per engine, ranked by the low end of a 95% Wilson interval, so 2 of 2 does not beat 90 of 100.
+
 ## Configuration: `data/config.json`
 
 Optional. Every field has a default; bad values fall back to the default. `data/` is gitignored. Set `AUTOBOTS_HOME` to use another directory, or pass `--home`.
@@ -410,6 +470,7 @@ Run from the project root, using `node src/cli.ts` (or the npm scripts where one
 | `node src/cli.ts goal "<text>"` | plan a goal across all repos |
 | `node src/cli.ts tasks [--all]` | list open tasks, or all of them |
 | `node src/cli.ts search "<query>" [--repo <name>]` | search the local code index (indexes first if needed) |
+| `node src/cli.ts signin claude\|codex` | sign in to a Claude or ChatGPT account in the browser so its usage is tracked (saved in `data/tokens.json`) |
 | `node src/cli.ts mcp [--home <dir>]` | serve the code search tools over MCP on stdio (engines start this themselves) |
 
 ## HTTP API
@@ -422,6 +483,7 @@ Served on `cfg.host:cfg.port`. Routes marked *token* need the token (bearer head
 | GET | `/api/state` | | full dashboard state: computers, stats, tasks, goals, ideas, repos, engines, providers, activity (token) |
 | GET | `/api/summary` | | this computer's summary, as used by peers (token) |
 | GET | `/api/events` | | server-sent event stream of the state (token) |
+| GET | `/api/branches?repo=<name>` | | the branch graph, branch states and activity of one project; `since` skips an unchanged answer (token) |
 | GET | `/api/tasks/:id/log` | | latest attempt log, last 30 KB (token) |
 | GET | `/evidence/:file.png` | | a screenshot, no token |
 | POST | `/api/login` | `{ "token" }` | sets the `ab_token` cookie |
@@ -439,6 +501,9 @@ Served on `cfg.host:cfg.port`. Routes marked *token* need the token (bearer head
 | POST | `/api/ideas/:id/veto` | | veto an idea; cancels its open task. Returns `{ task: "cancelled" \| "kept" \| "none" }` (token) |
 | POST | `/api/ideas/:id/restore` | | undo a veto; puts back a task it cancelled. Returns `{ task: "restored" \| "none" }` (token) |
 | POST | `/api/providers/:id/probe` | | check one provider now (token) |
+| POST | `/api/orchestrate` | | run an orchestrator pass now; returns `{ decisions, suggested }` (token) |
+| POST | `/api/accounts/refresh` | | read every AI account's usage now; returns `{ accounts }` (token) |
+| POST | `/api/limits` | `{ "monthlyUsd": { "total"?, "<provider>"?: usd }, "warnPercent"? }` | replace the monthly spend caps (token) |
 
 Errors return `{ "error": { "code", "message" } }`.
 

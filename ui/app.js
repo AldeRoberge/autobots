@@ -1267,6 +1267,7 @@ function engineRow(e) {
     h('div', { class: 'prow-b' },
       h('div', { class: 'meta' }, ENGINE_ABOUT[e.name] || 'Plugin engine.'),
       e.holdUntil ? h('div', { class: 'meta' }, 'Back ', when(e.holdUntil)) : null,
+      e.quota?.state === 'low' ? h('div', { class: 'meta s-active' }, 'Close to its limit: ', e.quota.reason, '. Other engines go first while one has room.') : null,
       h('div', { class: 'meta' }, `${runs.length} attempt${runs.length === 1 ? '' : 's'} on record · ${week.length} this week (${ok} delivered, ${bad} failed)`, runs[0] ? [' · last used ', when(runs[0].a.startedAt)] : ''),
       repos.length ? h('div', { class: 'meta' }, 'Preferred by: ', repos.join(', ')) : null,
       runs.length ? h('div', { style: 'margin-top:6px' }, runs.slice(0, 6).map(({ t, a }) => h('div', { class: 'row click', style: 'padding:4px 0;border:0', onclick: () => openTask(t.id) },
@@ -1320,9 +1321,99 @@ function spendBar(p) {
     h('span', { class: 'muted sm spend-t' }, text));
 }
 
+// ───────── AI accounts and spend caps ─────────
+const ACCOUNT_ICONS = { claude: '✳️', codex: '🌀', openai: '🌀', cursor: '🖱️', antigravity: '🪐' };
+const SOURCE_NOTE = {
+  cli: 'Read from the token the CLI saved on this computer (never refreshed by autobots).',
+  api: 'Signed in with "node src/cli.ts signin".',
+  scraped: 'Read from cursor.com with the cookie in CURSOR_COOKIE.',
+  manual: 'Entered by hand in data/manual.json.',
+};
+// One usage window ("5-hour", "7-day"…) as a bar of what is used: green, amber from 75%, red from 90%.
+function windowBar(w) {
+  const used = w.usedPercent;
+  const fresh = w.resetsAt && w.resetsAt <= Date.now();
+  const cls = used == null ? '' : used >= 90 ? 'low' : used >= 75 ? 'mid' : '';
+  return h('div', { class: 'spend', style: 'padding-left:0' },
+    h('span', { class: 'muted sm', style: 'min-width:86px' }, w.label),
+    h('div', { class: `bar${used == null ? ' unk' : ''}` }, h('i', { class: cls, style: `width:${used ?? 0}%` })),
+    h('span', { class: 'muted sm spend-t' }, used == null ? 'not reported' : `${Math.round(used)}% used`, w.resetsAt ? [' · ', fresh ? 'reset since' : ['resets ', when(w.resetsAt, 'in')]] : null));
+}
+function accountCard(a) {
+  const st = a.status === 'ok' ? (a.stale ? 'unchecked' : 'ok') : a.status === 'auth-required' ? 'no-key' : 'error';
+  return h('div', { class: 'box', style: 'padding:10px 12px' },
+    h('div', { class: 'row', style: 'border:0;padding:0 0 6px;gap:8px' },
+      h('span', { class: `dot ${st}`, style: 'margin:0' }),
+      h('span', { 'aria-hidden': 'true' }, ACCOUNT_ICONS[a.provider] || '🔑'),
+      h('b', { class: 'grow' }, a.label),
+      a.plan ? h('span', { class: 'label' }, a.plan) : null,
+      h('span', { class: 'label', title: SOURCE_NOTE[a.source] || '' }, a.source)),
+    a.error ? h('div', { class: 'meta s-failed' }, a.error) : null,
+    a.stale ? h('div', { class: 'meta' }, 'Out of date: a window has reset since this was entered.') : null,
+    a.windows.length ? a.windows.map(windowBar) : h('div', { class: 'meta' }, 'No usage numbers yet.'),
+    h('div', { class: 'meta' }, a.fetchedAt ? ['Updated ', when(a.fetchedAt)] : 'Not read yet', a.spendUsd != null ? ` · $${a.spendUsd.toFixed(2)} spent this month` : ''));
+}
+function accountsSection() {
+  const accts = S.accounts || [];
+  const wrap = h('div', null,
+    h('h2', null, 'AI accounts', h('span', { class: 'muted sm' }, 'subscription usage; an engine pauses when its account is at 100%'),
+      S.hosted ? null : h('button', { class: 'btn sm', style: 'margin-left:auto', onclick: () => api('/api/accounts/refresh', {}).then(() => toast('Usage refreshed')).catch((e) => toast(e.message, true)) }, 'Refresh')));
+  wrap.append(accts.length
+    ? h('div', { class: 'grid2' }, accts.map(accountCard))
+    : h('div', { class: 'box meta', style: 'padding:12px;display:block' },
+      'No accounts found. Autobots reads the token the claude and codex CLIs save after you sign in to them. To watch other accounts, run ',
+      h('code', null, 'node src/cli.ts signin claude'), ' (or ', h('code', null, 'codex'), '), set ', h('code', null, 'CURSOR_COOKIE'), ' in .env, or list accounts in ', h('code', null, 'data/manual.json'), '.'));
+  wrap.append(spendSection());
+  return wrap;
+}
+function spendSection() {
+  const sp = S.spend;
+  if (!sp) return null;
+  const month = new Date(sp.periodStart).toLocaleDateString([], { month: 'long', timeZone: 'UTC' });
+  const box = h('div', { class: 'box', style: 'padding:10px 12px;margin-top:8px' },
+    h('div', { class: 'row', style: 'border:0;padding:0 0 6px' }, h('b', { class: 'grow' }, `Monthly spend caps · ${month}`),
+      S.hosted ? null : h('button', { class: 'btn sm', onclick: editCaps }, sp.budgets.length ? 'Edit caps' : 'Set a cap')),
+    sp.budgets.length
+      ? sp.budgets.map((b) => h('div', { class: 'spend', style: 'padding-left:0', title: b.note || '' },
+        h('span', { class: 'muted sm', style: 'min-width:86px' }, b.key === 'total' ? 'All' : cap(b.key)),
+        h('div', { class: `bar${b.percent == null ? ' unk' : ''}` }, h('i', { class: b.state === 'over' ? 'low' : b.state === 'warn' ? 'mid' : '', style: `width:${Math.min(100, b.percent ?? 0)}%` })),
+        h('span', { class: `sm spend-t ${b.state === 'over' ? 's-failed' : 'muted'}` },
+          b.spentUsd == null ? `cap $${b.limitUsd} · spend unknown` : `$${b.spentUsd.toFixed(2)} of $${b.limitUsd}`, b.state === 'over' ? ' · reached: engines paused until next month' : b.state === 'warn' ? ' · close to the cap' : '', b.note ? ` · ${b.note}` : '')))
+      : h('div', { class: 'meta' }, 'No cap set. A cap pauses the Claude or Codex engine once that month\'s spend reaches it. Spend comes from spendUsd in data/manual.json.'));
+  return box;
+}
+function editCaps() {
+  let d = $('#capsdlg');
+  if (!d) document.body.append((d = h('dialog', { id: 'capsdlg', 'aria-label': 'Monthly spend caps' })));
+  const cur = S.spend.limits;
+  const keys = [...new Set(['total', 'claude', 'codex', ...Object.keys(cur.monthlyUsd)])];
+  const inputs = keys.map((k) => [k, h('input', { type: 'number', min: '0', step: '1', value: cur.monthlyUsd[k] ?? '', placeholder: 'no cap', style: 'width:110px' })]);
+  const warn = h('input', { type: 'number', min: '1', max: '100', value: cur.warnPercent, style: 'width:110px' });
+  const save = async (e) => {
+    e.preventDefault();
+    const monthlyUsd = {};
+    for (const [k, i] of inputs) if (i.value !== '') monthlyUsd[k] = Number(i.value);
+    try {
+      await api('/api/limits', { monthlyUsd, warnPercent: Number(warn.value) });
+      d.close();
+      toast('Spend caps saved');
+    } catch (x) {
+      toast(x.message, true);
+    }
+  };
+  d.replaceChildren(h('form', { onsubmit: save },
+    h('b', { style: 'font-size:16px' }, 'Monthly spend caps (USD)'),
+    h('div', { class: 'meta' }, 'Leave a box empty for no cap. When a cap is reached, the engines that use it pause until the month ends.'),
+    inputs.map(([k, i]) => h('label', null, k === 'total' ? 'All providers together' : cap(k), i)),
+    h('label', null, 'Warn at (% of a cap)', warn),
+    h('div', { style: 'display:flex;gap:8px;justify-content:flex-end' }, h('button', { type: 'button', class: 'btn', onclick: () => d.close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit' }, 'Save'))));
+  d.showModal();
+}
+
 function providersView() {
   const frag = h('div', null);
   for (const e of S.pluginErrors) frag.append(h('div', { class: 'bn', style: 'border-radius:6px;margin-bottom:8px' }, `Plugin ${e.file} failed to load: ${e.message}`));
+  frag.append(accountsSection());
   frag.append(h('h2', null, 'Engines', h('span', { class: 'muted sm' }, 'who can do the work')));
   frag.append(h('div', { class: 'stack' }, S.engines.map(engineRow)));
   const PSTATE = { ok: 'Working', error: 'Failing', 'no-key': 'No key', disabled: 'Disabled' };
@@ -1388,6 +1479,231 @@ function providersView() {
   return frag;
 }
 
+// ───────── statistics ─────────
+// SVG charts, no library. Two series per chart at most, each with a legend and a direct label, hover text on every day.
+function sv(tag, a, ...kids) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(a || {})) if (v != null) e.setAttribute(k, v);
+  for (const k of kids.flat(Infinity)) if (k != null) e.append(k.nodeType ? k : document.createTextNode(String(k)));
+  return e;
+}
+const CW = 960, CH = 220, PL = 48, PR = 76, PT = 10, PB = 22;
+const dayLabel = (d) => new Date(d + 'T00:00:00Z').toLocaleDateString([], { month: 'short', day: 'numeric', timeZone: 'UTC' });
+function chartAxes(days, yTicks, fmtY) {
+  const iw = CW - PL - PR, ih = CH - PT - PB;
+  return [
+    yTicks.map(([v, y]) => [sv('line', { x1: PL, x2: PL + iw, y1: PT + ih * (1 - y), y2: PT + ih * (1 - y), class: 'ch-grid' }), sv('text', { x: PL - 6, y: PT + ih * (1 - y) + 4, 'text-anchor': 'end', class: 'ch-ax' }, fmtY(v))]),
+    [0, Math.floor((days.length - 1) / 2), days.length - 1].map((i) => sv('text', { x: PL + (iw * (i + 0.5)) / days.length, y: CH - 6, 'text-anchor': 'middle', class: 'ch-ax' }, dayLabel(days[i].day))),
+  ];
+}
+function legend(items) {
+  return h('div', { class: 'ch-legend' }, items.map(([cls, label]) => h('span', null, h('i', { class: cls }), label)));
+}
+function qualityChart(days) {
+  const iw = CW - PL - PR, ih = CH - PT - PB;
+  const x = (i) => PL + (iw * (i + 0.5)) / days.length;
+  const y = (v) => PT + ih * (1 - v);
+  const line = (k) => {
+    let d = '', pen = false;
+    days.forEach((p, i) => {
+      if (p[k] == null) return (pen = false);
+      d += `${pen ? 'L' : 'M'}${x(i).toFixed(1)},${y(p[k]).toFixed(1)}`;
+      pen = true;
+    });
+    return d;
+  };
+  const last = (k) => [...days].reverse().find((p) => p[k] != null);
+  const end = (k, cls, name) => {
+    const p = last(k);
+    if (!p) return null;
+    const i = days.indexOf(p);
+    return [sv('circle', { cx: x(i), cy: y(p[k]), r: 4, class: `ch-dot ${cls}` }), sv('text', { x: x(i) + 8, y: y(p[k]) + (k === 'rate7' ? -2 : 10), class: 'ch-lab' }, `${name} ${Math.round(p[k] * 100)}%`)];
+  };
+  const pct = (v) => (v == null ? '–' : `${Math.round(v * 100)}%`);
+  return sv('svg', { viewBox: `0 0 ${CW} ${CH}`, class: 'chart', role: 'img', 'aria-label': 'Share of attempts delivered and delivered with passing checks, 7-day windows, last 30 days' },
+    chartAxes(days, [[0, 0], [0.5, 0.5], [1, 1]], (v) => `${v * 100}%`),
+    sv('path', { d: line('rate7'), class: 'ch-line c1' }),
+    sv('path', { d: line('quality7'), class: 'ch-line c2' }),
+    end('rate7', 'c1', 'Delivered'),
+    end('quality7', 'c2', 'Checked'),
+    days.map((p, i) => sv('rect', { x: x(i) - iw / days.length / 2, y: PT, width: iw / days.length, height: ih, class: 'ch-hit' },
+      sv('title', null, `${dayLabel(p.day)}: ${p.runs} attempt${p.runs === 1 ? '' : 's'} that day\n7 days to here: ${pct(p.rate7)} delivered, ${pct(p.quality7)} delivered with checks passing`))));
+}
+function tokenChart(days) {
+  const iw = CW - PL - PR, ih = CH - PT - PB;
+  const max = Math.max(1, ...days.map((d) => d.tokensIn + d.tokensOut));
+  const step = 10 ** Math.floor(Math.log10(max));
+  const top = Math.ceil(max / step) * step;
+  const bw = Math.max(2, iw / days.length - 4);
+  const x = (i) => PL + (iw * (i + 0.5)) / days.length - bw / 2;
+  const hgt = (v) => (ih * v) / top;
+  // Rounded top on the upper segment only, square at the baseline; a 2px surface gap between the two segments.
+  const seg = (x0, y0, w, hh, round, cls) => {
+    if (hh <= 0) return null;
+    const r = round ? Math.min(4, w / 2, hh) : 0;
+    return sv('path', { class: `ch-bar ${cls}`, d: `M${x0},${y0 + hh}V${y0 + r}Q${x0},${y0} ${x0 + r},${y0}H${x0 + w - r}Q${x0 + w},${y0} ${x0 + w},${y0 + r}V${y0 + hh}Z` });
+  };
+  return sv('svg', { viewBox: `0 0 ${CW} ${CH}`, class: 'chart', role: 'img', 'aria-label': 'Tokens per day sent and received by the built-in agent, last 30 days' },
+    chartAxes(days, [[0, 0], [top / 2, 0.5], [top, 1]], (v) => compact(v)),
+    days.map((d, i) => {
+      const base = PT + ih;
+      const hi = hgt(d.tokensIn), ho = hgt(d.tokensOut);
+      const gap = hi > 0 && ho > 0 ? 2 : 0;
+      return sv('g', null,
+        seg(x(i), base - hi, bw, hi, ho === 0, 'c1'),
+        seg(x(i), base - hi - ho - gap, bw, ho, true, 'c2'),
+        sv('rect', { x: x(i) - 2, y: PT, width: bw + 4, height: ih, class: 'ch-hit' },
+          sv('title', null, `${dayLabel(d.day)}: ${d.tokensEst ? '~' : ''}${(d.tokensIn + d.tokensOut).toLocaleString()} tokens (${d.tokensIn.toLocaleString()} sent, ${d.tokensOut.toLocaleString()} received) in ${d.calls} call${d.calls === 1 ? '' : 's'}${d.tokensEst ? '\nSome counts are estimated' : ''}`)));
+    }));
+}
+function statsView() {
+  const st = S.charts;
+  if (!st) return h('div', { class: 'empty' }, 'No statistics yet.');
+  const t = st.totals;
+  const pct = (v) => (v == null ? '–' : `${Math.round(v * 100)}%`);
+  const days = st.days;
+  const frag = h('div', null,
+    h('div', { class: 'kpis' },
+      kpi('attempts with a result', t.runs),
+      kpi('delivered', pct(t.rate), t.rate == null ? '' : t.rate >= 0.8 ? 's-delivered' : t.rate >= 0.5 ? 's-active' : 's-failed'),
+      kpi('delivered with checks passing', pct(t.quality)),
+      kpi('tokens (built-in agent)', compact(t.tokensIn + t.tokensOut)),
+      kpi('model calls on record', t.calls)),
+    h('h2', null, 'Quality over 7-day windows', h('span', { class: 'muted sm' }, 'each point covers that day and the 6 before it')),
+    h('div', { class: 'box', style: 'padding:12px' },
+      legend([['c1', 'Delivered: attempts that delivered a change'], ['c2', 'Checked: delivered with the repo\'s checks passing']]),
+      days.some((d) => d.rate7 != null) ? qualityChart(days) : h('div', { class: 'meta' }, 'No finished attempts in the last 30 days.')),
+    h('h2', null, 'Tokens per day', h('span', { class: 'muted sm' }, 'the claude and codex CLIs report no tokens, so this covers the built-in agent\'s providers')),
+    h('div', { class: 'box', style: 'padding:12px' },
+      legend([['c1', 'Sent'], ['c2', 'Received']]),
+      days.some((d) => d.calls) ? tokenChart(days) : h('div', { class: 'meta' }, 'No model calls in the last 30 days.'),
+      st.callsSince ? h('div', { class: 'meta' }, 'The call log keeps the latest 500 calls per provider. Oldest call on record: ', when(st.callsSince)) : null),
+    h('h2', null, 'Engines', h('span', { class: 'muted sm' }, 'ranked by the low end of a 95% interval, so 2 of 2 does not beat 90 of 100')),
+    st.engines.length
+      ? h('div', { class: 'box' }, h('table', { class: 'tbl' },
+        h('thead', null, h('tr', null, ['Engine', 'Attempts', 'Delivered', 'With checks passing', 'Score', 'Average time'].map((c) => h('th', null, c)))),
+        h('tbody', null, st.engines.map((e) => h('tr', null,
+          h('td', null, h('b', null, e.engine)), h('td', null, e.runs), h('td', null, `${e.delivered} (${pct(e.rate)})`), h('td', null, e.verified), h('td', null, pct(e.score)), h('td', null, e.avgMs == null ? '–' : fmtMs(e.avgMs)))))))
+      : h('div', { class: 'box meta', style: 'padding:12px;display:block' }, 'No engine has finished an attempt yet.'));
+  return frag;
+}
+
+// ───────── branches: a GitKraken-style graph, refreshed every 2 s while open ─────────
+const BR = { repo: null, data: null, error: null, timer: null, loading: false, limit: 200 };
+const BRANCH_STATE = {
+  default: ['Default branch', ''],
+  merging: ['Merging now', 's-running'],
+  open: ['Waiting to merge', 's-active'],
+  conflict: ['Conflict', 's-failed'],
+  merged: ['Merged', 's-delivered'],
+};
+async function loadBranches() {
+  if (view.name !== 'branches' || !BR.repo || BR.loading || S?.hosted) return;
+  BR.loading = true;
+  try {
+    const q = new URLSearchParams({ repo: BR.repo, limit: String(BR.limit), ...(BR.data?.repo.name === BR.repo ? { since: BR.data.sig } : {}) });
+    const j = await api(`/api/branches?${q}`);
+    BR.error = null;
+    if (!j.same) {
+      BR.data = j;
+      render(true);
+    }
+  } catch (e) {
+    BR.error = e.message;
+    render(true);
+  } finally {
+    BR.loading = false;
+  }
+}
+function watchBranches() {
+  clearInterval(BR.timer);
+  BR.timer = null;
+  if (view.name !== 'branches') return;
+  BR.timer = setInterval(loadBranches, 2000);
+  void loadBranches();
+}
+const ROW = 28, LANE = 16;
+function graphSvg(g, merging) {
+  const w = g.lanes * LANE + 12;
+  const cx = (lane) => 10 + lane * LANE;
+  const cy = (row) => row * ROW + ROW / 2;
+  const cls = (lane) => (lane === 0 ? 'c1' : 'c2');
+  const paths = g.edges.map((e) => {
+    const x1 = cx(e.fromLane), y1 = cy(e.fromRow), x2 = cx(e.toLane), y2 = cy(e.toRow);
+    // Straight down in one lane; otherwise bend near the child (a merge's second parent) or near the parent (a branch start).
+    const d = x1 === x2 ? `M${x1},${y1}V${y2}`
+      : e.second ? `M${x1},${y1}C${x1},${y1 + ROW * 0.8} ${x2},${y1 + ROW * 0.2} ${x2},${y1 + ROW}V${y2}`
+      : `M${x1},${y1}V${y2 - ROW}C${x1},${y2 - ROW * 0.2} ${x2},${y2 - ROW * 0.8} ${x2},${y2}`;
+    return sv('path', { d, class: `br-edge ${cls(Math.max(e.fromLane, e.toLane))}` });
+  });
+  const dots = g.nodes.map((n) => sv('circle', { cx: cx(n.lane), cy: cy(n.row), r: n.merge ? 4 : 5, class: `br-dot ${cls(n.lane)}${n.merge ? ' merge' : ''}${merging && n.refs.includes(merging.branch) ? ' live' : ''}` },
+    sv('title', null, `${n.short} ${n.subject}\n${n.author} · ${new Date(n.at).toLocaleString()}${n.merge ? '\nMerge commit' : ''}`)));
+  return sv('svg', { width: w, height: g.nodes.length * ROW, class: 'br-svg', 'aria-hidden': 'true' }, paths, dots);
+}
+function branchesView() {
+  const repos = S.repos || [];
+  if (S.hosted) return h('div', { class: 'box empty' }, 'The branch graph reads git on the computer, so it is only on the dashboard there.');
+  if (!repos.length) return h('div', { class: 'box empty' }, 'No projects found yet.');
+  if (!BR.repo || !repos.some((r) => r.name === BR.repo)) {
+    BR.repo = (repos.find((r) => S.tasks.some((t) => t.repo === r.name && t.status === 'running')) || repos[0]).name;
+    BR.data = null;
+    setTimeout(loadBranches);
+  }
+  const d = BR.data?.repo.name === BR.repo ? BR.data : null;
+  const pick = h('select', { 'aria-label': 'Project', style: 'width:auto;min-width:200px', onchange: (e) => { BR.repo = e.target.value; BR.data = null; render(true); void loadBranches(); } }, repos.map((r) => h('option', { value: r.name, selected: r.name === BR.repo }, r.name)));
+  const more = d && d.graph.nodes.length >= BR.limit ? h('button', { class: 'btn sm', onclick: () => { BR.limit = Math.min(1000, BR.limit * 2); BR.data = null; void loadBranches(); } }, 'Show more history') : null;
+  const top = h('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:16px 0 12px' }, pick,
+    d ? h('span', { class: 'muted sm' }, `${d.graph.nodes.length} newest commits on every branch · updated `, when(d.generatedAt)) : h('span', { class: 'muted sm' }, BR.error ? '' : 'Reading git…'), h('span', { class: 'grow' }), more);
+  if (BR.error && !d) return h('div', null, top, h('div', { class: 'box empty s-failed' }, BR.error));
+  if (!d) return h('div', null, top, h('div', { class: 'box empty' }, 'Reading the branches…'));
+  const refChip = (r) => {
+    const b = d.branches.find((x) => x.name === r);
+    const st = b ? BRANCH_STATE[b.state] : null;
+    return h('span', { class: `label br-ref ${st ? st[1] : ''}`, title: st ? st[0] : r }, r);
+  };
+  const rows = d.graph.nodes.map((n) => h('div', { class: 'br-row', style: `height:${ROW}px` },
+    n.refs.map(refChip),
+    h('span', { class: 'br-subj', title: n.subject }, n.subject),
+    h('span', { class: 'muted sm mono' }, n.short), h('span', { class: 'muted sm br-when' }, ago(n.at))));
+  const graph = h('div', { class: 'box br-graph' }, h('div', { class: 'br-scroll' }, graphSvg(d.graph, d.merging), h('div', { class: 'br-rows' }, rows)));
+  const list = d.branches.map((b) => {
+    const [label, cls] = BRANCH_STATE[b.state];
+    return h('div', { class: `row${b.taskId ? ' click' : ''}`, onclick: b.taskId && task(b.taskId) ? () => openTask(b.taskId) : null },
+      h('div', { class: 'grow' }, h('div', null, h('b', { class: 'mono sm' }, b.name)), h('div', { class: 'meta' }, b.subject, b.detail ? ` · ${b.detail}` : '')),
+      h('div', { style: 'text-align:right' }, h('div', { class: `sm ${cls}`, style: 'font-weight:600' }, label), h('div', { class: 'muted sm' }, b.state === 'default' ? '' : b.ahead ? `${b.ahead} commit${b.ahead === 1 ? '' : 's'} ahead · ` : '', ago(b.at))));
+  });
+  const levelCls = { ok: 's-ok', warn: 's-active', err: 's-failed', info: 'muted' };
+  return h('div', null, top,
+    d.merging ? h('div', { class: 'box br-live' }, ico('running', 'spin'), h('b', null, d.merging.branch), ' ', h('span', null, d.merging.phase)) : null,
+    h('div', { class: 'br-wrap' },
+      graph,
+      h('div', null,
+        h('h2', { style: 'margin-top:0' }, 'Branches', h('span', { class: 'muted sm' }, 'merged counts rebased copies too')),
+        h('div', { class: 'box' }, list.length ? list : h('div', { class: 'empty' }, 'No branches.')),
+        h('h2', null, 'Activity', h('span', { class: 'muted sm' }, 'this project\'s tasks')),
+        activityList(d.events, levelCls))));
+}
+
+// One computer's CPU, memory, disk, GPUs and self-hosted runners, as small bars.
+const GB = 1024 ** 3;
+function meter(label, pct, text, tip) {
+  return h('div', { class: 'spend', style: 'padding-left:0', title: tip || '' },
+    h('span', { class: 'muted sm', style: 'min-width:62px' }, label),
+    h('div', { class: `bar${pct == null ? ' unk' : ''}` }, h('i', { class: pct >= 90 ? 'low' : pct >= 75 ? 'mid' : '', style: `width:${pct ?? 0}%` })),
+    h('span', { class: 'muted sm spend-t' }, text));
+}
+function machineStats(m) {
+  const mem = Math.round((100 * m.memory.usedBytes) / m.memory.totalBytes);
+  const disk = m.disk ? Math.round((100 * (m.disk.totalBytes - m.disk.freeBytes)) / m.disk.totalBytes) : null;
+  return h('div', { class: 'machine' },
+    meter('CPU', m.cpu.usagePercent, m.cpu.usagePercent == null ? 'measuring…' : `${Math.round(m.cpu.usagePercent)}% · ${m.cpu.cores} cores${m.cpu.load1 != null ? ` · load ${m.cpu.load1}` : ''}`, m.cpu.model),
+    meter('Memory', mem, `${(m.memory.usedBytes / GB).toFixed(1)} of ${(m.memory.totalBytes / GB).toFixed(1)} GB`),
+    m.disk ? meter('Disk', disk, `${(m.disk.freeBytes / GB).toFixed(0)} GB free of ${(m.disk.totalBytes / GB).toFixed(0)} GB`, 'The disk holding the autobots data folder, where worktrees are made') : null,
+    m.gpus.map((g) => meter('GPU', g.usagePercent, `${g.usagePercent ?? '–'}%${g.tempC != null ? ` · ${g.tempC}°C` : ''}${g.memTotalMB ? ` · ${(g.memUsedMB / 1024).toFixed(1)} of ${(g.memTotalMB / 1024).toFixed(0)} GB` : ''}`, g.name)),
+    m.runners.length ? h('div', { class: 'meta' }, 'GitHub runners: ', m.runners.map((r, i) => [i ? ', ' : '', h('span', { class: r.running ? 's-ok' : 's-failed', title: r.name }, r.repo || r.name, r.running ? '' : ' (stopped)')])) : null,
+    h('div', { class: 'meta' }, m.os, ' · booted ', when(Date.now() - m.uptimeSec * 1000)));
+}
+
 function computersView() {
   const addr = h('input', { type: 'text', placeholder: 'Address, e.g. 192.168.1.20', 'aria-label': 'Address of the other computer', style: 'flex:1;min-width:0' });
   const tok = h('input', { type: 'password', placeholder: 'Token (only if different)', 'aria-label': 'Token', style: 'display:none;width:100%;margin-top:8px' });
@@ -1422,6 +1738,7 @@ function computersView() {
            h('div', { class: 'meta' }, ...(c.self
              ? [`${d.repos} repos · `,h('a', { href: '#tasks', onclick: () => ((view.filter = 'queued'), (view.q = '')) }, `${d.queued} queued`), ' · ', h('a', { href: '#tasks', onclick: () => ((view.filter = 'blocked'), (view.q = '')) }, `${d.blocked} blocked`), ' · ', h('a', { href: '#tasks', onclick: () => ((view.filter = 'done'), (view.q = '')) }, `${d.delivered24h} delivered in 24h`)]
              : [`${d.repos} repos · ${d.queued} queued · ${d.blocked} blocked · ${d.delivered24h} delivered in 24h`])),
+           d.machine ? machineStats(d.machine) : null,
            d.running.length ? h('div', { class: 'stack', style: 'margin-top:8px' }, d.running.map((r) => { const open = (c.self || S.hosted) && task(r.id); return h('div', { class: open ? 'click' : null, title: open ? 'Open this task' : null, onclick: open ? () => openTask(r.id) : null }, ico('running', 'spin s-running', 12), ' ', repoTag(r.repo), ' ', r.title, h('div', { class: 'meta' }, r.branch ? h('span', { class: 'mono' }, r.branch) : null, r.branch && r.phase ? ' · ' : null, r.phase || null)); })) : h('div', { class: 'meta' }, 'idle')]
         : h('div', { class: 'meta s-failed' }, c.error || 'offline', c.seenAt ? [' · last seen ', when(c.seenAt)] : ''),
     );
@@ -2082,7 +2399,7 @@ function showConnHelp() {
 
 // ───────── shell ─────────
 const view ={ name: 'home' };
-const TABS = [['home', 'Overview'], ['team', 'Agents'], ['tasks', 'Tasks'], ['projects', 'Projects'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['computers', 'Computers'], ['activity', 'Activity'], ['settings', 'Settings']];
+const TABS = [['home', 'Overview'], ['team', 'Agents'], ['tasks', 'Tasks'], ['projects', 'Projects'], ['branches', 'Branches'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['stats', 'Stats'], ['computers', 'Computers'], ['activity', 'Activity'], ['settings', 'Settings']];
 // Themes. 'system' follows the OS; 'dark'/'light' are built in; the rest are custom (CSS in app.css).
 const THEMES = [
   { id: 'system', name: 'Match my computer', note: 'Light or dark, whichever your system uses' },
@@ -2128,6 +2445,8 @@ const TAB_ICONS = {
   tasks: '<rect x="2" y="2" width="12" height="12" rx="2"/><path d="m5 8.3 2 2 4-4.3"/>',
   projects: '<path d="M2 4.5c0-.8.7-1.5 1.5-1.5h3l1.5 1.5h4.5c.8 0 1.5.7 1.5 1.5v6c0 .8-.7 1.5-1.5 1.5h-9c-.8 0-1.5-.7-1.5-1.5z"/><path d="M5.5 8.5h5M5.5 10.8h3"/>',
   ideas: '<path d="M6 12.5h4M6.5 14.5h3M8 1.8a4.2 4.2 0 0 0-2.6 7.5c.5.4.6.9.6 1.4h4c0-.5.1-1 .6-1.4A4.2 4.2 0 0 0 8 1.8z"/>',
+  branches: '<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="6" r="1.5"/><path d="M4.5 5v6M11.5 7.5c0 2.5-3 2.5-7 3.5"/>',
+  stats: '<path d="M2.5 13.5h11"/><path d="M4.5 11V8M8 11V4.5M11.5 11V6.5"/>',
   providers: '<path d="M6 2v3M10 2v3M4 5h8v2.5a4 4 0 0 1-8 0zM8 11.5V14"/>',
   computers: '<rect x="2" y="2.5" width="12" height="8.5" rx="1.5"/><path d="M6 14h4M8 11v3"/>',
   activity: '<path d="M1.5 8h3l2-4.5 3 9 2-4.5h3"/>',
@@ -2140,7 +2459,7 @@ const tabIcon = (k) => {
   s.innerHTML = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${TAB_ICONS[k]}</svg>`;
   return s;
 };
-const VIEWS = { home: homeView, team: teamView, project: projectView, tasks: tasksView, projects: projectsView, ideas: ideasView, providers: providersView, computers: computersView, activity: activityView, settings: settingsView };
+const VIEWS = { home: homeView, team: teamView, project: projectView, tasks: tasksView, projects: projectsView, branches: branchesView, ideas: ideasView, providers: providersView, stats: statsView, computers: computersView, activity: activityView, settings: settingsView };
 let lastSig = '';
 let cmdBuilt = false;
 
@@ -2229,6 +2548,7 @@ function render(force) {
 function route() {
   const { name, id, project } = parseUrl();
   view.name = name;
+  watchBranches();
   if (project) view.project = project;
   document.title = `${name === 'project' ? project : TABS.find((t) => t[0] === view.name)[1]} · Autobots`;
   render(true);

@@ -6,9 +6,13 @@ import { askAssistant, type ChatTurn } from './assistant.ts';
 import { createGoal } from './brain.ts';
 import { PROJECT_ROOT } from './config.ts';
 import { projectDetail, projectOp, projectStatus, type GitOp } from './projectstatus.ts';
+import type { MachineStats } from './machine.ts';
 import type { Runner } from './runner.ts';
 import { STATS_CAP, summarizeStats } from './store.ts';
 import { estimateSpend } from './usage.ts';
+import { buildStats } from './stats.ts';
+import { branchesView } from './branches.ts';
+import { buildSpendReport, parseLimits, readLimits, writeLimits } from './spend.ts';
 import { stageAverages } from './progress.ts';
 import { startPublisher } from './publish.ts';
 import type { Goal, ProjectSwitch, Repo, Task } from './types.ts';
@@ -82,6 +86,8 @@ interface Summary {
   blocked: number;
   delivered24h: number;
   repos: number;
+  /** CPU, memory, disk, GPUs and runners. Absent from peers on an older version. */
+  machine?: MachineStats | null;
   /** Scout agents (the idea council), only while a pass is running. */
   scouts?: { repo: string; stage: string; since: number; agents: { name: string; state: string; doing: string; since: number; provider?: string }[] };
   /** Blocked tasks, newest first (at most 5). */
@@ -147,6 +153,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     blocked: store.state.tasks.filter((t) => t.status === 'blocked').length,
     delivered24h: delivered(now() - DAY),
     repos: r.repos.length,
+    machine: r.machine.get(),
     ...scoutsOf(),
     needsYou: store.state.tasks.filter((t) => t.status === 'blocked').sort((a, b) => b.updated - a.updated).slice(0, 5).map(reportOf),
     reports: store.state.tasks.filter((t) => (t.status === 'delivered' || t.status === 'cancelled') && t.updated > now() - DAY).sort((a, b) => b.updated - a.updated).slice(0, 6).map(reportOf),
@@ -191,6 +198,11 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       manualOrder: !!store.state.repoOrder?.length,
       repos: r.repos.map((x) => ({ ranked: !!store.state.repoOrder?.includes(x.name), name: x.name, defaultBranch: x.defaultBranch, deliver: r.deliverFor(x), github: x.github, hasOrigin: x.hasOrigin, remote: x.remote, preview: !!cfg.repos[x.name]?.preview, deploy: !!x.deploy, open: store.state.tasks.filter((t) => t.repo === x.name && ['inbox', 'queued', 'running'].includes(t.status)).length, switches: r.projectSwitches(x.name), locked: lockedSwitches(x) })),
       engines: r.engineStatus(),
+      /** The Statistics tab: quality over 7-day windows, tokens per day, engines ranked. */
+      charts: buildStats(store.state.tasks, store.state.providerStats, t0),
+      /** Subscription accounts behind the engines (Claude, Codex, Cursor, manual entries) and the monthly spend caps. */
+      accounts: r.accounts?.list() ?? [],
+      spend: buildSpendReport(r.accounts?.list() ?? [], readLimits(cfg.home), t0),
       providers: r.registry.list().map((p) => ({ ...p, stats: summarizeStats(store.state.providerStats?.[p.id], t0), spendEstimate: estimateSpend(p, store.state.providerStats?.[p.id], t0) })),
       pluginErrors: r.registry.loadErrors,
       activity: r.log.ring.slice(-120),
@@ -351,6 +363,14 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const repo = r.repos.find((x) => x.name === name);
         if (!repo) throw new HttpError(404, 'no_project', `no project named "${name}"`);
         return json(res, 200, await projectDetail(repo));
+      }
+      if (path === '/api/branches') {
+        const name = url.searchParams.get('repo') ?? '';
+        const repo = r.repos.find((x) => x.name === name);
+        if (!repo) throw new HttpError(404, 'no_project', `no project named "${name}"`);
+        const limit = Math.min(1000, Math.max(20, Number(url.searchParams.get('limit')) || 200));
+        const v = await branchesView(repo, store.state.tasks, r.log.ring, limit);
+        return json(res, 200, url.searchParams.get('since') === v.sig ? { sig: v.sig, same: true } : v);
       }
       if (path === '/api/repos/status') {
         const list = await Promise.all(r.repos.map((x) => projectStatus(x)));
@@ -538,6 +558,26 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const switches = r.setProjectSwitch(name, key, b.on);
         push();
         return json(res, 200, { repo: name, switches });
+      }
+      if (path === '/api/orchestrate') {
+        const { decisions, suggested } = await r.orchestrate();
+        push();
+        return json(res, 200, { decisions, suggested });
+      }
+      if (path === '/api/accounts/refresh') {
+        await r.accounts?.poll();
+        push();
+        return json(res, 200, { accounts: r.accounts?.list() ?? [] });
+      }
+      if (path === '/api/limits') {
+        const caps = b.monthlyUsd;
+        if (!caps || typeof caps !== 'object' || Array.isArray(caps) || Object.values(caps).some((v) => typeof v !== 'number' || !Number.isFinite(v) || v < 0)) throw new HttpError(400, 'bad_limits', 'monthlyUsd must map provider names (or "total") to amounts in USD, e.g. {"total": 100, "claude": 50}');
+        if (b.warnPercent !== undefined && (typeof b.warnPercent !== 'number' || b.warnPercent <= 0 || b.warnPercent > 100)) throw new HttpError(400, 'bad_limits', 'warnPercent must be between 1 and 100');
+        const limits = parseLimits({ monthlyUsd: caps, warnPercent: b.warnPercent ?? readLimits(cfg.home).warnPercent });
+        writeLimits(cfg.home, limits);
+        r.log.add('info', `spend caps set: ${Object.entries(limits.monthlyUsd).map(([k, v]) => `${k} $${v}`).join(', ') || 'none'}`);
+        push();
+        return json(res, 200, limits);
       }
       if (path === '/api/scout') {
         store.mutate((s) => void (s.scouting = !!b.on));

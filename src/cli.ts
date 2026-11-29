@@ -2,6 +2,7 @@
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Accounts, signIn } from './accounts.ts';
 import { CodeIndex } from './codeindex.ts';
 import { loadConfig, loadEnv } from './config.ts';
 import { discoverRepos } from './discover.ts';
@@ -45,6 +46,7 @@ Commands:
   retry <id>             Queue a blocked or cancelled task again
   priority <id> <1|2|3>  Set a task's priority: 1 high, 2 normal, 3 low (not for running or finished tasks)
   search "<query>"      Search the local code index (indexes first if needed); --repo <name> limits it to one repo
+  signin <claude|codex>  Sign in to a Claude or ChatGPT account in the browser so its usage is tracked (saved in data/tokens.json)
   mcp                    Serve the code search tools over MCP (stdio); the claude and codex engines start this themselves
   doctor                 Check node, git, gh, engines, providers, plugins and repo roots, then exit
 
@@ -79,7 +81,14 @@ async function boot() {
   const registry = new Registry(cfg.home, cfg.disabledProviders);
   registry.onStat = (id, stat) => store.recordStat(id, stat);
   const runner = new Runner(cfg, store, log, registry);
+  runner.accounts = new Accounts({ home: cfg.home, onChange: () => store.emit('change') });
   return { cfg, store, log, registry, runner };
+}
+
+/** Best effort: the URL is printed too, so a failure here only means opening it by hand. */
+function openBrowser(url: string) {
+  const [cmd, args] = process.platform === 'win32' ? ['cmd', ['/c', 'start', '""', url.replace(/&/g, '^&')]] : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+  void run(cmd as string, args as string[], { timeoutMs: 10_000 }).catch(() => {});
 }
 
 async function api(path: string, body?: unknown) {
@@ -180,6 +189,17 @@ console.log('Dashboard started at http://127.0.0.1:4790');
       const out = await localTools({ index, repos: () => repos }).find((t) => t.name === 'search_code')!.run({ query: q, ...(repo ? { repo } : {}) });
       console.log(out);
       index.close();
+      return;
+    }
+    case 'signin': {
+      const provider = rest[0];
+      if (provider !== 'claude' && provider !== 'codex') return usageError('sign in to which account?', 'autobots signin claude|codex');
+      const { cfg } = await boot();
+      const slot = await signIn(provider, cfg.home, (url) => {
+        console.log(`Open this page to sign in, then come back here:\n\n  ${url}\n`);
+        openBrowser(url);
+      });
+      console.log(`Signed in. Saved as ${provider} account ${slot + 1} in ${join(cfg.home, 'tokens.json')}. The dashboard shows its usage within 5 minutes.`);
       return;
     }
     case 'doctor': {
