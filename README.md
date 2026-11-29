@@ -18,6 +18,10 @@ Then open http://127.0.0.1:4790.
 
 `npm run doctor` checks Node, git, gh, each engine, each provider key, plugin load errors, the configured roots and how many repos it found.
 
+### Windows: install the agent CLIs
+
+`setup.bat` (double-click it) runs `scripts/install-harnesses.ps1`, which finds or installs the coding-agent CLIs (Claude Code, Codex, Gemini CLI, Qwen Code, opencode, Aider), proves each one runs, then walks through the API keys for `.env` (paste a key, or just copy it in the browser and it is picked up from the clipboard) and signing in to each tool. It then runs `npm install` and the doctor. Safe to re-run. `setup.bat -Update` also upgrades installed tools, `setup.bat -Check` only reports, and `powershell -File scripts\install-harnesses.ps1 -Only claude,codex` limits it to some tools.
+
 ## npm scripts
 
 | script | runs | what it does |
