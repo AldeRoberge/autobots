@@ -236,6 +236,34 @@ An engine runs a task in a worktree. Order is `engines.order` (default `claude`,
 }
 ```
 
+## AI accounts and spend caps
+
+The **Providers** tab shows the subscription accounts behind the engines, each window as a bar of what is used ("5-hour", "7-day", "Weekly", "Billing cycle"), polled every 5 minutes:
+
+| account | where autobots reads it | label |
+| --- | --- | --- |
+| Claude | the token the `claude` CLI saved (`~/.claude/.credentials.json`), and any account added with `node src/cli.ts signin claude` | `cli` / `api` |
+| Codex (ChatGPT) | the token the `codex` CLI saved (`~/.codex/auth.json`), and any account added with `node src/cli.ts signin codex` | `cli` / `api` |
+| Cursor | the Cookie header of a signed-in cursor.com request, in `CURSOR_COOKIE` (`.env`) | `scraped` |
+| Antigravity, or anything else | entered by hand in `data/manual.json` | `manual` |
+
+The CLI tokens are only read, and only while they are valid: autobots never refreshes them, because a refresh would rotate the CLI's own token. Accounts added with `signin` are saved in `data/tokens.json` and refreshed by autobots. The hosted copy shows the provider name instead of an account's email.
+
+```json
+[{ "id": "antigravity", "label": "Antigravity", "plan": "Pro", "updatedAt": "2026-11-21T10:00:00Z", "spendUsd": 20,
+   "windows": [{ "label": "Weekly", "usedPercent": 40, "resetsAt": "2026-11-25T00:00:00Z" }] }]
+```
+
+**Pausing at 100%.** The `claude` engine follows Claude accounts, `codex` follows Codex and OpenAI ones. When every account of an engine with numbers is at 100% of a window, the engine is paused until the earliest of those windows resets, and tasks go to the next engine. At 90% or more it is "close to its limit": it still runs, but only when no other engine is free. Accounts with errors or stale manual numbers are not counted; with none left, the engine runs and its own error says if it is out.
+
+**Monthly spend caps.** "Set a cap" on the Providers tab (or `POST /api/limits`) writes `data/limits.json`:
+
+```json
+{ "monthlyUsd": { "total": 100, "claude": 50, "codex": 30 }, "warnPercent": 80 }
+```
+
+Spend this month comes from `spendUsd` on accounts that report one (today: `data/manual.json`, counted only when its `updatedAt` is in the current UTC month). A reached cap pauses the engines it covers (`claude`, `codex`, and any custom engine named in a cap; `total` covers all of them) until the first of next month. A cap with no figure shows "spend unknown" and never blocks work. Free engines (`api`, `bionic`, `lmlink`) are never capped.
+
 ## Configuration: `data/config.json`
 
 Optional. Every field has a default; bad values fall back to the default. `data/` is gitignored. Set `AUTOBOTS_HOME` to use another directory, or pass `--home`.
@@ -400,6 +428,7 @@ Run from the project root, using `node src/cli.ts` (or the npm scripts where one
 | `node src/cli.ts goal "<text>"` | plan a goal across all repos |
 | `node src/cli.ts tasks [--all]` | list open tasks, or all of them |
 | `node src/cli.ts search "<query>" [--repo <name>]` | search the local code index (indexes first if needed) |
+| `node src/cli.ts signin claude\|codex` | sign in to a Claude or ChatGPT account in the browser so its usage is tracked (saved in `data/tokens.json`) |
 | `node src/cli.ts mcp [--home <dir>]` | serve the code search tools over MCP on stdio (engines start this themselves) |
 
 ## HTTP API
@@ -429,6 +458,8 @@ Served on `cfg.host:cfg.port`. Routes marked *token* need the token (bearer head
 | POST | `/api/ideas/:id/veto` | | veto an idea; cancels its open task. Returns `{ task: "cancelled" \| "kept" \| "none" }` (token) |
 | POST | `/api/ideas/:id/restore` | | undo a veto; puts back a task it cancelled. Returns `{ task: "restored" \| "none" }` (token) |
 | POST | `/api/providers/:id/probe` | | check one provider now (token) |
+| POST | `/api/accounts/refresh` | | read every AI account's usage now; returns `{ accounts }` (token) |
+| POST | `/api/limits` | `{ "monthlyUsd": { "total"?, "<provider>"?: usd }, "warnPercent"? }` | replace the monthly spend caps (token) |
 
 Errors return `{ "error": { "code", "message" } }`.
 

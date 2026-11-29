@@ -1262,6 +1262,7 @@ function engineRow(e) {
     h('div', { class: 'prow-b' },
       h('div', { class: 'meta' }, ENGINE_ABOUT[e.name] || 'Plugin engine.'),
       e.holdUntil ? h('div', { class: 'meta' }, 'Back ', when(e.holdUntil)) : null,
+      e.quota?.state === 'low' ? h('div', { class: 'meta s-active' }, 'Close to its limit: ', e.quota.reason, '. Other engines go first while one has room.') : null,
       h('div', { class: 'meta' }, `${runs.length} attempt${runs.length === 1 ? '' : 's'} on record · ${week.length} this week (${ok} delivered, ${bad} failed)`, runs[0] ? [' · last used ', when(runs[0].a.startedAt)] : ''),
       repos.length ? h('div', { class: 'meta' }, 'Preferred by: ', repos.join(', ')) : null,
       runs.length ? h('div', { style: 'margin-top:6px' }, runs.slice(0, 6).map(({ t, a }) => h('div', { class: 'row click', style: 'padding:4px 0;border:0', onclick: () => openTask(t.id) },
@@ -1315,9 +1316,99 @@ function spendBar(p) {
     h('span', { class: 'muted sm spend-t' }, text));
 }
 
+// ───────── AI accounts and spend caps ─────────
+const ACCOUNT_ICONS = { claude: '✳️', codex: '🌀', openai: '🌀', cursor: '🖱️', antigravity: '🪐' };
+const SOURCE_NOTE = {
+  cli: 'Read from the token the CLI saved on this computer (never refreshed by autobots).',
+  api: 'Signed in with "node src/cli.ts signin".',
+  scraped: 'Read from cursor.com with the cookie in CURSOR_COOKIE.',
+  manual: 'Entered by hand in data/manual.json.',
+};
+// One usage window ("5-hour", "7-day"…) as a bar of what is used: green, amber from 75%, red from 90%.
+function windowBar(w) {
+  const used = w.usedPercent;
+  const fresh = w.resetsAt && w.resetsAt <= Date.now();
+  const cls = used == null ? '' : used >= 90 ? 'low' : used >= 75 ? 'mid' : '';
+  return h('div', { class: 'spend', style: 'padding-left:0' },
+    h('span', { class: 'muted sm', style: 'min-width:86px' }, w.label),
+    h('div', { class: `bar${used == null ? ' unk' : ''}` }, h('i', { class: cls, style: `width:${used ?? 0}%` })),
+    h('span', { class: 'muted sm spend-t' }, used == null ? 'not reported' : `${Math.round(used)}% used`, w.resetsAt ? [' · ', fresh ? 'reset since' : ['resets ', when(w.resetsAt, 'in')]] : null));
+}
+function accountCard(a) {
+  const st = a.status === 'ok' ? (a.stale ? 'unchecked' : 'ok') : a.status === 'auth-required' ? 'no-key' : 'error';
+  return h('div', { class: 'box', style: 'padding:10px 12px' },
+    h('div', { class: 'row', style: 'border:0;padding:0 0 6px;gap:8px' },
+      h('span', { class: `dot ${st}`, style: 'margin:0' }),
+      h('span', { 'aria-hidden': 'true' }, ACCOUNT_ICONS[a.provider] || '🔑'),
+      h('b', { class: 'grow' }, a.label),
+      a.plan ? h('span', { class: 'label' }, a.plan) : null,
+      h('span', { class: 'label', title: SOURCE_NOTE[a.source] || '' }, a.source)),
+    a.error ? h('div', { class: 'meta s-failed' }, a.error) : null,
+    a.stale ? h('div', { class: 'meta' }, 'Out of date: a window has reset since this was entered.') : null,
+    a.windows.length ? a.windows.map(windowBar) : h('div', { class: 'meta' }, 'No usage numbers yet.'),
+    h('div', { class: 'meta' }, a.fetchedAt ? ['Updated ', when(a.fetchedAt)] : 'Not read yet', a.spendUsd != null ? ` · $${a.spendUsd.toFixed(2)} spent this month` : ''));
+}
+function accountsSection() {
+  const accts = S.accounts || [];
+  const wrap = h('div', null,
+    h('h2', null, 'AI accounts', h('span', { class: 'muted sm' }, 'subscription usage; an engine pauses when its account is at 100%'),
+      S.hosted ? null : h('button', { class: 'btn sm', style: 'margin-left:auto', onclick: () => api('/api/accounts/refresh', {}).then(() => toast('Usage refreshed')).catch((e) => toast(e.message, true)) }, 'Refresh')));
+  wrap.append(accts.length
+    ? h('div', { class: 'grid2' }, accts.map(accountCard))
+    : h('div', { class: 'box meta', style: 'padding:12px;display:block' },
+      'No accounts found. Autobots reads the token the claude and codex CLIs save after you sign in to them. To watch other accounts, run ',
+      h('code', null, 'node src/cli.ts signin claude'), ' (or ', h('code', null, 'codex'), '), set ', h('code', null, 'CURSOR_COOKIE'), ' in .env, or list accounts in ', h('code', null, 'data/manual.json'), '.'));
+  wrap.append(spendSection());
+  return wrap;
+}
+function spendSection() {
+  const sp = S.spend;
+  if (!sp) return null;
+  const month = new Date(sp.periodStart).toLocaleDateString([], { month: 'long', timeZone: 'UTC' });
+  const box = h('div', { class: 'box', style: 'padding:10px 12px;margin-top:8px' },
+    h('div', { class: 'row', style: 'border:0;padding:0 0 6px' }, h('b', { class: 'grow' }, `Monthly spend caps · ${month}`),
+      S.hosted ? null : h('button', { class: 'btn sm', onclick: editCaps }, sp.budgets.length ? 'Edit caps' : 'Set a cap')),
+    sp.budgets.length
+      ? sp.budgets.map((b) => h('div', { class: 'spend', style: 'padding-left:0', title: b.note || '' },
+        h('span', { class: 'muted sm', style: 'min-width:86px' }, b.key === 'total' ? 'All' : cap(b.key)),
+        h('div', { class: `bar${b.percent == null ? ' unk' : ''}` }, h('i', { class: b.state === 'over' ? 'low' : b.state === 'warn' ? 'mid' : '', style: `width:${Math.min(100, b.percent ?? 0)}%` })),
+        h('span', { class: `sm spend-t ${b.state === 'over' ? 's-failed' : 'muted'}` },
+          b.spentUsd == null ? `cap $${b.limitUsd} · spend unknown` : `$${b.spentUsd.toFixed(2)} of $${b.limitUsd}`, b.state === 'over' ? ' · reached: engines paused until next month' : b.state === 'warn' ? ' · close to the cap' : '', b.note ? ` · ${b.note}` : '')))
+      : h('div', { class: 'meta' }, 'No cap set. A cap pauses the Claude or Codex engine once that month\'s spend reaches it. Spend comes from spendUsd in data/manual.json.'));
+  return box;
+}
+function editCaps() {
+  let d = $('#capsdlg');
+  if (!d) document.body.append((d = h('dialog', { id: 'capsdlg', 'aria-label': 'Monthly spend caps' })));
+  const cur = S.spend.limits;
+  const keys = [...new Set(['total', 'claude', 'codex', ...Object.keys(cur.monthlyUsd)])];
+  const inputs = keys.map((k) => [k, h('input', { type: 'number', min: '0', step: '1', value: cur.monthlyUsd[k] ?? '', placeholder: 'no cap', style: 'width:110px' })]);
+  const warn = h('input', { type: 'number', min: '1', max: '100', value: cur.warnPercent, style: 'width:110px' });
+  const save = async (e) => {
+    e.preventDefault();
+    const monthlyUsd = {};
+    for (const [k, i] of inputs) if (i.value !== '') monthlyUsd[k] = Number(i.value);
+    try {
+      await api('/api/limits', { monthlyUsd, warnPercent: Number(warn.value) });
+      d.close();
+      toast('Spend caps saved');
+    } catch (x) {
+      toast(x.message, true);
+    }
+  };
+  d.replaceChildren(h('form', { onsubmit: save },
+    h('b', { style: 'font-size:16px' }, 'Monthly spend caps (USD)'),
+    h('div', { class: 'meta' }, 'Leave a box empty for no cap. When a cap is reached, the engines that use it pause until the month ends.'),
+    inputs.map(([k, i]) => h('label', null, k === 'total' ? 'All providers together' : cap(k), i)),
+    h('label', null, 'Warn at (% of a cap)', warn),
+    h('div', { style: 'display:flex;gap:8px;justify-content:flex-end' }, h('button', { type: 'button', class: 'btn', onclick: () => d.close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit' }, 'Save'))));
+  d.showModal();
+}
+
 function providersView() {
   const frag = h('div', null);
   for (const e of S.pluginErrors) frag.append(h('div', { class: 'bn', style: 'border-radius:6px;margin-bottom:8px' }, `Plugin ${e.file} failed to load: ${e.message}`));
+  frag.append(accountsSection());
   frag.append(h('h2', null, 'Engines', h('span', { class: 'muted sm' }, 'who can do the work')));
   frag.append(h('div', { class: 'stack' }, S.engines.map(engineRow)));
   const PSTATE = { ok: 'Working', error: 'Failing', 'no-key': 'No key', disabled: 'Disabled' };

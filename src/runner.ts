@@ -1,5 +1,6 @@
 import { appendFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { ENGINE_ACCOUNTS, engineQuota, type Accounts, type Quota } from './accounts.ts';
 import { attempt, type AttemptResult } from './attempt.ts';
 import { Council } from './brain.ts';
 import { ciStatus, failedLog } from './ci.ts';
@@ -16,6 +17,7 @@ import type { Log, Store } from './store.ts';
 import type { Deliver, Deploy, DeployConfig, Idea, ProjectSwitch, Repo, Source, Task } from './types.ts';
 import { PROJECT_SWITCHES, hash, newId, now, oneLine, projectOn, repoRank, sortByOrder } from './util.ts';
 import { unlinkModules } from './verify.ts';
+import { budgetFor, buildSpendReport, nextMonthUtc, readLimits } from './spend.ts';
 
 /** Shown on a queued task while its project has "Run tasks" off. */
 export const PROJECT_PAUSED = 'waiting: this project is paused';
@@ -66,6 +68,8 @@ export class Runner {
   private timer?: NodeJS.Timeout;
   private locks = new Map<string, Promise<unknown>>();
   private stopping = false;
+  /** Usage of the accounts behind the CLI engines; set by the CLI before start(). Without it every engine has quota. */
+  accounts: Accounts | null = null;
   /** Local code search index over every repo; opened by start(), null until then. */
   index: CodeIndex | null = null;
   private indexTimer?: NodeJS.Timeout;
@@ -120,6 +124,7 @@ export class Runner {
       void this.registry.probe();
       this.startIndex();
       setInterval(() => void this.registry.probe(), 5 * MIN).unref();
+      this.accounts?.start();
       this.timer = setInterval(() => void this.tick(), this.cfg.pollMs);
       void this.tick();
     });
@@ -128,6 +133,7 @@ export class Runner {
   async stop() {
     this.stopping = true;
     clearInterval(this.timer);
+    this.accounts?.stop();
     clearInterval(this.indexTimer);
     this.indexAc.abort();
     for (const r of this.running.values()) r.ac.abort('shutdown');
@@ -455,6 +461,22 @@ export class Runner {
     return task.engine ? [task.engine, ...base.filter((e) => e !== task.engine)] : base;
   }
 
+  /**
+   * How much an engine may still spend: its accounts' usage windows and the monthly caps in limits.json.
+   * Only engines that cost money are capped (claude, codex, and any engine named in a cap); free engines are always "ok".
+   */
+  quota(engine: string): Quota {
+    const accounts = this.accounts?.list() ?? [];
+    const limits = readLimits(this.cfg.home);
+    const q = engineQuota(engine, accounts);
+    if (!ENGINE_ACCOUNTS[engine] && limits.monthlyUsd[engine] == null) return q;
+    const b = budgetFor(buildSpendReport(accounts, limits), [engine, ...(ENGINE_ACCOUNTS[engine] ?? [])]);
+    const name = b?.key === 'total' ? 'total monthly' : `${b?.key} monthly`;
+    if (b?.state === 'over') return { state: 'exhausted', reason: `${name} spend cap of $${b.limitUsd} reached ($${b.spentUsd} spent)`, until: nextMonthUtc(now()) };
+    if (q.state === 'ok' && b?.state === 'warn') return { state: 'low', reason: `${b.percent}% of the ${name} spend cap used` };
+    return q;
+  }
+
   /** What each engine can do right now, for the UI. */
   engineStatus() {
     const hold = this.store.state.engineHold;
@@ -462,7 +484,16 @@ export class Runner {
       const why = e.unavailable();
       const h = hold[e.name];
       const held = h && h.until > now() ? h : undefined;
-      return { name: e.name, ready: !why && !held, reason: why ?? (held ? `paused: ${held.reason}` : null), holdUntil: held?.until ?? null, fails: this.store.state.engineFails[e.name] ?? 0 };
+      const q = this.quota(e.name);
+      const out = q.state === 'exhausted' ? q : undefined;
+      return {
+        name: e.name,
+        ready: !why && !held && !out,
+        reason: why ?? (held ? `paused: ${held.reason}` : out ? `paused: ${out.reason}` : null),
+        holdUntil: held?.until ?? out?.until ?? null,
+        fails: this.store.state.engineFails[e.name] ?? 0,
+        quota: q,
+      };
     });
   }
 
@@ -493,6 +524,7 @@ export class Runner {
   private pick(task: Task, repo: Repo): { engine: Engine } | { wait: string } {
     const hold = this.store.state.engineHold;
     const why: string[] = [];
+    let low: Engine | undefined;
     for (const name of this.engineOrder(task, repo)) {
       const e = this.engines.get(name);
       if (!e) continue;
@@ -506,8 +538,19 @@ export class Runner {
         why.push(`${name}: ${h.reason}`);
         continue;
       }
+      const q = this.quota(name);
+      if (q.state === 'exhausted') {
+        why.push(`${name}: ${q.reason}`);
+        continue;
+      }
+      // An engine close to its limit is kept as a fallback: one with room to spare goes first.
+      if (q.state === 'low') {
+        low ??= e;
+        continue;
+      }
       return { engine: e };
     }
+    if (low) return { engine: low };
     return { wait: why.length ? `waiting for an engine (${why.join('; ')})` : 'no engine configured' };
   }
 
