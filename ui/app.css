@@ -572,3 +572,95 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
   .row-acts { flex: 1 1 0; min-width: 0; margin-left: 26px; justify-content: flex-start; }
 }
 .ideas-off { margin: 0 0 12px; }
+
+/* ───────── your team: you → orchestrators (one per computer) → agents ───────── */
+.s-attn { color: var(--attn); }
+.av { width: 36px; height: 36px; border-radius: 50%; display: inline-grid; place-items: center; flex: none; background: var(--subtle); border: 1px solid var(--border); position: relative; color: var(--muted); }
+.av > i { font-style: normal; font-size: 17px; line-height: 1; }
+.av .ring { position: absolute; inset: -3px; border-radius: 50%; border: 2px solid transparent; border-top-color: var(--success); border-right-color: var(--success); animation: spin 1.2s linear infinite; }
+.av.pc { border-radius: 10px; color: var(--fg); }
+.av.pc.busy { color: var(--success); border-color: color-mix(in srgb, var(--success) 45%, var(--border)); }
+.av.pc.paused { color: var(--attn); } .av.pc.off { color: var(--danger); opacity: .8; }
+.av.scout { color: var(--done); }
+.you-av { background: var(--accent-bg); color: var(--accent); border-color: transparent; }
+.you { display: flex; gap: 12px; align-items: center; padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--subtle); }
+.you-t { font-weight: 600; font-size: 15px; }
+.you-k { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.kchip { border: 1px solid var(--border); background: var(--bg); border-radius: 999px; padding: 2px 10px; font-size: 12px; cursor: pointer; color: var(--muted); }
+.kchip b { color: var(--fg); } .kchip.attn { border-color: color-mix(in srgb, var(--danger) 50%, transparent); } .kchip.attn b { color: var(--danger); }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; padding: 2px; background: var(--subtle); margin: 14px 0 4px; }
+.seg-b { border: 0; background: transparent; padding: 5px 14px; border-radius: 6px; cursor: pointer; color: var(--muted); font-weight: 500; }
+.seg-b.on { background: var(--bg); color: var(--fg); box-shadow: 0 1px 2px #0003; }
+.team > .orch { margin-top: 12px; }
+.orch { display: block; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); overflow: hidden; color: inherit; }
+a.orch:hover, a.orch-h:hover { text-decoration: none; background: var(--subtle); }
+.orch-h { display: flex; gap: 12px; align-items: center; padding: 12px 14px; color: inherit; }
+.orch-n { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.orch-h .dot { margin: 0; }
+.orch-say { padding: 0 14px 12px 62px; font-size: 13px; color: var(--muted); margin-top: -6px; }
+.orch-empty { padding: 0 14px 12px 62px; }
+.orchs { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); margin-bottom: 20px; }
+.orch-title .ico svg { width: 16px; height: 16px; display: block; }
+/* Agents hang off their orchestrator like branches of a tree. */
+.tree-l { margin: 0 14px 12px 31px; border-left: 2px solid var(--border-m); }
+.tree-l > .agent { position: relative; padding-left: 18px; }
+.tree-l > .agent::before { content: ""; position: absolute; left: 0; top: 28px; width: 12px; border-top: 2px solid var(--border-m); }
+.agent { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; }
+.box.agents > .agent { padding: 10px 14px; }
+.agent.click { cursor: pointer; border-radius: 8px; } .agent.click:hover { background: var(--subtle); }
+.agent-h { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.agent-t { font-weight: 600; overflow-wrap: anywhere; margin-top: 1px; }
+.agent-m { display: flex; gap: 4px 10px; align-items: center; flex-wrap: wrap; margin-top: 2px; }
+.agent-m .ico, .on-pc .ico { vertical-align: -2px; }
+.brch { display: inline-flex; gap: 4px; align-items: center; font-family: var(--mono); font-size: 12px; background: var(--accent-bg); color: var(--accent); border-radius: 6px; padding: 0 6px; max-width: 100%; }
+.brch > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar.thin { height: 4px; margin-top: 6px; max-width: 260px; } .bar.thin i { background: var(--success); }
+.reports { border-top: 1px solid var(--border-m); }
+.reports > summary { list-style: none; cursor: pointer; padding: 10px 14px; display: flex; gap: 8px; align-items: center; font-weight: 600; font-size: 13px; }
+.reports > summary::-webkit-details-marker { display: none; }
+.reports[open] > summary .chev { transform: rotate(90deg); }
+.report { display: flex; gap: 10px; align-items: flex-start; padding: 8px 14px; border-top: 1px solid var(--border-m); }
+.report.click { cursor: pointer; } .report.click:hover { background: var(--subtle); }
+.report > span:first-child { margin-top: 3px; }
+
+/* project page, like a repository page */
+.back { display: inline-block; margin-bottom: 8px; font-size: 14px; }
+.pp-h { display: flex; gap: 12px; align-items: center; }
+.pp-h h1 { font-size: 22px; margin: 0; overflow-wrap: anywhere; line-height: 1.25; }
+.pp-tags { display: flex; gap: 6px; flex-wrap: wrap; margin: 12px 0 16px; align-items: center; }
+.lis > .li, .sheet .li { display: flex; gap: 12px; align-items: center; width: 100%; padding: 12px 14px; background: transparent; border: 0; text-align: left; cursor: pointer; color: var(--fg); font: inherit; min-height: 48px; }
+.lis > .li:hover, .sheet .li:hover { background: var(--subtle); text-decoration: none; }
+.li-i { width: 28px; height: 28px; border-radius: 8px; display: inline-grid; place-items: center; background: var(--subtle); border: 1px solid var(--border-m); flex: none; }
+.li-i .ico svg { width: 16px; height: 16px; display: block; }
+.btn.wide { width: 100%; justify-content: center; margin-top: 12px; min-height: 42px; }
+.proj-cards .li b { overflow-wrap: anywhere; }
+.phone-only { display: none; }
+
+/* phone tab bar and the More sheet */
+.tabbar { display: none; }
+.sheet { display: none; }
+@media (max-width: 760px) {
+  .phone-only { display: block; margin-bottom: 24px; }
+  .nav { display: none; }
+  .hdr-in { flex-wrap: nowrap; }
+  #theme { display: none; }
+  .tabbar { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; background: color-mix(in srgb, var(--subtle) 92%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-top: 1px solid var(--border); padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); }
+  .tabbar > a, .tabbar > button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0 4px; color: var(--muted); font-size: 11px; font-weight: 500; background: none; border: 0; cursor: pointer; position: relative; border-radius: 10px; min-height: 50px; }
+  .tabbar > a:hover { text-decoration: none; }
+  .tabbar .ico svg { width: 22px; height: 22px; display: block; }
+  .tabbar [aria-current="page"] { color: var(--accent); }
+  .tb-n { position: absolute; top: 2px; left: calc(50% + 6px); font-style: normal; font-size: 10px; line-height: 16px; min-width: 16px; padding: 0 4px; border-radius: 8px; background: var(--success); color: #fff; font-weight: 700; }
+  .tb-n.attn { background: var(--danger); }
+  .sheet.on { display: block; position: fixed; inset: 0; z-index: 70; }
+  .sheet-bg { position: absolute; inset: 0; background: #010409a0; }
+  .sheet-in { position: absolute; left: 0; right: 0; bottom: 0; background: var(--bg); border-radius: 16px 16px 0 0; border-top: 1px solid var(--border); padding: 6px 0 calc(12px + env(safe-area-inset-bottom)); animation: up .18s ease; }
+  .sheet-in > .li + .li { border-top: 1px solid var(--border-m); }
+  .grab { width: 36px; height: 4px; border-radius: 2px; background: var(--border); margin: 4px auto 8px; }
+  @keyframes up { from { transform: translateY(100%); } }
+  .toasts { bottom: calc(80px + env(safe-area-inset-bottom)); }
+  .wrap { padding-bottom: calc(110px + env(safe-area-inset-bottom)); }
+  .orchs { grid-template-columns: 1fr; }
+  .orch-say, .orch-empty { padding-left: 14px; margin-top: -4px; }
+  .tree-l { margin-left: 20px; }
+}
+@media (prefers-reduced-motion: reduce) { .av .ring, .sheet-in { animation: none; } }

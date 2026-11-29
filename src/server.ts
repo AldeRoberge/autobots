@@ -36,16 +36,58 @@ interface PeerInfo {
   error?: string;
   data?: Summary;
 }
+/**
+ * One agent at work under a computer's orchestrator (its runner): a coding engine on a task, in that task's own
+ * worktree and branch. Every field after `phase` is optional so summaries from older peers still read.
+ */
+interface AgentSummary {
+  id: string;
+  title: string;
+  repo: string;
+  phase?: string;
+  /** Engine running the attempt, e.g. "claude". */
+  engine?: string;
+  /** The worktree branch the agent commits to, e.g. "autobots/t-12". */
+  branch?: string;
+  /** The project's default branch the work starts from and lands on. */
+  base?: string;
+  attempt?: number;
+  startedAt?: number;
+  /** Label of the stage running now ("Run engine", "Repo checks", ...). */
+  step?: string;
+  /** Stages finished and total, for a progress bar. */
+  done?: number;
+  steps?: number;
+  source?: string;
+}
+/** What an orchestrator reports up: work that ended recently, and work that is stuck on you. */
+interface ReportItem {
+  id: string;
+  title: string;
+  repo: string;
+  status: string;
+  at: number;
+  note?: string;
+  branch?: string;
+  how?: string;
+  prUrl?: string;
+}
 interface Summary {
   name: string;
   tickAt: number;
   startedAt: number;
   paused: boolean;
-  running: { id: string; title: string; repo: string; phase?: string }[];
+  running: AgentSummary[];
   queued: number;
   blocked: number;
   delivered24h: number;
   repos: number;
+  /** Scout agents (the idea council), only while a pass is running. */
+  scouts?: { repo: string; stage: string; since: number; agents: { name: string; state: string; doing: string; since: number; provider?: string }[] };
+  /** Blocked tasks, newest first (at most 5). */
+  needsYou?: ReportItem[];
+  /** Tasks that finished in the last 24 hours, newest first (at most 6). */
+  reports?: ReportItem[];
 }
 
 export function startServer(r: Runner): Promise<{ server: Server; port: number; close: () => Promise<void> }> {
@@ -56,17 +98,57 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
   const clients = new Set<ServerResponse>();
   const fails = new Map<string, { n: number; at: number }>();
 
+  const agentOf = (t: Task): AgentSummary => {
+    const a = t.attempts.at(-1);
+    const steps = a?.steps ?? [];
+    const cur = steps.find((x) => x.state === 'running' && !x.sub) ?? steps.find((x) => x.state === 'running');
+    const repo = r.repos.find((x) => x.name === t.repo);
+    return {
+      id: t.id,
+      title: t.title,
+      repo: t.repo,
+      ...(t.phase ? { phase: t.phase } : {}),
+      ...(a ? { engine: a.engine, attempt: a.n, startedAt: a.startedAt, branch: a.branch || `autobots/${t.id}` } : {}),
+      ...(repo ? { base: repo.defaultBranch } : {}),
+      ...(cur ? { step: cur.label } : {}),
+      ...(steps.length ? { done: steps.filter((x) => !x.sub && ['done', 'skipped'].includes(x.state)).length, steps: steps.filter((x) => !x.sub).length } : {}),
+      source: t.source,
+    };
+  };
+  const reportOf = (t: Task): ReportItem => {
+    const a = [...t.attempts].reverse().find((x) => x.outcome === 'delivered') ?? t.attempts.at(-1);
+    const note = t.note || a?.reason;
+    return {
+      id: t.id,
+      title: t.title,
+      repo: t.repo,
+      status: t.merged ? 'merged' : t.status,
+      at: t.updated,
+      ...(note ? { note: oneLine(note, 140) } : {}),
+      ...(a?.branch ? { branch: a.branch } : {}),
+      ...(a?.delivered ? { how: a.delivered } : {}),
+      ...(a?.prUrl ? { prUrl: a.prUrl } : {}),
+    };
+  };
+  const scoutsOf = (): Pick<Summary, 'scouts'> => {
+    const sc = r.council.live();
+    if (!sc.repo) return {};
+    return { scouts: { repo: sc.repo, stage: sc.stage, since: sc.since, agents: sc.agents.map((x) => ({ name: x.name, state: x.state, doing: oneLine(x.doing, 120), since: x.since, ...(x.provider ? { provider: x.provider } : {}) })) } };
+  };
   const delivered = (since: number) => store.state.tasks.filter((t) => t.status === 'delivered' && t.updated > since).length;
   const summary = (): Summary => ({
     name: cfg.name,
     tickAt: r.lastTickAt,
     startedAt: r.startedAt,
     paused: store.state.paused,
-    running: store.state.tasks.filter((t) => t.status === 'running').map((t) => ({ id: t.id, title: t.title, repo: t.repo, ...(t.phase ? { phase: t.phase } : {}) })),
+    running: store.state.tasks.filter((t) => t.status === 'running').map(agentOf),
     queued: store.state.tasks.filter((t) => t.status === 'queued').length,
     blocked: store.state.tasks.filter((t) => t.status === 'blocked').length,
     delivered24h: delivered(now() - DAY),
     repos: r.repos.length,
+    ...scoutsOf(),
+    needsYou: store.state.tasks.filter((t) => t.status === 'blocked').sort((a, b) => b.updated - a.updated).slice(0, 5).map(reportOf),
+    reports: store.state.tasks.filter((t) => (t.status === 'delivered' || t.status === 'cancelled') && t.updated > now() - DAY).sort((a, b) => b.updated - a.updated).slice(0, 6).map(reportOf),
   });
 
   const rollup = (g: Goal) => {

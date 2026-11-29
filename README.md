@@ -63,6 +63,15 @@ A goal is one request for all repos. `POST /api/goals` (or `node src/cli.ts goal
 
 The API accepts the request. The bundled `ui/index.html` does not yet include a chat box, so for now use the CLI or the API.
 
+## Agents and orchestrators
+
+Each computer running autobots is an **orchestrator**: its runner hands tasks to **agents** (a coding engine working on one task, in that task's own worktree and `autobots/<taskId>` branch) and, while a scouting pass runs, to scout agents. Every orchestrator reports up to you in its `/api/summary`: each agent's project, engine, branch, the default branch it lands on, the stage it is in and how long it has run, plus what is blocked on you and what finished in the last 24 hours. Computers you add on the **Computers** tab share that summary, so one dashboard (and the hosted copy at alderoberge.com/autobots, which only the publishing computer pushes) shows the whole team.
+
+- **Overview** starts with one report card per computer.
+- **Agents** shows you, then each orchestrator, then the agents working under it, grouped by computer or by project. Tap an agent on the computer you are looking at to open its task.
+- **Project pages** (`#project/<name>`, opened by tapping any project name) show who is working there, what needs you, what is next and what landed.
+- On a phone the sections move to a bottom tab bar (Home, Agents, Projects, Tasks, More).
+
 ## Project priority
 
 The **Projects** tab lists every project autobots found. Drag a project by its handle, use the arrow buttons, or focus a handle and press ↑, ↓, Home or End to put the projects in the order you care about. The order is saved in `data/state.json` (`repoOrder`), so it is the same in every browser and survives restarts.
