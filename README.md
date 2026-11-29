@@ -264,6 +264,14 @@ The CLI tokens are only read, and only while they are valid: autobots never refr
 
 Spend this month comes from `spendUsd` on accounts that report one (today: `data/manual.json`, counted only when its `updatedAt` is in the current UTC month). A reached cap pauses the engines it covers (`claude`, `codex`, and any custom engine named in a cap; `total` covers all of them) until the first of next month. A cap with no figure shows "spend unknown" and never blocks work. Free engines (`api`, `bionic`, `lmlink`) are never capped.
 
+## Statistics
+
+The **Statistics** tab charts what this computer measured over the last 30 days (SVG, no chart library):
+
+- **Quality over 7-day windows**: the share of attempts that delivered a change, and of those delivered with the repo's checks passing. Each point covers that day and the 6 before it. Cancelled, interrupted and conflicted attempts are not counted.
+- **Tokens per day**: tokens sent and received by the built-in agent's providers. The claude and codex CLIs report no tokens, so they are not in it. The call log keeps the latest 500 calls per provider, so older days may be incomplete.
+- **Engines**: attempts, deliveries and average time per engine, ranked by the low end of a 95% Wilson interval, so 2 of 2 does not beat 90 of 100.
+
 ## Configuration: `data/config.json`
 
 Optional. Every field has a default; bad values fall back to the default. `data/` is gitignored. Set `AUTOBOTS_HOME` to use another directory, or pass `--home`.

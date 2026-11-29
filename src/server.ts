@@ -9,6 +9,7 @@ import { projectDetail, projectOp, projectStatus, type GitOp } from './projectst
 import type { Runner } from './runner.ts';
 import { STATS_CAP, summarizeStats } from './store.ts';
 import { estimateSpend } from './usage.ts';
+import { buildStats } from './stats.ts';
 import { buildSpendReport, parseLimits, readLimits, writeLimits } from './spend.ts';
 import { stageAverages } from './progress.ts';
 import { startPublisher } from './publish.ts';
@@ -109,6 +110,8 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       manualOrder: !!store.state.repoOrder?.length,
       repos: r.repos.map((x) => ({ ranked: !!store.state.repoOrder?.includes(x.name), name: x.name, defaultBranch: x.defaultBranch, deliver: r.deliverFor(x), github: x.github, hasOrigin: x.hasOrigin, remote: x.remote, preview: !!cfg.repos[x.name]?.preview, deploy: !!x.deploy, open: store.state.tasks.filter((t) => t.repo === x.name && ['inbox', 'queued', 'running'].includes(t.status)).length, switches: r.projectSwitches(x.name), locked: lockedSwitches(x) })),
       engines: r.engineStatus(),
+      /** The Statistics tab: quality over 7-day windows, tokens per day, engines ranked. */
+      charts: buildStats(store.state.tasks, store.state.providerStats, t0),
       /** Subscription accounts behind the engines (Claude, Codex, Cursor, manual entries) and the monthly spend caps. */
       accounts: r.accounts?.list() ?? [],
       spend: buildSpendReport(r.accounts?.list() ?? [], readLimits(cfg.home), t0),

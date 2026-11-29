@@ -106,12 +106,12 @@ export function parseCursorUsage(raw: unknown): { windows: WindowUsage[]; plan: 
 
 const PROVIDERS: AccountProvider[] = ['claude', 'codex', 'cursor', 'antigravity', 'openai'];
 export function providerOf(id: string): AccountProvider {
-  const p = id.split(':')[0]!.toLowerCase() as AccountProvider;
+  const p = id.split(/[:_\s-]/)[0]!.toLowerCase() as AccountProvider;
   return PROVIDERS.includes(p) ? p : 'antigravity';
 }
 
 /**
- * data/manual.json, for accounts with no usage API:
+ * data/manual.json, for accounts with no usage API. `provider` is optional: by default it is the start of the id ("claude-bill" is claude).
  *   [{ "id": "antigravity", "label": "Antigravity", "plan": "Pro", "updatedAt": "2026-11-21T10:00:00Z", "spendUsd": 20,
  *      "windows": [{ "label": "Weekly", "usedPercent": 40, "resetsAt": "2026-11-25T00:00:00Z" }] }]
  */
@@ -131,7 +131,7 @@ export function parseManualAccounts(raw: unknown, now = Date.now()): AccountSnap
     const spend = num(r.spendUsd);
     out.push({
       id,
-      provider: providerOf(id),
+      provider: PROVIDERS.includes(str(r.provider)?.toLowerCase() as AccountProvider) ? (str(r.provider)!.toLowerCase() as AccountProvider) : providerOf(id),
       label: str(r.label) ?? id,
       plan: str(r.plan),
       status: 'ok',

@@ -43,6 +43,7 @@ describe('usage parsers', () => {
     assert.equal(list[0]!.spendUsd, 20);
     assert.equal(list[0]!.stale, true);
     assert.equal(list[0]!.source, 'manual');
+    assert.equal(parseManualAccounts([{ id: 'claude-bill' }, { id: 'x', provider: 'Codex' }]).map((a) => a.provider).join(), 'claude,codex');
   });
   test('sign-in callback is checked for path and state', () => {
     assert.equal(parseCallback('/callback?code=abc&state=s1', '/callback', 's1'), 'abc');
