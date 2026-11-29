@@ -270,7 +270,7 @@ Spend this month comes from `spendUsd` on accounts that report one (today: `data
 
 ## Orchestrator
 
-Every 30 minutes (and on `POST /api/orchestrate`) a rules-based pass keeps the task list worth running. Every decision names its rule in the task's note and the activity log.
+Every 30 minutes while the runner is not paused (and on `POST /api/orchestrate`) a rules-based pass keeps the task list worth running. Every decision names its rule in the task's note and the activity log.
 
 - **Triage.** Waiting tasks that never started are checked: **vague** ("Improve the code", one word), **bloated** (over 6,000 characters, more than 12 list items, or "rewrite everything"), **stale** (waited over 30 days), **duplicate** (same words as another waiting task in the project; the higher priority, then the older, stays) and **flood** (more than 15 auto-found tasks waiting in one project; the lowest ranked go). Tasks autobots found by itself (task files, scouts, TODO suggestions) are cancelled. Tasks you added, goals, CI and deploy fixes are only given a note. Retry undoes a cancel, and a task you retried is never judged again.
 - **TODO/FIXME suggestions.** Notes (`TODO`, `FIXME`, `HACK`, `XXX` in a real comment, not in a string) are read from the files on the default branch, skipping tests, vendored and generated files. A file with three or more notes, or any FIXME, becomes one suggestion in the **inbox** (source `todo`), at most three waiting per project, and never the same file twice. Projects with **Task files** off are skipped.

@@ -64,6 +64,8 @@ export class Runner {
   private refreshing?: Promise<void>;
   lastCiAt = 0;
   lastOrchestrateAt = 0;
+  /** The orchestrator pass in progress, awaited by stop() so no git process outlives the runner. */
+  private orchestrating?: Promise<void>;
   startedAt = now();
   ciGh: 'ok' | 'missing' | 'unknown' = 'unknown';
   readonly council = new Council(this);
@@ -145,6 +147,7 @@ export class Runner {
     for (const r of this.running.values()) r.ac.abort('shutdown');
     for (const d of this.deploying.values()) d.ac.abort('shutdown');
     await Promise.all([...this.running.values(), ...this.deploying.values()].map((r) => r.done));
+    await this.orchestrating;
     this.store.flush();
     this.index?.close();
     this.index = null;
@@ -606,7 +609,6 @@ export class Runner {
           .catch((e) => this.log.add('warn', `repo scan failed: ${oneLine(String((e as Error)?.message ?? e), 120)}`))
           .finally(() => (this.refreshing = undefined));
       }
-      if (this.cfg.orchestrator && this.lastScanAt && now() - this.lastOrchestrateAt > 30 * MIN) void this.orchestrate().catch((e) => this.log.add('warn', `orchestrator failed: ${oneLine(String((e as Error)?.message ?? e), 120)}`));
       if (this.cfg.ci && now() - this.lastCiAt > 5 * MIN) void this.scanCi().catch((e) => this.log.add('warn', `CI scan failed: ${oneLine(String(e.message))}`));
       for (const t of this.store.state.tasks) {
         if (t.status === 'blocked' && t.retryAt && t.retryAt <= now()) {
@@ -616,6 +618,12 @@ export class Runner {
       }
       this.deployTick();
       if (this.store.state.paused) return;
+      // Not while paused: nothing would run the tasks it keeps or suggests, and it reads every repo.
+      if (this.cfg.orchestrator && this.lastScanAt && !this.orchestrating && now() - this.lastOrchestrateAt > 30 * MIN) {
+        this.orchestrating = this.orchestrate()
+          .catch((e) => void this.log.add('warn', `orchestrator failed: ${oneLine(String((e as Error)?.message ?? e), 120)}`))
+          .then(() => void (this.orchestrating = undefined));
+      }
       this.council.maybe();
       const queued = this.store.state.tasks
         .filter((t) => t.status === 'queued')
