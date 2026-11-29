@@ -41,7 +41,7 @@ interface Summary {
   tickAt: number;
   startedAt: number;
   paused: boolean;
-  running: { id: string; title: string; repo: string; phase?: string }[];
+  running: { id: string; title: string; repo: string; branch: string; phase?: string }[];
   queued: number;
   blocked: number;
   delivered24h: number;
@@ -62,7 +62,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     tickAt: r.lastTickAt,
     startedAt: r.startedAt,
     paused: store.state.paused,
-    running: store.state.tasks.filter((t) => t.status === 'running').map((t) => ({ id: t.id, title: t.title, repo: t.repo, ...(t.phase ? { phase: t.phase } : {}) })),
+    running: store.state.tasks.filter((t) => t.status === 'running').map((t) => ({ id: t.id, title: t.title, repo: t.repo, branch: `autobots/${t.id}`, ...(t.phase ? { phase: t.phase } : {}) })),
     queued: store.state.tasks.filter((t) => t.status === 'queued').length,
     blocked: store.state.tasks.filter((t) => t.status === 'blocked').length,
     delivered24h: delivered(now() - DAY),
