@@ -588,3 +588,21 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
 .ch-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
 .ch-legend i.c1 { background: var(--c1); } .ch-legend i.c2 { background: var(--c2); }
 .tbl { width: 100%; border-collapse: collapse; font-size: 13px; } .tbl th, .tbl td { text-align: left; padding: 6px 12px; border-bottom: 1px solid var(--border-m); } .tbl th { color: var(--muted); font-weight: 600; }
+
+/* Branches graph */
+.br-wrap { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 900px) { .br-wrap { grid-template-columns: 1fr; } }
+.br-graph { overflow: hidden; }
+.br-scroll { display: flex; max-height: 75vh; overflow: auto; padding: 4px 0; }
+.br-svg { flex: none; }
+.br-rows { flex: 1; min-width: 0; }
+.br-row { display: flex; align-items: center; gap: 6px; padding-right: 10px; font-size: 13px; white-space: nowrap; }
+.br-subj { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.br-when { min-width: 64px; text-align: right; }
+.br-ref { font-family: var(--mono); font-size: 11px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.br-edge { fill: none; stroke-width: 2; } .br-edge.c1 { stroke: var(--c1); } .br-edge.c2 { stroke: var(--c2); opacity: .8; }
+.br-dot { stroke: var(--subtle); stroke-width: 2; } .br-dot.c1 { fill: var(--c1); } .br-dot.c2 { fill: var(--c2); }
+.br-dot.merge { fill: var(--subtle); stroke-width: 2; } .br-dot.merge.c1 { stroke: var(--c1); } .br-dot.merge.c2 { stroke: var(--c2); }
+.br-dot.live { animation: br-pulse 1.2s ease-in-out infinite; }
+@keyframes br-pulse { 50% { opacity: .35; } }
+.br-live { display: flex; gap: 8px; align-items: center; padding: 10px 12px; margin-bottom: 12px; }

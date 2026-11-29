@@ -273,6 +273,17 @@ Every 30 minutes (and on `POST /api/orchestrate`) a rules-based pass keeps the t
 
 `"orchestrator": false` in `data/config.json` turns it off.
 
+## Branches
+
+The **Branches** tab draws one project's branches as a graph, the way GitKraken does: the default branch is the straight line on the left, each branch its own lane, merges as rings. It reads git only (`log`, `for-each-ref`, `cherry`) and refreshes every 2 seconds while open, so autobots' merges show live. Next to it, every branch with its state, and the project's activity:
+
+- **Merging now**: a task is rebasing, pushing or merging that branch (it pulses in the graph).
+- **Waiting to merge**: it has commits the default branch lacks.
+- **Conflict**: its task's last attempt ended in a rebase conflict.
+- **Merged**: nothing left to merge. A branch whose commits reached the default branch as rebased or cherry-picked copies counts too.
+
+`GET /api/branches?repo=<name>&limit=200&since=<sig>` returns the same; with an unchanged `since` it answers `{ same: true }`.
+
 ## Statistics
 
 The **Statistics** tab charts what this computer measured over the last 30 days (SVG, no chart library):
@@ -458,6 +469,7 @@ Served on `cfg.host:cfg.port`. Routes marked *token* need the token (bearer head
 | GET | `/api/state` | | full dashboard state: computers, stats, tasks, goals, ideas, repos, engines, providers, activity (token) |
 | GET | `/api/summary` | | this computer's summary, as used by peers (token) |
 | GET | `/api/events` | | server-sent event stream of the state (token) |
+| GET | `/api/branches?repo=<name>` | | the branch graph, branch states and activity of one project; `since` skips an unchanged answer (token) |
 | GET | `/api/tasks/:id/log` | | latest attempt log, last 30 KB (token) |
 | GET | `/evidence/:file.png` | | a screenshot, no token |
 | POST | `/api/login` | `{ "token" }` | sets the `ab_token` cookie |

@@ -10,6 +10,7 @@ import type { Runner } from './runner.ts';
 import { STATS_CAP, summarizeStats } from './store.ts';
 import { estimateSpend } from './usage.ts';
 import { buildStats } from './stats.ts';
+import { branchesView } from './branches.ts';
 import { buildSpendReport, parseLimits, readLimits, writeLimits } from './spend.ts';
 import { stageAverages } from './progress.ts';
 import { startPublisher } from './publish.ts';
@@ -275,6 +276,14 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const repo = r.repos.find((x) => x.name === name);
         if (!repo) throw new HttpError(404, 'no_project', `no project named "${name}"`);
         return json(res, 200, await projectDetail(repo));
+      }
+      if (path === '/api/branches') {
+        const name = url.searchParams.get('repo') ?? '';
+        const repo = r.repos.find((x) => x.name === name);
+        if (!repo) throw new HttpError(404, 'no_project', `no project named "${name}"`);
+        const limit = Math.min(1000, Math.max(20, Number(url.searchParams.get('limit')) || 200));
+        const v = await branchesView(repo, store.state.tasks, r.log.ring, limit);
+        return json(res, 200, url.searchParams.get('since') === v.sig ? { sig: v.sig, same: true } : v);
       }
       if (path === '/api/repos/status') {
         const list = await Promise.all(r.repos.map((x) => projectStatus(x)));
