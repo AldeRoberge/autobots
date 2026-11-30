@@ -1,5 +1,5 @@
 <#
-Installs the coding-agent harnesses on a Windows machine: Claude Code, Gemini CLI, Qwen Code, Codex CLI, opencode, Aider.
+Installs the coding-agent harnesses on a Windows machine: Claude Code, Gemini CLI, Qwen Code, Codex CLI, Antigravity CLI, opencode, Aider.
 Standalone (needs no repo checkout or node_modules). Safe to re-run.
 
 Detection: for each tool it looks on PATH, in the usual install folders, and runs it to prove it works, so a tool that
@@ -147,6 +147,15 @@ function Update-Claude($h) {
   & $found.Path update
   return ($LASTEXITCODE -eq 0)
 }
+function Install-Antigravity {
+  try { Invoke-RestMethod https://antigravity.google/cli/install.ps1 | Invoke-Expression; Update-SessionPath; return $true }
+  catch { Write-Warning "  Antigravity CLI install failed: $_ (see https://antigravity.google/docs/getting-started for the current installer)"; return $false }
+}
+function Update-Antigravity($h) {
+  $found = Find-Tool $h
+  & $found.Path update
+  return ($LASTEXITCODE -eq 0)
+}
 function Install-Aider {
   if (-not (Ensure-Uv)) { return $false }
   uv tool install --force --python 3.12 --with pip aider-chat
@@ -172,6 +181,9 @@ $harnesses = @(
   @{ Name = 'codex'; Cmd = 'codex'; Label = 'Codex CLI'; Folders = @($npmBin)
      Install = { param($h) Install-Npm '@openai/codex' }
      Update  = { param($h) Install-Npm '@openai/codex@latest' } },
+  @{ Name = 'antigravity'; Cmd = 'agy'; Label = 'Antigravity CLI'; Folders = @($localBin)
+     Install = { param($h) Install-Antigravity }
+     Update  = { param($h) Update-Antigravity $h } },
   @{ Name = 'opencode'; Cmd = 'opencode'; Label = 'opencode'; Folders = @($npmBin)
      Install = { param($h) Install-Npm 'opencode-ai' }
      Update  = { param($h) Install-Npm 'opencode-ai@latest' } },
@@ -380,6 +392,8 @@ $loginSteps = @{
                 Say = 'Codex opens a browser page. Sign in with ChatGPT and approve. No browser on this computer? Run: codex login --device-auth' }
   gemini   = @{ Args = @(); Optional = $false
                 Say = 'Gemini starts. Choose "Login with Google", finish in the browser, then type /quit to come back here. (A GEMINI_API_KEY from the step above also works.)' }
+  antigravity = @{ Args = @(); Optional = $false
+                Say = 'Antigravity starts and opens a browser page. Sign in with Google, then type /quit to come back here. It keeps the sign-in in the system keyring, so this guide cannot tell afterwards whether it worked: if a task later says agy is not signed in, run agy once again. To use it for tasks, add "antigravity" to engines.order in data/config.json.' }
   opencode = @{ Args = @('auth', 'login'); Optional = $true
                 Say = 'Optional: the free engine here gives opencode its keys from .env, so you only need this to use opencode by itself. Pick a provider and paste its key.' }
 }

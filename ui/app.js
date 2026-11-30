@@ -1237,13 +1237,17 @@ function engineHead(e) {
   const id = new RegExp(`(?<![\\w\`])${e.name.replace(/[.*+?^$|()[\]{}\\]/g, '\\$&')}(?![\\w\`])`, 'g');
   const reason = e.reason && cap(e.reason.replace(id, info.name));
   const detail = e.ready ? engineReadyDetail(e) : null;
+  // Ready but named by no engine order: it works, yet no task will ever be given to it. Older runners send no inOrder.
+  const off = e.ready && e.inOrder === false;
   return h('div', { class: 'row eng grow', style: 'border:0;padding:0;background:none;font-weight:400' },
-    h('span', { class: `dot ${e.ready ? 'ok' : 'error'}`, title: e.ready ? 'Ready' : 'Not available' }),
+    h('span', { class: `dot ${off ? '' : e.ready ? 'ok' : 'error'}`, title: off ? 'Ready, but not used' : e.ready ? 'Ready' : 'Not available' }),
     h('span', { class: 'eng-ico', 'aria-hidden': 'true' }, info.icon),
     h('div', { class: 'grow' },
       h('div', { class: 'eng-h' }, h('b', null, info.name), h('span', { class: 'muted sm' }, info.what), h('span', { class: 'label mono eng-id', title: 'Engine id, as used in config and when retrying on another engine' }, e.name)),
       reason
         ? h('div', { class: 'meta' }, h('span', null, reason, e.holdUntil ? [' · back ', when(e.holdUntil, 'in')] : null))
+        : off
+        ? h('div', { class: 'meta' }, h('span', { style: 'font-weight:600' }, 'Ready, but not used'), ' · add ', h('span', { class: 'mono' }, `"${e.name}"`), ' to engines.order in config.json to give it tasks')
         : h('div', { class: 'meta' }, h('span', { class: e.ready ? 's-ok' : 's-failed', style: 'font-weight:600' }, e.ready ? 'Ready' : 'Not available', detail ? [' · ', detail] : null)),
     ),
     e.fails ? h('span', { class: 'label' }, `${e.fails} recent failure${e.fails === 1 ? '' : 's'}`) : null,
@@ -1253,7 +1257,7 @@ function engineHead(e) {
 const ENGINE_ABOUT = {
   claude: 'Claude Code CLI (the `claude` command) runs in the task worktree.',
   codex: 'OpenAI Codex CLI (the `codex` command) runs in the task worktree.',
-  antigravity: 'Google Antigravity CLI (the `agy` command) runs in the task worktree.',
+  antigravity: 'Google Antigravity CLI (the `agy` command) runs in the task worktree, headless, with every permission approved inside its terminal sandbox. Run `agy` once in a terminal to sign in.',
   bionic: 'Built-in coding agent driven by the local model server on this computer.',
   api: 'Built-in coding agent driven by the hosted model providers below, with failover.',
 };

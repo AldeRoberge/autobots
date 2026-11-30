@@ -148,7 +148,7 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
     const er = await c.engine.run({ cwd: wt, repo: repo.name, prompt: c.prompt, timeoutMs: cfg.engineTimeoutMs, signal, onData: log });
     const s1 = stopped();
     if (s1) return s1;
-    if (er.limitUntil) return { outcome: 'engine-error', reason: `${c.engine.name} is at its limit`, detail: tail(er.out, 1500), limitUntil: er.limitUntil };
+    if (er.limitUntil) return { outcome: 'engine-error', reason: er.holdReason ?? `${c.engine.name} is at its limit`, detail: tail(er.out, 1500), limitUntil: er.limitUntil };
     if (!er.ok) return { outcome: 'engine-error', reason: er.timedOut ? `${c.engine.name} timed out` : `${c.engine.name} failed`, detail: tail(er.out, 2500) };
 
     c.phase('checking the change');

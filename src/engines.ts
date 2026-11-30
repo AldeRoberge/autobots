@@ -11,6 +11,8 @@ export interface EngineRun {
   out: string;
   /** Set when the engine hit a usage/rate limit: do not count the attempt, pause the engine until then. */
   limitUntil?: number;
+  /** Why the engine is paused until `limitUntil`, when it is not a usage limit (for example: signed out). */
+  holdReason?: string;
   timedOut?: boolean;
   aborted?: boolean;
 }
@@ -122,8 +124,18 @@ export function antigravityArgs(prompt: string, timeoutMs: number): string[] {
   return ['--sandbox', '--dangerously-skip-permissions', '--print-timeout', `${Math.ceil(timeoutMs / 1000)}s`, '-p', p];
 }
 
+/**
+ * A headless `agy` that has no cached sign-in stops at once with "authentication required" instead of waiting for a browser.
+ * Only a short failed run counts, so a long run whose output merely mentions authentication is not mistaken for it.
+ */
+export function antigravitySignedOut(ok: boolean, out: string): boolean {
+  return !ok && out.length < 4000 && /authentication required|not (signed|logged) in|please (sign|log) in/i.test(out);
+}
+const ANTIGRAVITY_SIGNED_OUT = 'agy is not signed in: run `agy` once in a terminal on this computer to sign in';
+
 /** `argv` as a function gets the run, for tools that take the prompt as an argument (`stdin: false`). */
-function cliEngine(name: string, command: string, argv: string[] | ((ctx: RunCtx) => string[]), stdin = true): Engine {
+function cliEngine(name: string, command: string, argv: string[] | ((ctx: RunCtx) => string[]), stdin = true,
+  signedOut?: { test: (ok: boolean, out: string) => boolean; reason: string }): Engine {
   return {
     name,
     unavailable: () => (which(command) ? null : `\`${command}\` is not installed or not on PATH`),
@@ -133,6 +145,8 @@ function cliEngine(name: string, command: string, argv: string[] | ((ctx: RunCtx
       const args = typeof argv === 'function' ? argv(ctx) : argv;
       const r = await run(exe, args, { cwd: ctx.cwd, input: stdin ? ctx.prompt : '', timeoutMs: ctx.timeoutMs, signal: ctx.signal, onData: ctx.onData });
       const ok = r.code === 0 && !r.timedOut && !r.aborted;
+      // Signed out: pause the engine and let the next one take the task, instead of failing every attempt the same way.
+      if (signedOut?.test(ok, r.out) && !r.timedOut && !r.aborted) return { ok, out: r.out, limitUntil: Date.now() + 30 * 60_000, holdReason: signedOut.reason };
       const limited = !ok && LIMIT.test(tail(r.out, 4000));
       return { ok, out: r.out, timedOut: r.timedOut, aborted: r.aborted, ...(limited ? { limitUntil: Date.now() + 30 * 60_000 } : {}) };
     },
@@ -268,7 +282,8 @@ export function buildEngines(cfg: Config, reg: Registry, getIndex: () => CodeInd
   const m = new Map<string, Engine>();
   m.set('claude', cliEngine('claude', 'claude', () => claudeArgs(cfg)));
   m.set('codex', cliEngine('codex', 'codex', () => ['exec', '--sandbox', 'workspace-write', ...codexArgs(cfg), '-']));
-  m.set('antigravity', cliEngine('antigravity', 'agy', (ctx) => antigravityArgs(ctx.prompt, ctx.timeoutMs), false));
+  m.set('antigravity', cliEngine('antigravity', 'agy', (ctx) => antigravityArgs(ctx.prompt, ctx.timeoutMs), false,
+    { test: antigravitySignedOut, reason: ANTIGRAVITY_SIGNED_OUT }));
   m.set('lmlink', apiEngine(reg, getIndex, repos, 'lmlink', 'lmlink'));
   m.set('bionic', apiEngine(reg, getIndex, repos, 'bionic', 'bionic'));
   m.set('api', apiEngine(reg, getIndex, repos));
