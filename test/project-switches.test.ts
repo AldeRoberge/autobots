@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -10,6 +10,7 @@ import { builtin } from '../src/providers/builtin.ts';
 import { Registry } from '../src/providers/registry.ts';
 import { PROJECT_PAUSED, Runner } from '../src/runner.ts';
 import { startServer } from '../src/server.ts';
+import { removeTemp, settle } from './teardown.ts';
 import { Log, Store } from '../src/store.ts';
 import type { Idea, Repo, State } from '../src/types.ts';
 import { projectOn } from '../src/util.ts';
@@ -78,8 +79,8 @@ describe('per-project switches', () => {
   });
   after(async () => {
     await close();
-    runner.store.flush();
-    rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await settle(runner);
+    removeTemp(base);
   });
 
   it('starts with every switch on, and stores nothing for them', async () => {
