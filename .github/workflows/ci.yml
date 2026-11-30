@@ -36,6 +36,57 @@ jobs:
       - name: PowerShell scripts parse
         run: powershell -NoProfile -ExecutionPolicy Bypass -Command "$bad = 0; Get-ChildItem scripts -Recurse -Filter *.ps1 | ForEach-Object { $e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$e); foreach ($x in $e) { Write-Host ($_.Name + ':' + $x.Extent.StartLineNumber + ' ' + $x.Message); $bad++ } }; exit $bad"
 
+  linux:
+    name: typecheck and test (Linux)
+    # GitHub-hosted, so CI still runs when the dev PC is off, and covers the Linux path of the scripts and tests.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Shell scripts parse
+        run: for f in setup.sh run.sh run.command scripts/*.sh; do bash -n "$f" || exit 1; done
+
+      # shellcheck is preinstalled on ubuntu-latest. Errors fail the job; warnings and style notes are only shown.
+      - name: shellcheck
+        run: |
+          shellcheck -S error setup.sh run.sh run.command scripts/*.sh
+          shellcheck -f gcc setup.sh run.sh run.command scripts/*.sh || true
+
+  # macOS costs ten times the Linux minutes on private repos, so it is off. Uncomment to run the same checks there.
+  # macos:
+  #   name: typecheck and test (macOS)
+  #   runs-on: macos-latest
+  #   defaults:
+  #     run:
+  #       shell: bash
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: actions/setup-node@v4
+  #       with:
+  #         node-version: 22
+  #         cache: npm
+  #     - run: npm ci
+  #     - run: npm run typecheck
+  #     - run: npm test
+  #     - run: for f in setup.sh run.sh run.command scripts/*.sh; do bash -n "$f" || exit 1; done
+
   worker:
     name: hosted dashboard Worker bundles
     runs-on: [self-hosted, windows, autobots]
