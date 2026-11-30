@@ -1923,7 +1923,7 @@ function installBtn(e) {
 /** What the install is doing or did, inside the engine row. */
 function installPanel(e) {
   const job = S.installs?.[e.name];
-  if (!job) return e.installable && !S.hosted ? h('div', { class: 'meta' }, 'Not installed. “Install now” puts it in your own user folders and adds it to PATH, so it needs no admin rights.') : null;
+  if (!job) return e.installable && !S.hosted ? h('div', { class: 'meta' }, 'Not installed. “Install now” puts it in your own user folders, so it needs no admin rights.') : null;
   const cls = job.state === 'failed' ? 's-failed' : job.state === 'done' ? 's-ok' : 's-active';
   return h('div', { class: 'perr', 'data-install': job.state },
     h('div', { class: 'meta', style: 'display:block' },
@@ -3972,7 +3972,10 @@ function restartCommands(l) {
     ];
   }
   const d = l?.dir ? `"${l.dir}"` : '~/autobots';
-  return [{ label: 'Terminal', cmd: `cd ${d} && npm run up`, how: 'Paste it into a terminal and press Enter.' }];
+  return [
+    { label: 'Terminal', cmd: `cd ${d} && ./run.sh`, how: 'Paste it into a terminal and press Enter. It stops any older copy, starts autobots and opens this page.' },
+    { label: 'npm', cmd: `cd ${d} && npm run up`, how: 'Starts the runner only, in the foreground.' },
+  ];
 }
 /** Replaces an element's children; like h(), skips null and flattens arrays. */
 const fill = (el, ...kids) => (el.replaceChildren(), add(el, kids));
