@@ -114,7 +114,7 @@ The four `publish` keys go together in one block:
 { "publish": { "url": "https://example.com/autobots", "token": "<INGEST_TOKEN>", "minGapSeconds": 120 } }
 ```
 
-See [Multiple computers](multiple-computers.md). Setting up the hosted read-only copy itself is covered in the hosting guide, `docs/hosting.md`.
+See [Multiple computers](multiple-computers.md). Setting up the hosted read-only copy itself is covered in [Hosting](hosting.md).
 
 ## Per-project settings: `repos`
 
