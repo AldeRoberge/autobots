@@ -40,18 +40,6 @@ function analyse(a) {
   const share = known && total > 0 ? spent / total : n ? (got + live / 2) / n : 0;
   return { rows, spent, left: known ? left : null, known, over, elapsed: now - a.startedAt, pct: Math.min(a.endedAt ? 1 : 0.97, share) };
 }
-/** A run's typical length, from delivered attempts on this computer. */
-function typicalRun() {
-  let n = 0, sum = 0;
-  for (const t of S?.tasks ?? []) for (const a of t.attempts) if (a.outcome === 'delivered' && a.endedAt) { sum += a.endedAt - a.startedAt; n++; }
-  return n ? { ms: sum / n, n } : null;
-}
-/** Position in the queue, in the same order the runner picks work: priority, then age. */
-function queuePosition(t) {
-  const q = S.tasks.filter((x) => x.status === 'queued').sort((a, b) => a.priority - b.priority || a.created - b.created);
-  const i = q.findIndex((x) => x.id === t.id);
-  return i < 0 ? null : { at: i + 1, of: q.length };
-}
 /** A bar whose estimate ran out sweeps quickly left to right instead of sitting near the end, so you can see it is still working.
  *  The sweep's start is tied to the clock, so a bar that is rebuilt every second keeps one steady rhythm. */
 export const OVER_MS = 900;

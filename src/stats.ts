@@ -1,5 +1,5 @@
 import type { ProviderStat, Task } from './types.ts';
-import { dayKey } from './util.ts';
+import { DAY, dayKey } from './util.ts';
 
 /**
  * Numbers for the Statistics tab. Pure: finished attempts and the provider call log in, plain numbers out.
@@ -41,7 +41,6 @@ export interface Stats {
   callsSince: number | null;
 }
 
-const DAY = 86_400_000;
 /** Outcomes that say something about quality. Cancelled, interrupted and conflicts do not. */
 const COUNTED = new Set(['delivered', 'no-change', 'verify-failed', 'engine-error']);
 

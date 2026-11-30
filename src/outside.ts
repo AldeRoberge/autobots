@@ -1,8 +1,9 @@
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { git, gitRaw } from './git.ts';
-import type { OutsideFix, Repo } from './types.ts';
-import { run, tail, which } from './util.ts';
+import type { RunnerHost } from './runner.ts';
+import type { Attempt, OutsideFix, Repo, Task } from './types.ts';
+import { appendLog, now, run, tail, which } from './util.ts';
 import { detectChecks, install, linkModules, unlinkModules, usesNode, verifyChange, type Checked } from './verify.ts';
 
 /**
@@ -15,6 +16,8 @@ import { detectChecks, install, linkModules, unlinkModules, usesNode, verifyChan
  */
 export const MARKER = 'Autobots-Task';
 export const markerLine = (id: string) => `${MARKER}: ${id}`;
+/** The engine name on attempts that record a fix made outside autobots (a copied prompt pasted into another AI). */
+export const OUTSIDE = 'outside';
 
 /** Every task id named by an `Autobots-Task: <id>` line in `text`. */
 export function idsIn(text: string): string[] {
@@ -208,4 +211,95 @@ export function describeFix(f: OutsideFix, defaultBranch: string): string {
   if (f.kind === 'merged') return pr ? `${pr}, merged to ${defaultBranch}` : `commit ${f.commit.slice(0, 7)} on ${defaultBranch}`;
   if (f.kind === 'pr') return `${pr || 'a pull request'}, not merged yet`;
   return `branch ${f.branch ?? f.commit.slice(0, 7)}, not merged yet`;
+}
+
+/** Check an outside fix and record it on its task: delivered when the checks pass, otherwise noted on the task. */
+export async function takeOutsideFix(
+  h: Pick<RunnerHost, 'cfg' | 'log' | 'running' | 'merging' | 'checkingOutside' | 'outsideSignal' | 'stopping' | 'lock' | 'set'>,
+  t: Task,
+  repo: Repo,
+  f: OutsideFix,
+) {
+  const seen = t.outside;
+  if (seen && seen.commit === f.commit && seen.kind === f.kind) return; // already checked this one
+  if (h.running.has(t.id) || h.merging.has(t.id) || h.checkingOutside.has(t.id)) return;
+  const where = describeFix(f, repo.defaultBranch);
+
+  // A pull request or branch that already passed and has now been merged: the merge is all that is new.
+  if (t.status === 'delivered' && f.kind === 'merged' && seen?.ok) {
+    const how = `fixed outside autobots: ${where}`;
+    h.set(t, (x) => {
+      x.outside = { ...f, at: now(), ok: true };
+      x.note = how;
+      x.merged = { commit: f.commit, at: now(), branch: repo.defaultBranch, by: 'you', how };
+      if (repo.deploy) x.deploy = { state: 'pending', commit: f.commit, queuedAt: now() };
+    });
+    h.log.add('ok', `${how}: ${t.title}`, t.id);
+    return;
+  }
+
+  h.checkingOutside.add(t.id);
+  const startedAt = now();
+  const logFile = join(h.cfg.home, 'runs', `${t.id}-outside.log`);
+  try {
+    h.log.add('info', `found a fix made outside autobots (${where}); running the checks on it: ${t.title}`, t.id);
+    const c = await h.lock(repo.name)(() =>
+      checkOutsideFix({
+        home: h.cfg.home,
+        repo,
+        id: t.id,
+        fix: f,
+        timeoutMs: h.cfg.verifyTimeoutMs,
+        signal: h.outsideSignal,
+        phase: (p) => h.set(t, (x) => void (x.phase = p)),
+        log: (s) => appendLog(logFile, s),
+      }),
+    );
+    if (h.stopping) return h.set(t, (x) => void delete x.phase);
+    const ok = c.verified !== false;
+    const v = c.checked;
+    const known = v?.known ?? [];
+    const reason = ok
+      ? `fixed outside autobots: ${where}${c.verified === null ? ' (this repo has no checks to run)' : known.length ? ` (checks pass apart from failures ${repo.defaultBranch} already had: ${known.join('; ')})` : ', and the checks pass'}`
+      : `a fix was made outside autobots (${where}), but ${c.error ? 'its checks could not run' : "the repo's checks fail on it"}`;
+    h.set(t, (x) => {
+      delete x.phase;
+      const a: Attempt = {
+        n: x.attempts.length + 1,
+        engine: OUTSIDE,
+        startedAt,
+        endedAt: now(),
+        outcome: ok ? 'delivered' : 'verify-failed',
+        reason,
+        commit: f.commit,
+        verified: c.verified,
+        ...(f.kind === 'merged' ? { delivered: 'merge' as const } : ok ? { delivered: f.kind === 'pr' ? ('pr' as const) : ('branch' as const) } : {}),
+        ...(f.branch ? { branch: f.branch } : {}),
+        ...(f.prUrl ? { prUrl: f.prUrl } : {}),
+        ...(c.error || v?.failure ? { detail: c.error ?? v!.failure } : {}),
+        ...(v?.failed ? { failedCheck: v.failed } : {}),
+        ...(v?.preexisting != null ? { preexisting: v.preexisting } : {}),
+        ...(known.length ? { known } : {}),
+        ...(v?.flaky.length ? { flaky: v.flaky } : {}),
+      };
+      x.attempts.push(a);
+      x.outside = { ...f, at: now(), ok };
+      x.note = reason;
+      if (ok) {
+        x.status = 'delivered';
+        delete x.retryAt;
+        if (f.kind === 'merged') {
+          x.merged = { commit: f.commit, at: now(), branch: repo.defaultBranch, by: 'you', how: reason };
+          if (repo.deploy) x.deploy = { state: 'pending', commit: f.commit, queuedAt: now() };
+        }
+      } else {
+        if (x.status === 'delivered') x.status = 'blocked';
+        // Someone else's attempt does not use up autobots' own attempts at the task.
+        if (x.status !== 'blocked') x.epoch = x.attempts.length;
+      }
+    });
+    h.log.add(ok ? 'ok' : 'warn', `${reason}: ${t.title}`, t.id);
+  } finally {
+    h.checkingOutside.delete(t.id);
+  }
 }
