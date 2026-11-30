@@ -68,7 +68,22 @@ Output goes to `data\autostart.log`. `-Remove` undoes it. For a tray icon with q
 powershell -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File scripts\tray.ps1
 ```
 
-### macOS
+### macOS and Linux
+
+The included script registers autobots to start at login and restart if it stops: a LaunchAgent (`com.autobots.runner`) on macOS, a systemd user service (`autobots.service`) on Linux. It uses the `node` and `PATH` of the terminal you run it from, so your engine CLIs are found.
+
+```sh
+scripts/install-autostart.sh            # install, or replace
+scripts/install-autostart.sh --dry-run  # show what it would write
+scripts/install-autostart.sh --remove   # undo it
+```
+
+Output goes to `data/autostart.log`. On Linux, `systemctl --user status autobots` shows it, and `loginctl enable-linger "$USER"` keeps it running while you are logged out. To keep a Mac awake while plugged in, turn on *Prevent automatic sleeping when the display is off* in System Settings > Battery > Options (or Energy Saver).
+
+<details>
+<summary>Doing it by hand</summary>
+
+#### macOS
 
 Create `~/Library/LaunchAgents/com.autobots.runner.plist`, replacing both paths with your own (`which node` gives the first):
 
@@ -104,9 +119,9 @@ mkdir -p ~/code/autobots/data
 launchctl load ~/Library/LaunchAgents/com.autobots.runner.plist
 ```
 
-`PATH` must include the folders of `git`, `gh` and your engine CLIs, because launchd starts with almost nothing on it. To stop it: `launchctl unload ~/Library/LaunchAgents/com.autobots.runner.plist`. To keep the Mac awake while plugged in, turn on *Prevent automatic sleeping when the display is off* in System Settings > Battery > Options (or Energy Saver).
+`PATH` must include the folders of `git`, `gh` and your engine CLIs, because launchd starts with almost nothing on it. To stop it: `launchctl unload ~/Library/LaunchAgents/com.autobots.runner.plist`.
 
-### Linux
+#### Linux
 
 A systemd user service. Create `~/.config/systemd/user/autobots.service`:
 
@@ -137,6 +152,8 @@ journalctl --user -u autobots -f # follow its output
 ```
 
 With nvm, put the full path of that Node version in `ExecStart` instead (`which node` shows it).
+
+</details>
 
 ## Stopping cleanly
 

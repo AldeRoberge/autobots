@@ -31,7 +31,7 @@ autobots runs `codex exec --sandbox workspace-write -` with the prompt on stdin.
 
 ### Antigravity
 
-Google's Antigravity CLI, `agy`. Install it from Google (on Windows, `powershell -File scripts\install-harnesses.ps1 -Only antigravity` does it), then run `agy` once to sign in. autobots runs `agy --sandbox --dangerously-skip-permissions --print-timeout <timeout> -p <prompt>`.
+Google's Antigravity CLI, `agy`. Install it from Google (on Windows, `powershell -File scripts\install-harnesses.ps1 -Only antigravity` does it; on macOS and Linux, install it by hand from Google), then run `agy` once to sign in. autobots runs `agy --sandbox --dangerously-skip-permissions --print-timeout <timeout> -p <prompt>`.
 
 Unlike Claude Code, it has no command allowlist: every permission prompt is approved, inside `agy`'s own sandbox. It gets no MCP servers, and prompts over 30,000 characters have their middle cut because the prompt is passed as an argument. Leave it out of `engines.order` to keep it from running tasks.
 

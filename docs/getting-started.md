@@ -73,7 +73,7 @@ npm start
 
 The first time, it walks you through setup right in the terminal (the same steps as the dashboard's **Setup** tab, below). Then it starts autobots and opens the dashboard, **http://127.0.0.1:4790**, in your browser. Next time it goes straight to the dashboard; if autobots is already running, it just opens it.
 
-`npm start -- --no-setup` skips the terminal setup (do it in the dashboard instead), and `--no-open` does not open the browser. `npm run up` starts autobots with no setup and no browser, for servers and scripts. On Windows you can also double-click **`run.bat`**.
+`npm start -- --no-setup` skips the terminal setup (do it in the dashboard instead), and `--no-open` does not open the browser. `npm run up` starts autobots with no setup and no browser, for servers and scripts. There are launchers too: double-click **`run.bat`** on Windows or **`run.command`** on macOS, or run **`./run.sh`** on Linux. They check your setup, restart any older autobots and open the dashboard.
 
 
 > autobots only listens on `127.0.0.1` by default, so nothing on your network can reach it. See [Multiple computers](multiple-computers.md) to change that.
@@ -91,7 +91,7 @@ Setup is a checklist of six steps: **Basics** (Node, Git, gh), **Project folders
    | Codex | `npm install -g @openai/codex` | run `codex` once |
    | Antigravity | see [Engines](engines-and-providers.md#antigravity) | run `agy` once |
 
-   On Windows the Setup tab has an *Install now* button for these, and `setup.bat` installs all of them in one go.
+   The Setup tab has an *Install now* button for these. To install every supported CLI in one go, run `setup.bat` on Windows or `./setup.sh` on macOS and Linux.
 3. **API keys.** No CLI? autobots also has its own coding agent that runs on any OpenAI-compatible provider, and several have free tiers (Groq, Cerebras, Gemini, Mistral, OpenRouter and others). Paste a key and it is tested right away and saved to `data/keys.json`. Keys never go back to the browser and never reach a log.
 
 **Subscriptions** is optional: sign in to Claude or ChatGPT there so autobots can show how much of your plan is used. `npm run onboard` runs the setup in the terminal again whenever you like.

@@ -8,7 +8,7 @@ Start with `npm run doctor`. Every line that is not `OK` says what to do. Only t
 Your Node is older than 22.18, which is the first version that runs TypeScript files directly. Check with `node --version` and install a newer one (see [Getting started](getting-started.md#installing-node-and-git)). With nvm: `nvm install 22 && nvm use 22`.
 
 **`EADDRINUSE: address already in use 127.0.0.1:4790`**
-Another autobots is already running (or something else uses the port). Open http://127.0.0.1:4790 to check, stop the other one, or start on another port: `node src/cli.ts up --port 4800`. On Windows, `run.bat` stops an older autobots for you.
+Another autobots is already running (or something else uses the port). Open http://127.0.0.1:4790 to check, stop the other one, or start on another port: `node src/cli.ts up --port 4800`. `run.bat` (Windows) and `./run.sh` (macOS, Linux) stop an older autobots for you.
 
 **`refusing to listen on <host> without a token`**
 You set `host` to something other than `127.0.0.1`. That needs `AUTOBOTS_TOKEN`, or `token` in `data/config.json`. See [Multiple computers](multiple-computers.md).

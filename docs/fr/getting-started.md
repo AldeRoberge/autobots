@@ -73,7 +73,7 @@ npm start
 
 La première fois, il vous guide dans la configuration directement dans le terminal (les mêmes étapes que l'onglet **Setup** du tableau de bord, plus bas). Ensuite, il lance autobots et ouvre le tableau de bord, **http://127.0.0.1:4790**, dans votre navigateur. Les fois suivantes, il va droit au tableau de bord; si autobots tourne déjà, il se contente de l'ouvrir.
 
-`npm start -- --no-setup` saute la configuration dans le terminal (faites-la dans le tableau de bord), et `--no-open` n'ouvre pas le navigateur. `npm run up` lance autobots sans configuration ni navigateur, pour les serveurs et les scripts. Sous Windows, vous pouvez aussi double-cliquer sur **`run.bat`**.
+`npm start -- --no-setup` saute la configuration dans le terminal (faites-la dans le tableau de bord), et `--no-open` n'ouvre pas le navigateur. `npm run up` lance autobots sans configuration ni navigateur, pour les serveurs et les scripts. Il y a aussi des lanceurs : double-cliquez sur **`run.bat`** sous Windows ou **`run.command`** sous macOS, ou lancez **`./run.sh`** sous Linux. Ils vérifient votre installation, redémarrent un autobots plus ancien et ouvrent le tableau de bord.
 
 
 > Par défaut, autobots n'écoute que sur `127.0.0.1` : rien sur votre réseau ne peut l'atteindre. Voir [Multiple computers](../multiple-computers.md) pour changer cela.
@@ -91,7 +91,7 @@ La configuration est une liste de six étapes : **Basics** (Node, Git, gh), **Pr
    | Codex | `npm install -g @openai/codex` | lancez `codex` une fois |
    | Antigravity | voir [Engines](../engines-and-providers.md#antigravity) | lancez `agy` une fois |
 
-   Sous Windows, l'onglet Setup offre un bouton *Install now* pour chacun, et `setup.bat` les installe tous d'un coup.
+   L'onglet Setup offre un bouton *Install now* pour chacun. Pour installer d'un coup tous les outils pris en charge, lancez `setup.bat` sous Windows ou `./setup.sh` sous macOS et Linux.
 3. **Clés d'API.** Pas d'outil en ligne de commande? autobots a aussi son propre agent de code, qui fonctionne avec n'importe quel fournisseur compatible OpenAI, dont plusieurs ont une offre gratuite (Groq, Cerebras, Gemini, Mistral, OpenRouter et d'autres). Collez une clé : elle est testée tout de suite et enregistrée dans `data/keys.json`. Les clés ne sont jamais renvoyées au navigateur ni écrites dans un journal.
 
 **Subscriptions** est facultatif : connectez-vous à Claude ou ChatGPT pour voir quelle part de votre forfait est utilisée. `npm run onboard` relance la configuration dans le terminal quand vous voulez.
