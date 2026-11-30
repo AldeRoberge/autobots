@@ -1,0 +1,12 @@
+{
+  "$comment": "The coding-agent CLIs autobots can install and drive, in the order the install scripts show them. Read by src/harnesses.ts (installer, first-run guide, fleet scan) and scripts/install-harnesses.ps1. scripts/install-harnesses.sh keeps its own copy because it runs before Node.js exists; test/harnesses.test.ts checks every list agrees. install: npm (the npm package below), native (the vendor's own installer), uv (a Python tool). windowsOnly: install-harnesses.sh cannot install it. process: how the fleet scan names and finds it among running processes.",
+  "harnesses": [
+    { "name": "claude", "command": "claude", "label": "Claude Code", "install": "native", "npm": "@anthropic-ai/claude-code", "process": { "name": "Claude Code", "pattern": "\\bclaude(\\.exe)?\\b" } },
+    { "name": "gemini", "command": "gemini", "label": "Gemini CLI", "install": "npm", "npm": "@google/gemini-cli", "process": { "name": "Gemini CLI", "pattern": "\\bgemini(\\.cmd|\\.exe)?\\b" } },
+    { "name": "qwen", "command": "qwen", "label": "Qwen Code", "install": "npm", "npm": "@qwen-code/qwen-code" },
+    { "name": "codex", "command": "codex", "label": "Codex CLI", "install": "npm", "npm": "@openai/codex", "process": { "name": "Codex", "pattern": "\\bcodex(\\.exe)?\\b" } },
+    { "name": "antigravity", "command": "agy", "label": "Antigravity CLI", "install": "native", "windowsOnly": true, "process": { "name": "Antigravity", "pattern": "\\b(agy|antigravity)(\\.exe)?\\b" } },
+    { "name": "opencode", "command": "opencode", "label": "opencode", "install": "npm", "npm": "opencode-ai", "process": { "name": "opencode", "pattern": "\\bopencode(\\.exe)?\\b" } },
+    { "name": "aider", "command": "aider", "label": "Aider", "install": "uv", "process": { "name": "Aider", "pattern": "\\baider(\\.exe)?\\b" } }
+  ]
+}
