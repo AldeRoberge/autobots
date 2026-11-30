@@ -185,7 +185,7 @@ Ok 'Node.js' $nodeVersion
 if ($null -eq (Get-Command git -ErrorAction SilentlyContinue)) { Stop-Run 'git was not found on PATH. autobots needs it to create worktrees.' 'Install Git for Windows, then run run.bat again.' }
 Ok 'git' ((((& git --version) | Out-String).Trim()) -replace '^git version\s*', '')
 
-foreach ($tool in @(@{ Name = 'claude'; Note = 'engine: runs tasks with Claude Code' }, @{ Name = 'codex'; Note = 'engine: runs tasks with Codex' }, @{ Name = 'gh'; Note = 'opens pull requests when a branch cannot be merged' })) {
+foreach ($tool in @(@{ Name = 'claude'; Note = 'engine: runs tasks with Claude Code' }, @{ Name = 'codex'; Note = 'engine: runs tasks with Codex' }, @{ Name = 'agy'; Note = 'engine: runs tasks with Antigravity skipped until installed' }, @{ Name = 'gh'; Note = 'opens pull requests when a branch cannot be merged' })) {
   if ($null -ne (Get-Command $tool.Name -ErrorAction SilentlyContinue)) { Ok $tool.Name $tool.Note }
   else { Skip $tool.Name ('not installed; ' + $tool.Note) }
 }
@@ -286,6 +286,33 @@ else {
   & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'deploy-worker.ps1') -Auto
   if ($LASTEXITCODE -eq 0) { Ok 'deployed' 'https://alderoberge.com/autobots' }
   else { Warn 'not deployed' 'starting autobots anyway; the reason is above' }
+}
+
+# Sign-in on the hosted page needs a Google client that only you can create. Offer the guided setup instead of a
+# warning. No answer within 20 seconds means "not now", so an unattended start never waits.
+$signinPending = $false
+if ($skipDeploy -ne '1' -and (Test-Path -LiteralPath $deployState)) {
+  try { $signinPending = (([IO.File]::ReadAllText($deployState) | ConvertFrom-Json).complete -eq $false) } catch { }
+}
+if ($signinPending -and [Environment]::UserInteractive -and $Host.Name -eq 'ConsoleHost') {
+  Write-Host ''
+  Write-Host '  Sign-in for https://alderoberge.com/autobots is not set up yet, so the page cannot let you in.' -ForegroundColor Yellow
+  Write-Host '  Set it up now? It takes about 2 minutes in your browser. [Y/n] ' -NoNewline
+  $answer = $null
+  $clock1 = [Diagnostics.Stopwatch]::StartNew()
+  while ($null -eq $answer -and $clock1.Elapsed.TotalSeconds -lt 20) {
+    try { if ([Console]::KeyAvailable) { $answer = [Console]::ReadKey($true).KeyChar } } catch { $answer = 'n' }
+    Start-Sleep -Milliseconds 100
+  }
+  Write-Host ''
+  if ($null -eq $answer -or "$answer" -match '^[yY\r\n ]$') {
+    if ($null -eq $answer) { Skip 'sign-in setup' 'no answer; run.bat asks again next time' }
+    else {
+      & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'deploy-worker.ps1') -Guide
+      if ($LASTEXITCODE -eq 0) { Ok 'sign-in set up' 'open https://alderoberge.com/autobots' }
+      else { Warn 'sign-in not set up' 'the reason is above' }
+    }
+  } else { Skip 'sign-in setup' 'run.bat asks again next time' }
 }
 
 Step 'Starting autobots'

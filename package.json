@@ -7,9 +7,10 @@
   "engines": { "node": ">=22.18" },
   "bin": { "autobots": "src/cli.ts" },
   "scripts": {
-    "up": "node src/cli.ts up",
+    "up": "node src/cli.ts up && echo 'Runner started at http://127.0.0.1:4790'",
     "dev": "node --watch src/cli.ts up",
     "doctor": "node src/cli.ts doctor",
+    "onboard": "node src/cli.ts onboard",
     "test": "node --test \"test/*.test.ts\"",
     "typecheck": "tsc -p ."
   },

@@ -3,6 +3,20 @@ import type { ProviderPlugin } from './types.ts';
 /** Built-in provider plugins. All speak the OpenAI chat-completions protocol. */
 export const builtin: ProviderPlugin[] = [
   {
+    // LM Studio's local server. Held like any provider when it is not running.
+    id: 'lmstudio',
+    name: 'LM Studio (this computer)',
+    vars: [],
+    keyless: true,
+    baseUrl: 'http://localhost:1234/v1',
+    urlVar: 'LMSTUDIO_BASE_URL',
+    modelVar: 'LMSTUDIO_MODEL',
+    autoModel: true,
+    model: 'local-model',
+    priority: 12,
+    limits: 'none (your hardware)',
+  },
+  {
     id: 'bionic',
     name: 'Bionic (this computer)',
     vars: [],
@@ -156,6 +170,8 @@ export const builtin: ProviderPlugin[] = [
     keyless: true,
     baseUrl: 'https://api.llm7.io/v1',
     model: 'gpt-oss-120b',
+    // LLM7's "whatever is up" selector, for when the pinned model is unavailable.
+    fallbackModels: ['default'],
     priority: 80,
     limits: 'anonymous about 30 req/min, higher with a free key; reliability varies',
     signup: 'https://token.llm7.io',

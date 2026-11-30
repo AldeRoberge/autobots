@@ -130,6 +130,43 @@ export class Registry {
     this.readKeys();
   }
 
+  /**
+   * Save (or, with '', remove) one credential of a provider in keys.json, keeping everything else in the file.
+   * `name` must be one of the provider's own vars. The value takes effect at once: no restart. It is never logged or returned.
+   */
+  setKey(id: string, name: string, value: string): void {
+    const e = this.entries.get(id);
+    if (!e) throw new Error(`no provider called "${id}"`);
+    if (!e.plugin.vars.includes(name)) throw new Error(`${e.plugin.name} has no setting called ${name}`);
+    const v = value.trim();
+    if (v.length > 4000 || [...v].some((c) => c < ' ')) throw new Error('that is not a valid key (no line breaks, at most 4000 characters)');
+    let file: Record<string, { vars?: Record<string, string>; model?: string }> = {};
+    try {
+      file = JSON.parse(readFileSync(join(this.home, 'keys.json'), 'utf8'));
+    } catch {
+      // no keys.json yet
+    }
+    const entry = (file[id] ??= {});
+    if (v) (entry.vars ??= {})[name] = v;
+    else if (entry.vars) {
+      delete entry.vars[name];
+      if (!Object.keys(entry.vars).length) delete entry.vars;
+    }
+    if (!entry.vars && !entry.model) delete file[id];
+    mkdirSync(this.home, { recursive: true });
+    const tmp = join(this.home, 'keys.json.tmp');
+    writeFileSync(tmp, JSON.stringify(file, null, 2) + '\n');
+    renameSync(tmp, join(this.home, 'keys.json'));
+    this.readKeys();
+    // A fresh key starts from a clean slate: forget the failures and the hold left by the old (missing or wrong) one.
+    this.record(id, (h) => {
+      h.status = 'unchecked';
+      delete h.lastError;
+      delete h.failingSince;
+      delete h.holdUntil;
+    });
+  }
+
   /** Models the provider's server lists, for the picker. */
   async models(id: string): Promise<{ models: string[]; current: string; auto: boolean; overridden: boolean }> {
     const e = this.entries.get(id);

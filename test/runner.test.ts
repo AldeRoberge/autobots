@@ -96,7 +96,7 @@ describe('runner', { concurrency: true }, () => {
     }
   });
 
-  test('failing checks: verify-failed twice, then blocked, nothing reaches origin main', T, async () => {
+  test('failing checks: verify-failed twice, one recovery attempt, then blocked, nothing reaches origin main', T, async () => {
     const sb = sandbox();
     let hx: Harness | undefined;
     try {
@@ -111,9 +111,10 @@ describe('runner', { concurrency: true }, () => {
       assert.equal(t.status, 'blocked');
       assert.deepEqual(
         t.attempts.map((a) => a.outcome),
-        ['verify-failed', 'verify-failed'],
+        ['verify-failed', 'verify-failed', 'verify-failed'],
       );
       assert.match(t.attempts[0]!.detail ?? '', /npm run test/);
+      assert.equal(t.recovery, true);
 
       assert.equal(headOf(demo.origin), before);
       assert.equal(fileAt(demo.origin, 'main', 'change.txt'), null);

@@ -8,7 +8,7 @@ export type Outcome =
   | 'interrupted'
   | 'cancelled';
 export type Deliver = 'merge' | 'pr' | 'branch';
-export type Source = 'manual' | 'file' | 'ci' | 'goal' | 'scout' | 'deploy';
+export type Source = 'manual' | 'file' | 'ci' | 'goal' | 'scout' | 'deploy' | 'checks' | 'todo';
 
 /** A request typed into the chat box, fanned out into one child per repo. */
 export interface Goal {
@@ -47,6 +47,12 @@ export interface Idea {
   score?: number;
   opinions: Opinion[];
   taskId?: string;
+  /**
+   * Set when you vetoed the idea by hand. A vetoed idea never becomes a task, and scouts are told
+   * about it and never propose it (or one with nearly the same title) again. Saved in state.json.
+   * `task` is the status its task had when the veto cancelled it, so Restore can put it back.
+   */
+  vetoed?: { at: number; task?: Status };
 }
 
 /** One stage of an attempt, shown as a node in the task's progress tree. */
@@ -75,6 +81,14 @@ export interface Attempt {
   detail?: string;
   branch?: string;
   commit?: string;
+  /** The check command that failed, when the repo's checks are what stopped this attempt. */
+  failedCheck?: string;
+  /** true = every failure of that check also happens on the base without the change, false = the change caused one. Unset when not compared. */
+  preexisting?: boolean;
+  /** Checks that failed once and passed when run again. */
+  flaky?: string[];
+  /** Checks that fail the same way on the base without this change, so they did not stop delivery (never a merge). */
+  known?: string[];
   /** true = checks passed, false = failed, null = no checks exist for this repo */
   verified?: boolean | null;
   delivered?: Deliver;
@@ -102,6 +116,8 @@ export interface Task {
   blockedCount: number;
   /** attempts.length when the task was last (re)queued by a human; attempts before it do not count. */
   epoch?: number;
+  /** Set once the one extra recovery attempt for failing checks was granted in the current round. */
+  recovery?: boolean;
   limitHits?: number;
   goal?: string;
   ideaId?: string;
@@ -115,6 +131,26 @@ export interface Task {
   parent?: string;
   /** How many deploy fixes in a row led to this task (0 for an ordinary task). */
   fixDepth?: number;
+  /**
+   * The newest fix found outside autobots: a commit or pull request carrying `Autobots-Task: <id>`, made by any AI or
+   * person from a copied prompt. Kept so the same commit is checked only once. `ok` is whether the repo's checks passed on it.
+   */
+  outside?: OutsideFix & { at: number; ok: boolean };
+  /** When someone reported this task done with POST /api/tasks/:id/done; autobots then looks for the fix right away. */
+  reportedAt?: number;
+}
+
+/** Where a fix made outside autobots was found. */
+export interface OutsideFix {
+  /** merged = on the default branch; pr = an open pull request; branch = a pushed or local branch not merged yet. */
+  kind: 'merged' | 'pr' | 'branch';
+  /** The commit that carries the marker (for a merged pull request, its merge commit). */
+  commit: string;
+  /** The commit the fix sits on, to tell its failures from ones that were already there. */
+  base?: string;
+  branch?: string;
+  prUrl?: string;
+  prNumber?: number;
 }
 
 /** What `repos.<name>.deploy` asks for. At least one of workflow, command or healthUrl is set. */
@@ -175,6 +211,8 @@ export interface State {
   projects?: Record<string, ProjectSwitches>;
   /** Per-provider request log, newest last, capped per provider (see Store.recordStat). */
   providerStats?: Record<string, ProviderStat[]>;
+  /** Per-provider, per-day roll-up of the same calls, kept for months (see providerhistory.ts). */
+  providerDaily?: Record<string, Record<string, import('./providerhistory.ts').DayRoll>>;
 }
 
 /**
@@ -184,8 +222,9 @@ export interface State {
  * - files: unchecked items in its task files become tasks
  * - ci: a failing CI workflow on its default branch becomes a fix task
  * - run: its queued tasks start (off = the project is paused; running tasks finish)
+ * - merge: a finished task is merged to the default branch once its checks pass (default from config `deliver`)
  */
-export type ProjectSwitch = 'ideas' | 'goals' | 'files' | 'ci' | 'run';
+export type ProjectSwitch = 'ideas' | 'goals' | 'files' | 'ci' | 'run' | 'merge';
 export type ProjectSwitches = Partial<Record<ProjectSwitch, boolean>>;
 
 export interface ProviderStat {

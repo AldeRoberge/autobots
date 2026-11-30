@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';import type { CodeIndex } from './codeindex.ts';
+import { delimiter, dirname, join, relative, resolve, sep } from 'node:path';
+import type { CodeIndex } from './codeindex.ts';
 import { PROJECT_ROOT, type Config, type McpServerConfig } from './config.ts';
 import { ProviderError, type ChatMessage } from './providers/types.ts';
 import type { Registry } from './providers/registry.ts';
@@ -11,6 +12,8 @@ export interface EngineRun {
   out: string;
   /** Set when the engine hit a usage/rate limit: do not count the attempt, pause the engine until then. */
   limitUntil?: number;
+  /** The CLI asked to sign in (and tried to open a browser). Autobots stopped it; the engine is paused until someone signs in. */
+  loginNeeded?: boolean;
   timedOut?: boolean;
   aborted?: boolean;
 }
@@ -25,6 +28,8 @@ export interface RunCtx {
 }
 export interface Engine {
   name: string;
+  /** The CLI this engine runs, when it is one (lets the dashboard offer to install it). */
+  command?: string;
   /** null when ready, otherwise the reason it cannot run (shown in the UI). */
   unavailable(): string | null;
   run(ctx: RunCtx): Promise<EngineRun>;
@@ -47,6 +52,20 @@ const ALLOWED_COMMANDS = [
 export const CLAUDE_ALLOWED_TOOLS = ALLOWED_COMMANDS.flatMap((c) => [`Bash(${c}:*)`, `PowerShell(${c}:*)`]);
 
 const LIMIT =/usage limit (reached|exceeded)|rate limit (reached|exceeded|hit)|you('ve| have) hit your .{0,30}limit|quota (exceeded|reached)|too many requests|credit balance is too low|limit will reset/i;
+
+/**
+ * A CLI that is not signed in prints a login URL and opens the browser, then waits. Run unattended, that would reopen
+ * the sign-in page on every attempt, so it is recognised, stopped at once and the engine is paused for LOGIN_HOLD_MS.
+ */
+export const LOGIN_NEEDED = /^authentication required\b[^\n]*\b(log|sign) ?in\b|accounts\.google\.com\/o\/oauth2\/(v2\/)?auth\?\S*client_id=/im;
+/**
+ * How long a not-signed-in engine is left alone. Short, because checking again is harmless (see `authProbe`): once you
+ * sign in from a terminal the engine is back within this long, without a restart.
+ */
+export const LOGIN_HOLD_MS = 20 * 60_000;
+/** What a CLI's quiet "am I signed in?" command prints when you are not. */
+export const NOT_SIGNED_IN = /\b(please )?sign ?in\b|\blog ?in (required|first)\b|not (signed|logged) in|authentication required/i;
+const SIGNED_IN_TTL = 10 * 60_000;
 
 // ───────────────────────── local MCP tools ─────────────────────────
 
@@ -109,16 +128,72 @@ export function codexArgs(cfg: Config): string[] {
   return out;
 }
 
-function cliEngine(name: string, command: string, argv: string[] | (() => string[])): Engine {
+// Windows caps a command line at 32767 characters. Keep the start (the task) and the end (the latest failure details).
+const MAX_PROMPT_ARG = 30_000;
+
+/**
+ * Antigravity CLI takes the prompt as the value of `-p`, not on stdin. Its own print timeout is short, so it gets ours.
+ * Nobody can answer an approval prompt in a headless run, so prompts are skipped and its terminal sandbox is turned on.
+ */
+export function antigravityArgs(prompt: string, timeoutMs: number): string[] {
+  const half = MAX_PROMPT_ARG / 2;
+  const p = prompt.length > MAX_PROMPT_ARG ? `${prompt.slice(0, half)}\n…\n${prompt.slice(-half)}` : prompt;
+  return ['--sandbox', '--dangerously-skip-permissions', '--print-timeout', `${Math.ceil(timeoutMs / 1000)}s`, '-p', p];
+}
+
+/**
+ * A short failed run whose output says the CLI is signed out. A fallback for when the pre-run probe could not tell and no login page
+ * was seen: only a short failed run counts, so a long run whose output merely mentions authentication is not mistaken for it.
+ */
+export function signedOutRun(ok: boolean, out: string): boolean {
+  return !ok && out.length < 4000 && /authentication required|not (signed|logged) in|please (sign|log) in/i.test(out);
+}
+
+/** `argv` as a function gets the run, for tools that take the prompt as an argument (`stdin: false`). */
+function cliEngine(name: string, command: string, argv: string[] | ((ctx: RunCtx) => string[]), stdin = true, extraDirs: string[] = [], authProbe?: string[]): Engine {
+  // `extraDirs` are where the tool's own installer puts it, so a runner started before it was added to PATH still finds it.
+  const find = () => which(command) ?? (extraDirs.length ? which(command, { ...process.env, PATH: [process.env.PATH, ...extraDirs].filter(Boolean).join(delimiter) }) : null);
+  // `authProbe` is a quiet command that fails with "please sign in" when the CLI is signed out (agy: `models`). Asking it first means
+  // a signed-out CLI is never started for real, so it never gets the chance to open the browser's sign-in page.
+  let signedInAt = 0;
+  const signedOut = async (exe: string, cwd: string, signal: AbortSignal): Promise<boolean> => {
+    if (!authProbe || Date.now() - signedInAt < SIGNED_IN_TTL) return false;
+    const r = await run(exe, authProbe, { cwd, input: '', timeoutMs: 20_000, signal });
+    if (r.aborted || r.timedOut) return false; // could not tell: let the real run find out
+    if (r.code !== 0 && (NOT_SIGNED_IN.test(r.out) || LOGIN_NEEDED.test(r.out))) return true;
+    if (r.code === 0) signedInAt = Date.now();
+    return false;
+  };
   return {
     name,
-    unavailable: () => (which(command) ? null : `\`${command}\` is not installed or not on PATH`),
+    command,
+    unavailable: () => (find() ? null : `\`${command}\` is not installed or not on PATH`),
     async run(ctx) {
-      const exe = which(command);
+      const exe = find();
       if (!exe) return { ok: false, out: `${command} not found` };
-      const args = typeof argv === 'function' ? argv() : argv;
-      const r = await run(exe, args, { cwd: ctx.cwd, input: ctx.prompt, timeoutMs: ctx.timeoutMs, signal: ctx.signal, onData: ctx.onData });
+      const args = typeof argv === 'function' ? argv(ctx) : argv;
+      if (await signedOut(exe, ctx.cwd, ctx.signal)) return { ok: false, out: `${command} is not signed in`, loginNeeded: true, limitUntil: Date.now() + LOGIN_HOLD_MS };
+      // Stop the run the moment the CLI asks to sign in, instead of letting it wait for a login nobody is there to do.
+      const stop = new AbortController();
+      let seen = '';
+      let login = false;
+      const onData = (s: string) => {
+        ctx.onData(s);
+        if (login) return;
+        seen = (seen + s).slice(-2000);
+        if (LOGIN_NEEDED.test(seen)) {
+          login = true;
+          stop.abort();
+        }
+      };
+      const r = await run(exe, args, { cwd: ctx.cwd, input: stdin ? ctx.prompt : '', timeoutMs: ctx.timeoutMs, signal: AbortSignal.any([ctx.signal, stop.signal]), onData });
+      if (login && !ctx.signal.aborted) return { ok: false, out: r.out, loginNeeded: true, limitUntil: Date.now() + LOGIN_HOLD_MS };
       const ok = r.code === 0 && !r.timedOut && !r.aborted;
+      // The probe passed (or could not tell) yet the run failed saying it is signed out: pause the engine like any other signed-out CLI.
+      if (authProbe && !r.timedOut && !r.aborted && signedOutRun(ok, r.out)) {
+        signedInAt = 0;
+        return { ok: false, out: r.out, loginNeeded: true, limitUntil: Date.now() + LOGIN_HOLD_MS };
+      }
       const limited = !ok && LIMIT.test(tail(r.out, 4000));
       return { ok, out: r.out, timedOut: r.timedOut, aborted: r.aborted, ...(limited ? { limitUntil: Date.now() + 30 * 60_000 } : {}) };
     },
@@ -254,6 +329,7 @@ export function buildEngines(cfg: Config, reg: Registry, getIndex: () => CodeInd
   const m = new Map<string, Engine>();
   m.set('claude', cliEngine('claude', 'claude', () => claudeArgs(cfg)));
   m.set('codex', cliEngine('codex', 'codex', () => ['exec', '--sandbox', 'workspace-write', ...codexArgs(cfg), '-']));
+  m.set('antigravity', cliEngine('antigravity', 'agy', (ctx) => antigravityArgs(ctx.prompt, ctx.timeoutMs), false, process.env.LOCALAPPDATA ? [join(process.env.LOCALAPPDATA, 'agy', 'bin')] : [], ['models']));
   m.set('lmlink', apiEngine(reg, getIndex, repos, 'lmlink', 'lmlink'));
   m.set('bionic', apiEngine(reg, getIndex, repos, 'bionic', 'bionic'));
   m.set('api', apiEngine(reg, getIndex, repos));
