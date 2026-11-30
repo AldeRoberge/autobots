@@ -1,5 +1,6 @@
 import { gitRaw } from './git.ts';
 import type { Source, Status, Task } from './types.ts';
+import { DAY } from './util.ts';
 
 /**
  * Keeps the task list worth running. Two jobs, both rules rather than a model, so every decision names its rule:
@@ -26,7 +27,6 @@ export interface TriageOptions {
   maxListItems?: number;
 }
 
-const DAY = 86_400_000;
 const WAITING: Status[] = ['inbox', 'queued'];
 /** Sources the orchestrator may cancel: things autobots found by itself. */
 export const AUTO_SOURCES = new Set<Source>(['file', 'scout', 'todo']);

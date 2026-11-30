@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { statSync } from 'node:fs';
+import { appendFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import type { ProjectSwitch, State } from './types.ts';
@@ -30,6 +30,8 @@ export function isDir(p: string): boolean {
 }
 
 /** The UTC calendar day of an epoch-ms time, as `YYYY-MM-DD`. */
+/** One day in milliseconds. */
+export const DAY = 86_400_000;
 export const dayKey = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 /**
@@ -195,4 +197,13 @@ export const PROJECT_SWITCHES: readonly ProjectSwitch[] = ['ideas', 'goals', 'fi
  */
 export function projectOn(state: Pick<State, 'projects'>, name: string, key: ProjectSwitch, dflt = true): boolean {
   return state.projects?.[name]?.[key] ?? dflt;
+}
+
+/** Append to a log file, best effort: a log that cannot be written never fails the work it records. */
+export function appendLog(file: string, s: string) {
+  try {
+    appendFileSync(file, s);
+  } catch {
+    /* logs are best effort */
+  }
 }
