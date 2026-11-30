@@ -1569,9 +1569,9 @@ function prettyError(err, holdUntil) {
     }
   }
   // The untruncated body, when the server kept it, has the full message.
-  try { const j = JSON.parse(err.raw || ''); const e = (Array.isArray(j) ? j[0] : j)?.error ?? j; if (typeof e?.message === 'string') { msg = e.message; code ||= e.code || ''; } } catch {}
+  try { const j = JSON.parse(err.raw || ''); const e = (Array.isArray(j) ? j[0] : j)?.error ?? j; if (typeof e?.message === 'string') { msg = e.message; code ||= e.code == null ? '' : String(e.code); } } catch {}
   const link = err.link || /https?:\/\/[^\s"'<>)]+/.exec(err.raw || err.message || '')?.[0];
-  const nice = code ? code.toLowerCase().replace(/_/g, ' ') : '';
+  const nice = code ? String(code).toLowerCase().replace(/_/g, ' ') : '';
   const raw = err.raw || err.message;
   return h('div', { class: 'perr' },
     h('div', null, h('b', { class: 's-failed' }, ERR_HEAD[err.kind] || err.kind), nice ? h('span', { class: 'muted' }, ` (${nice})`) : null, holdUntil && holdUntil > Date.now() ? h('span', { class: 'muted sm', title: new Date(holdUntil).toLocaleString() }, ` · paused until ${new Date(holdUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`) : null),

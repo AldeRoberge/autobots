@@ -572,25 +572,25 @@ $keySpecs = @(
      ) },
   @{ Key = 'GEMINI_API_KEY'; Label = 'Gemini API key'; Url = 'https://aistudio.google.com/apikey'; Tier = 'free'; Icon = 0x2728
      Pattern = '^AIza[0-9A-Za-z_\-]{30,}$'; Strong = $true; Shape = 'starts with AIza'
-     Help = 'Free provider (Google AI Studio). Click Create API key.' },
+     Help = 'Free provider (Google AI Studio).'; Do = 'Click "Create API key".' },
   @{ Key = 'GROQ_API_KEY'; Label = 'Groq API key'; Url = 'https://console.groq.com/keys'; Tier = 'free'; Icon = 0x26A1
      Pattern = '^gsk_[A-Za-z0-9]{30,}$'; Strong = $true; Shape = 'starts with gsk_'
-     Help = 'Free provider. Create API Key.' },
+     Help = 'Free provider (Groq).'; Do = 'Click "Create API Key".' },
   @{ Key = 'OPENROUTER_API_KEY'; Label = 'OpenRouter API key'; Url = 'https://openrouter.ai/settings/keys'; Tier = 'free'; Icon = 0x1F500
      Pattern = '^sk-or-[A-Za-z0-9_\-]{30,}$'; Strong = $true; Shape = 'starts with sk-or-'
-     Help = 'Free provider (free models). Create Key.' },
+     Help = 'Free provider (OpenRouter, free models).'; Do = 'Click "Create Key".' },
   @{ Key = 'DEEPSEEK_API_KEY'; Label = 'DeepSeek API key'; Url = 'https://platform.deepseek.com/api_keys'; Tier = 'paid'; Icon = 0x1F433
      Pattern = '^sk-[A-Za-z0-9]{20,}$'; Strong = $false; Shape = 'starts with sk-'
-     Help = 'Cheap, NOT free once the signup grant is used. Skip it to stay on free providers only.' },
+     Help = 'Cheap, but NOT free once the signup grant is used. Skip it to stay on free providers only.'; Do = 'Click "Create new API key".' },
   @{ Key = 'ZAI_API_KEY'; Label = 'Z.ai API key'; Url = 'https://z.ai/manage-apikey/apikey-list'; Tier = 'free'; Icon = 0x1F9E0
      Pattern = '^[A-Za-z0-9._\-]{20,}$'; Strong = $false; Shape = '20+ letters, digits, dots or dashes'
-     Help = 'Free provider. Create a new API key.' },
+     Help = 'Free provider (Z.ai).'; Do = 'Click "Create a new API key".' },
   @{ Key = 'CLOUDFLARE_ACCOUNT_ID'; Label = 'Cloudflare account ID'; Url = 'https://dash.cloudflare.com/'; Tier = 'free'; Icon = 0x1F194
      Pattern = '^[0-9a-f]{32}$'; Strong = $true; Shape = '32 hex characters'
-     Help = 'Free provider (Workers AI). On the dashboard home, copy the Account ID next to your account name.' },
+     Help = 'Free provider (Cloudflare Workers AI). This is the ID of your Cloudflare account, not a secret key.'; Do = 'On the dashboard home, find your account name and copy the "Account ID" shown next to it.' },
   @{ Key = 'CLOUDFLARE_AI_TOKEN'; Label = 'Cloudflare AI token'; Url = 'https://dash.cloudflare.com/profile/api-tokens'; Tier = 'free'; Icon = 0x1F3AB
      Pattern = '^[A-Za-z0-9_\-]{30,}$'; Strong = $false; Shape = '30+ letters, digits, _ or -'
-     Help = 'Create Token, use the "Workers AI" template.' }
+     Help = 'Free provider (Cloudflare Workers AI). The token that lets autobots call it.'; Do = 'Click "Create Token", pick the "Workers AI" template, then create it and copy the token.' }
 )
 
 # Quoted words in a step ("Generate token") are highlighted instead of shown with quotes.
@@ -599,28 +599,57 @@ function Format-Quotes([string]$text) {
   return [regex]::Replace($text, '"([^"]+)"', [Text.RegularExpressions.MatchEvaluator]{ param($m) Paint $m.Groups[1].Value 'warn' })
 }
 
+# Splits text into lines of at most $width characters, on spaces.
+function Get-Wrapped([string]$text, [int]$width) {
+  $out = @()
+  $line = ''
+  foreach ($w in ($text -split ' ')) {
+    if ($line -and ($line.Length + 1 + $w.Length) -gt $width) { $out += $line; $line = $w }
+    elseif ($line) { $line += " $w" }
+    else { $line = $w }
+  }
+  if ($line) { $out += $line }
+  return $out
+}
+
+# One wrapped paragraph inside a card: "| lead text", continuation lines indented under the text.
+function Write-CardText([string]$bar, [string]$lead, [string]$leadStyle, [string]$text, [string]$style = '') {
+  $w = [Math]::Max(30, (Get-Width) - 6 - $lead.Length)
+  $lines = @(Get-Wrapped $text $w)
+  for ($i = 0; $i -lt $lines.Count; $i++) {
+    $l = if ($i -eq 0) { Paint $lead $leadStyle } else { ' ' * $lead.Length }
+    $t = if ($style) { Paint $lines[$i] $style } else { Format-Quotes $lines[$i] }
+    Write-Host ("  $bar  " + $l + $t)
+  }
+}
+
 # The card shown above each key prompt. Leaves the cursor after the prompt arrow.
 function Write-KeyCard($spec, [int]$pos, [int]$total, [string]$existing) {
   $g = $script:G
   $bar = Paint $g.v 'faint'
   $b = Get-Badge $spec.Tier
   Write-Host ''
-  Write-Host ('  ' + (Paint ($g.tl + $g.line) 'faint') + ' ' + (Paint "$pos/$total" 'dim') + '  ' + (Ico $spec.Icon) + (Paint $spec.Label 'bold+white') + '  ' + (Paint $b.Text $b.Style) + '  ' + (Paint $spec.Key 'dim'))
-  Write-Host ("  $bar  " + (Paint $spec.Help 'dim'))
-  if ($spec.Steps) {
-    Write-Host "  $bar"
-    $n = 0
-    foreach ($line in $spec.Steps) {
-      if ($line -match '^\s') { Write-Host ("  $bar       " + (Paint ($g.dot + ' ' + $line.TrimStart().Replace('->', $g.arrow)) 'white')) }
-      else { $n++; Write-Host ("  $bar  " + (Paint "$n." 'accent') + ' ' + (Format-Quotes $line)) }
-    }
-    Write-Host "  $bar"
+  Write-Host ('  ' + (Paint ($g.tl + $g.line) 'faint') + ' ' + (Paint "$pos/$total" 'dim') + '  ' + (Ico $spec.Icon) + (Paint $spec.Label 'bold+white') + '  ' + (Paint $b.Text $b.Style))
+  Write-CardText $bar '' '' $spec.Help 'dim'
+  Write-Host "  $bar"
+  $steps = $spec.Steps
+  if (-not $steps) {
+    $site = ([uri]$spec.Url).Host
+    $steps = @(
+      "Press Tab. This opens $site in your browser."
+      $spec.Do
+      'Copy it. This window picks it up by itself, or paste it here and press Enter.'
+    )
   }
-  if ($existing) { Write-Host ("  $bar  " + (Paint "$($g.dot) Already set ($(Get-Tail $existing)). Paste a new one to replace it, or press Enter to keep." 'ok')) }
-  else { Write-Host ("  $bar  " + (Paint "$($g.ring) Not set yet." 'warn')) }
-  $sep = " $($g.sep) "
-  Write-Host ("  $bar  " + (Paint "Tab opens the page${sep}copy the key and it is picked up by itself${sep}or paste it${sep}Enter/Esc skips" 'dim'))
-  Write-Host ('  ' + (Paint ($g.bl + $g.line + $g.ptr) 'accent') + ' ') -NoNewline
+  $n = 0
+  foreach ($line in $steps) {
+    if ($line -match '^\s') { Write-CardText $bar '      - ' 'dim' ($line.TrimStart().Replace('->', $g.arrow)) 'white' }
+    else { $n++; Write-CardText $bar "$n. " 'accent' $line }
+  }
+  Write-Host "  $bar"
+  if ($existing) { Write-CardText $bar "$($g.dot) " 'ok' "Already set ($(Get-Tail $existing)). Paste a new one to replace it, or press Enter to keep it." 'ok' }
+  else { Write-CardText $bar "$($g.ring) " 'warn' 'Not set yet. Enter or Esc skips it.' 'warn' }
+  Write-Host ('  ' + (Paint ($g.bl + $g.line + $g.ptr) 'accent') + ' ' + (Paint 'Paste the value here:' 'white') + ' ') -NoNewline
 }
 
 function Start-KeysGuide {
