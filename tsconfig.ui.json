@@ -1,0 +1,16 @@
+{
+  // The dashboard (ui/) is plain JavaScript loaded as ES modules, with no build step. Each file starts with // @ts-check,
+  // and this config checks them against the DOM types. Kept outside ui/ so it is not served as a page asset.
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": []
+  },
+  "include": ["ui"]
+}

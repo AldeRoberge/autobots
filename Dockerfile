@@ -55,7 +55,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-fund --no-audit && npm cache clean --force
 COPY src ./src
 COPY ui ./ui
-COPY scripts/import-keys.mjs ./scripts/import-keys.mjs
+COPY scripts ./scripts
 COPY docker/entrypoint.sh /usr/local/bin/autobots-entrypoint
 # Strip Windows line endings in case the checkout converted them, so the script runs on any host.
 # `autobots` on PATH, so `docker compose exec autobots autobots doctor` works too.

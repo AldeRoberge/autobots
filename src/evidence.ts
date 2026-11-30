@@ -7,9 +7,24 @@ const BROWSERS = [
   'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
 ];
 
-export const findBrowser = () => which('msedge') ?? which('google-chrome') ?? which('chromium') ?? BROWSERS.find((p) => existsSync(p)) ?? null;
+/** Commands Chromium-based browsers install on PATH (Windows, Linux package names, Snap and Flatpak-free installs). */
+const ON_PATH = ['msedge', 'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge', 'microsoft-edge-stable', 'brave-browser'];
+
+/** A Chromium-based browser that can take headless screenshots, or null. CHROME_PATH wins when it points at a file. */
+export const findBrowser = (): string | null => {
+  const own = process.env.CHROME_PATH;
+  if (own && existsSync(own)) return own;
+  for (const c of ON_PATH) {
+    const p = which(c);
+    if (p) return p;
+  }
+  return BROWSERS.find((p) => existsSync(p)) ?? null;
+};
 
 /**
  * Start the repo's preview server inside the finished worktree and take a headless screenshot.
@@ -23,7 +38,7 @@ export async function capture(
   signal: AbortSignal,
 ): Promise<{ file?: string; skipped?: string }> {
   const browser = findBrowser();
-  if (!browser) return { skipped: 'no Edge/Chrome found for screenshots' };
+  if (!browser) return { skipped: 'no Chrome, Edge or Chromium found for screenshots (set CHROME_PATH to use another one)' };
   const dir = join(home, 'evidence');
   mkdirSync(dir, { recursive: true });
   const file = `${name}.png`;

@@ -3,6 +3,7 @@ import { hostname } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Deliver, DeployConfig } from './types.ts';
+import { expandHome } from './util.ts';
 
 export interface CustomEngine {
   command: string;
@@ -191,7 +192,7 @@ export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT
   const num = (v: unknown, d: number, min = 1) => (typeof v === 'number' && v >= min ? v : d);
   return {
     ...base,
-    roots: Array.isArray(m.roots) && m.roots.length ? m.roots.map((r) => resolve(r)) : base.roots,
+    roots: Array.isArray(m.roots) && m.roots.length ? m.roots.map((r) => resolve(expandHome(String(r)))) : base.roots,
     deliver: m.deliver && ['merge', 'pr', 'branch'].includes(m.deliver) ? m.deliver : base.deliver,
     concurrency: Math.min(num(m.concurrency, base.concurrency), 64),
     perRepo: Math.min(num(m.perRepo, base.perRepo), 16),

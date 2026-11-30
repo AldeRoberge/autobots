@@ -1,6 +1,9 @@
 # Auto detect text files and perform LF normalization
 * text=auto
-
-# Shell scripts run inside the Linux container: keep them LF even on a Windows checkout.
+# Shell scripts must keep LF even in a Windows checkout (core.autocrlf=true), or bash fails on the \r.
 *.sh text eol=lf
+*.command text eol=lf
+# cmd.exe reads batch files with CRLF most reliably.
+*.bat text eol=crlf
+*.cmd text eol=crlf
 Dockerfile text eol=lf

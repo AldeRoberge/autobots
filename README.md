@@ -16,6 +16,8 @@ npm run up
 
 Then open http://127.0.0.1:4790.
 
+Or use the launcher for your system, which checks the machine, stops any older copy, starts autobots and opens the dashboard: `run.bat` on Windows (double-click it), `./run.sh` on Linux and macOS (or double-click `run.command` in the Finder). They take `keep` (reuse a running copy), `check` (report only) and `doctor`.
+
 ### Docker
 
 Prefer a container? `cp .env.docker.example .env`, set `REPOS_DIR`, then `docker compose up -d --build`. It runs the same on Windows, macOS and Linux. See [docs/docker.md](docs/docker.md) ([français](docs/docker.fr.md)) for volumes, engine sign-ins, and what works inside a container.
@@ -25,16 +27,19 @@ Prefer a container? `cp .env.docker.example .env`, set `REPOS_DIR`, then `docker
 The first time you open the dashboard it lands on the **Setup** tab (it stays in the sidebar, and a banner points at it until you finish or skip). Three steps, none of them permanent:
 
 1. **Project folders.** *Scan this computer* looks in the usual places (Documents, Desktop, GitHub, source, code, projects, …) up to three folders deep and suggests the folders that hold your git projects, biggest first. Tick the ones you want and press *Add*. You can also scan one folder you name, add a folder without scanning, or opt in to *Scan every drive* (slow, capped at five minutes). Your choice is saved to `roots` in `data/config.json` and takes effect at once, with no restart.
-2. **Engines and accounts.** Which coding engines are ready, *Install now* for the ones autobots can install (Windows), and sign-in buttons for Claude and ChatGPT subscriptions.
+2. **Engines and accounts.** Which coding engines are ready, *Install now* for the ones autobots can install (Windows, Linux and macOS; no admin rights needed), and sign-in buttons for Claude and ChatGPT subscriptions.
 3. **API keys.** Paste a key for any provider that lacks one (each row links to where to get it). The key is saved to `data/keys.json` and tested right away; it is never sent back to the browser or written to the log.
 
 Prefer a terminal? `npm run onboard` walks the same steps with prompts (typing a key is hidden); `npm run onboard -- --check` only prints the checklist. If autobots is already running, restart it afterwards so it picks up what the terminal saved. Setup is finished once you press *Finish setup* (or *Skip for now*); you can come back any time.
 
 `npm run doctor` checks Node, git, gh, each engine, each provider key, plugin load errors, the configured roots and how many repos it found.
 
-### Windows: install the agent CLIs
+### Install the agent CLIs
 
+**Windows:** 
 `setup.bat` (double-click it) runs `scripts/install-harnesses.ps1`, which finds or installs the coding-agent CLIs (Claude Code, Codex, Gemini CLI, Qwen Code, opencode, Aider), proves each one runs, then walks through the API keys for `.env` (paste a key, or just copy it in the browser and it is picked up from the clipboard) and signing in to each tool. It then runs `npm install` and the doctor. Safe to re-run. `setup.bat -Update` also upgrades installed tools, `setup.bat -Check` only reports, and `powershell -File scripts\install-harnesses.ps1 -Only claude,codex` limits it to some tools.
+
+**Linux and macOS:** `./setup.sh` runs `scripts/install-harnesses.sh`, which finds or installs Claude Code (its official installer), Codex, Gemini CLI, Qwen Code and opencode (npm) and Aider (uv), proves each one runs, then runs `npm install`, the doctor and `npm run onboard` for folders and keys. It never uses sudo: when the global npm folder belongs to root (a distro-packaged Node), npm tools go to `~/.local/bin`, which autobots adds to its own PATH at start. `./setup.sh --update` also upgrades installed tools, `./setup.sh --check` only reports, and `scripts/install-harnesses.sh --only claude,codex` limits it to some tools. Antigravity CLI is not installed by this script; install it yourself if you want it.
 
 ## npm scripts
 
@@ -479,7 +484,7 @@ One deploy runs at a time per repo. When several merges land while one is deploy
 
 ## Screenshots
 
-Set `repos.<name>.preview` to show the result of a change. After checks pass, autobots runs `command` inside the finished worktree, waits up to `waitMs` (default 25 s) for `url` to answer, and takes a headless Edge or Chrome screenshot at 1280x900. The image is saved to `data/evidence/` and recorded on the task. Edge or Chrome must be installed.
+Set `repos.<name>.preview` to show the result of a change. After checks pass, autobots runs `command` inside the finished worktree, waits up to `waitMs` (default 25 s) for `url` to answer, and takes a headless screenshot at 1280x900 with Chrome, Edge, Chromium or Brave (found on PATH or in the usual install folders; set `CHROME_PATH` to pick another Chromium-based browser). The image is saved to `data/evidence/` and recorded on the task.
 
 ## Multiple computers
 
@@ -492,7 +497,7 @@ Each computer runs its own autobots. To see them together:
 
 Peers are polled every 5 seconds through `GET /api/summary`, using the peer's token as a bearer token (set `token` on the peer entry if it differs). Their summaries appear in the dashboard. Their tasks are not copied.
 
-There is no sign-in flow. A browser gives the token once by posting it to `POST /api/login`, which sets an HttpOnly `ab_token` cookie that lasts a year.
+There is no sign-in flow. A browser gives the token once by posting it to `POST /api/login`, which sets an HttpOnly `ab_session` cookie that lasts a year. The cookie holds a signed session (HS256, keyed from the token), never the token itself, so changing the token signs every browser out. Browsers signed in by an older version still hold the raw token in an `ab_token` cookie: it keeps working, and the first request with it swaps it for an `ab_session` cookie.
 
 ## Hosted copy: alderoberge.com/autobots
 
@@ -520,9 +525,11 @@ Two things only a console can do, both once:
 1. Google allows redirect URIs to be added only in its console: add `https://alderoberge.com/autobots/auth/callback` to the OAuth client. When run by hand, the script opens that page with the URI on your clipboard, and it reports when the client JSON does not list it.
 2. Optional second lock, as for management: a Cloudflare Access application for `alderoberge.com/autobots*`, with a Bypass policy for `/autobots/ingest` (the Worker still requires `INGEST_TOKEN` there).
 
-## Running 24/7 on Windows
+## Running 24/7
 
-Run it at logon with Task Scheduler. From PowerShell, in the autobots folder:
+**Linux and macOS:** `scripts/install-autostart.sh` starts autobots now and at every login, and restarts it if it crashes: a systemd user service on Linux (`systemctl --user status autobots`; run `loginctl enable-linger $USER` to keep it running while you are logged out) and a LaunchAgent on macOS. Output goes to `data/autostart.log`. `--remove` takes it out, `--dry-run` shows what it would write.
+
+**Windows:** `scripts/install-autostart.ps1` registers a logon task with no console window (`-Remove` takes it out). To do it by hand with Task Scheduler, from PowerShell in the autobots folder:
 
 ```powershell
 $action = New-ScheduledTaskAction -Execute 'node' -Argument 'src/cli.ts up' -WorkingDirectory 'C:\Users\you\Documents\GitHub\autobots'
@@ -536,7 +543,7 @@ Replace the path with your own. If `node` is not on the PATH for scheduled tasks
 ## Ported from management
 
 - **Usage history.** Every account poll is sampled into `data/history.json` (14 days). Trends and "full around" times are estimates (`autobots usage`).
-- **Windows toasts** when an account window crosses 90%, reaches 100% or resets. `NOTIFY=off` turns them off.
+- **Desktop notifications** when an account window crosses 90%, reaches 100% or resets: a toast on Windows, Notification Center on macOS, `notify-send` on Linux. `NOTIFY=off` turns them off.
 - **LM Studio** is a provider (`lmstudio`, `http://localhost:1234/v1`; `LMSTUDIO_BASE_URL`, `LMSTUDIO_MODEL`).
 - **Other agents** running on this computer: `autobots agents`.
 - **Read-only commands** against the running server: `why <id>`, `runs [n]`, `repos`, `spend`, `usage`, `ai`.
@@ -562,7 +569,7 @@ Run from the project root, using `node src/cli.ts` (or the npm scripts where one
 
 ## HTTP API
 
-Served on `cfg.host:cfg.port`. Routes marked *token* need the token (bearer header or the `ab_token` cookie) when one is set. Every POST except `/api/login` also needs the header `x-autobots: 1`. Task ids may be a unique prefix.
+Served on `cfg.host:cfg.port`. Routes marked *token* need the token (bearer header or the `ab_session` cookie) when one is set. Every POST except `/api/login` also needs the header `x-autobots: 1`. Task ids may be a unique prefix.
 
 | method | path | body | returns |
 | --- | --- | --- | --- |
@@ -573,7 +580,7 @@ Served on `cfg.host:cfg.port`. Routes marked *token* need the token (bearer head
 | GET | `/api/branches?repo=<name>` | | the branch graph, branch states and activity of one project; `since` skips an unchanged answer (token) |
 | GET | `/api/tasks/:id/log` | | latest attempt log, last 30 KB (token) |
 | GET | `/evidence/:file.png` | | a screenshot, no token |
-| POST | `/api/login` | `{ "token" }` | sets the `ab_token` cookie |
+| POST | `/api/login` | `{ "token" }` | sets the `ab_session` cookie |
 | POST | `/api/tasks` | `{ "repo", "prompt", "priority"?: 1-3, "engine"? }` | `201 { id }` (token) |
 | POST | `/api/goals` | `{ "text" }` | `201 { id }` (token) |
 | POST | `/api/tasks/:id/approve` | | move an inbox task to queued (token) |
@@ -617,13 +624,12 @@ Errors return `{ "error": { "code", "message" } }`.
 - **Only one task runs at a time**: tasks wait in the inbox until approved when `autoqueue` (task files) or `scout.autoQueue` is `false`. Use **Approve all** on the Tasks page, or raise `concurrency`/`perRepo` if they are set low.
 - **A goal item or scout says `reply JSON did not parse`**: a model's reply could not be read even after repairing the usual slips (line breaks or quotes inside strings, stray escapes, trailing commas). autobots asks the next provider once more; if that also fails, the item shows both providers. Every unreadable reply is saved whole in `data/replies/` (the newest 50) and named in the activity log, so you can see what the model sent. `it was cut off` means the model stopped mid-reply.
 - **A task is `blocked`**: it hit `maxAttempts`. Check its log (`GET /api/tasks/:id/log`), then retry with `POST /api/tasks/:id/retry`.
-- **Screenshots missing**: a `preview` needs Edge or Chrome installed. A failed screenshot never fails the task.
+- **Screenshots missing**: a `preview` needs Chrome, Edge, Chromium or Brave installed (or `CHROME_PATH` set). A failed screenshot never fails the task.
 
 ## Development
 
 ```sh
-npm run typecheck
-npm test
+npm run check   # typecheck, then the tests
 ```
 
-`npm test` runs `test/*.test.ts` with the Node test runner.
+`npm test` runs `test/*.test.ts` with the Node test runner. [ARCHITECTURE.md](ARCHITECTURE.md) maps the code: what each module does, how a task flows through them, and where state lives.
