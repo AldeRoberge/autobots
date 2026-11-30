@@ -40,6 +40,14 @@ describe('what a blocked task needs from you', () => {
     assert.deepEqual(askFor(blocked([], 'something odd')), { to: 'look at what went wrong', why: 'Something odd.' });
   });
 
+  it('names the real cause when an engine keeps stopping, and says what to do', () => {
+    const reason = 'bionic could not answer: timed out after 120s, and it has stopped 7 times in a row';
+    const ask = askFor(blocked([at({ outcome: 'engine-error', engine: 'bionic', reason })], reason))!;
+    assert.equal(ask.to, 'retry on another engine, or fix bionic');
+    assert.match(ask.why, /^Bionic could not answer|^bionic could not answer: timed out after 120s/i);
+    assert.match(ask.why, /Retry with/);
+  });
+
   it('asks nothing of a task that is not blocked', () => {
     assert.equal(askFor({ ...blocked([]), status: 'queued' }), null);
   });

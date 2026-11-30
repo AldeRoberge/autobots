@@ -2702,7 +2702,13 @@ function computersView() {
     relabel(go, 'Add');
   } },
     h('b', null, 'Add a computer'),
-    h('div', { class: 'meta', style: 'margin:4px 0 8px' }, 'Run autobots on the other computer, then type its address. Its name and status fill in by themselves.'),
+    S.finding?.on
+      ? h('div', { class: 'meta', style: 'margin:4px 0 8px' }, ico('running', 'spin s-running', 12), ' Looking for other computers on this network. Any computer running autobots with the same token shows up here by itself.')
+      : h('div', { class: 'meta', style: 'margin:4px 0 8px' }, `Computers are not found automatically here (${S.finding?.why || 'unknown'}). Run autobots on the other computer, then type its address.`),
+    (S.nearby || []).map((n) => h('div', { class: 'meta s-failed', style: 'margin:4px 0 8px' },
+      n.why === 'token' ? `${n.name || n.ip} (${n.ip}) is on the network but uses a different token. ` : `${n.name || n.ip} (${n.ip}) answered but could not be reached over HTTP; a firewall may be blocking port ${n.port}. `,
+      n.why === 'token' ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); addr.value = n.ip; tok.style.display = 'block'; tok.focus(); } }, 'Add it with its token') : null)),
+    h('div', { class: 'meta', style: 'margin:8px 0 4px' }, 'Or type its address:'),
     h('div', { style: 'display:flex;gap:8px' }, addr, go),
     tok,
     h('a', { href: '#', class: 'sm', style: 'display:inline-block;margin-top:6px', onclick: (e) => { e.preventDefault(); tok.style.display = 'block'; e.target.remove(); } }, 'It uses a different token'),
@@ -2710,7 +2716,7 @@ function computersView() {
   return h('div', { class: 'grid' }, S.computers.map((c) => {
     const d = c.data;
     return h('div', { class: 'box', style: 'padding:12px 16px' },
-      h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('span', { class: `dot ${c.online ? 'ok' : 'error'}`, style: 'margin:0' }), h('b', { class: 'grow' }, c.name, c.self ? ' (this computer)' : ''), c.url ? h('a', { href: c.url, target: '_blank', rel: 'noreferrer', class: 'sm' }, 'open') : null, c.self || S.hosted ? null : h('button', { class: 'btn sm', title: 'Stop showing this computer', onclick: async () => (await askDialog({ title: `Remove ${c.name}?`, icon: 'trash', tone: 'danger', message: 'This computer stops showing in the list and its tasks and projects disappear from this dashboard.', note: 'Nothing is deleted on that computer. Use “Add a computer” on this tab to bring it back.', confirmLabel: 'Remove' })) && act('/api/peers/remove', { name: c.name }, `Removed ${c.name}`) }, 'Remove')),
+      h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('span', { class: `dot ${c.online ? 'ok' : 'error'}`, style: 'margin:0' }), h('b', { class: 'grow' }, c.name, c.self ? ' (this computer)' : ''), c.url ? h('a', { href: c.url, target: '_blank', rel: 'noreferrer', class: 'sm' }, 'open') : null, c.self || S.hosted ? null : h('button', { class: 'btn sm', title: 'Stop showing this computer', onclick: async () => (await askDialog({ title: `Remove ${c.name}?`, icon: 'trash', tone: 'danger', message: 'This computer stops showing in the list and its tasks and projects disappear from this dashboard.', note: 'Nothing is deleted on that computer. It is not added again by itself; type its address under “Add a computer” to bring it back.', confirmLabel: 'Remove' })) && act('/api/peers/remove', { name: c.name }, `Removed ${c.name}`) }, 'Remove')),
       c.online && d
         ? [h('div', { class: 'meta' }, h('span', { class: d.paused ? 's-running' : 's-ok', style: 'font-weight:600' }, d.paused ? 'Paused' : 'Running'), ' · loop ', when(d.tickAt), ' · up ', when(d.startedAt, 'elapsed')),
            h('div', { class: 'meta' }, ...(c.self
@@ -3521,7 +3527,7 @@ function openMore() {
     h('div', { class: 'sheet-bg', onclick: close }),
     h('div', { class: 'sheet-in', role: 'dialog', 'aria-label': 'More' },
       h('div', { class: 'grab' }),
-      TABS.filter(([k]) => !BAR.some(([b]) => b === k)).map(([k, label]) => h('button', { type: 'button', class: 'li', onclick: go(k) }, h('span', { class: 'li-i' }, tabIcon(k)), h('span', { class: 'grow' }, label), ico('chev', 'muted'))),
+      navTabs().filter(([k]) => !BAR.some(([b]) => b === k)).map(([k, label]) => h('button', { type: 'button', class: 'li', onclick: go(k) }, h('span', { class: 'li-i' }, tabIcon(k)), h('span', { class: 'grow' }, label), ico('chev', 'muted'))),
       S && !S.hosted ? h('button', { type: 'button', class: 'li', onclick: () => { close(); askToggle(true); } }, h('span', { class: 'li-i' }, ico('sparkle')), h('span', { class: 'grow' }, 'Ask AI'), ico('chev', 'muted')) : null,
       S && !S.hosted ? h('button', { type: 'button', class: 'li', onclick: () => { close(); act('/api/runner', { paused: !S.computer.paused }); } }, h('span', { class: 'li-i' }, tabIcon(S.computer.paused ? 'play' : 'pause')), h('span', { class: 'grow' }, S.computer.paused ? 'Resume all work' : 'Pause all work')) : null,
       h('button', { type: 'button', class: 'li', onclick: () => { close(); $('#theme').click(); } }, h('span', { class: 'li-i' }, tabIcon('theme')), h('span', { class: 'grow' }, 'Toggle light or dark'))));
@@ -4089,6 +4095,10 @@ function openLost(since) {
 // ───────── shell ─────────
 const view ={ name: 'home' };
 const TABS = [['home', 'Overview'], ['team', 'Agents'], ['tasks', 'Tasks'], ['projects', 'Projects'], ['branches', 'Branches'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['stats', 'Stats'], ['computers', 'Computers'], ['activity', 'Activity'], ['onboarding', 'Setup'], ['settings', 'Settings']];
+/** Once setup is finished (or on the read-only copy, which has none) the Setup tab goes away; Settings links to it instead. */
+const setupHidden = () => !S.onboarding || S.onboarding.done;
+/** The tabs to list in the sidebar, the More sheet and the Go to menu. The Setup page itself stays reachable at #onboarding. */
+const navTabs = () => TABS.filter(([k]) => k !== 'onboarding' || !setupHidden());
 // Themes. 'system' follows the OS; 'dark'/'light' are built in; the rest are custom (CSS in app.css).
 const THEMES = [
   { id: 'system', name: 'Match my computer', note: 'Light or dark, whichever your system uses' },
@@ -4117,11 +4127,19 @@ function settingsView() {
     return h('button', { type: 'button', class: 'theme-opt', 'aria-pressed': cur === t.id ? 'true' : 'false', title: t.note, onclick: () => applyTheme(t.id) },
       sw, h('b', null, t.name), h('span', { class: 'muted sm' }, t.note));
   }));
+  const ob = S.onboarding;
   return h('div', null,
     h('h2', null, 'Settings'),
     h('h3', null, 'Theme'),
     h('p', { class: 'muted sm' }, 'Pick a look. It is saved in this browser only.'),
-    grid);
+    grid,
+    ob && !S.hosted ? [
+      h('h3', null, 'Setup'),
+      h('p', { class: 'muted sm' }, ob.done ? 'Setup is finished. Come back to change your project folders, sign in an engine or add API keys.' : 'Setup is not finished yet.'),
+      h('div', { class: 'box' }, ob.steps.map((s) => h('div', { class: 'row', style: 'padding:8px 16px;align-items:center;flex-wrap:wrap;row-gap:2px' },
+        h('span', { class: `dot ${SU_DOT[s.status]}`, style: 'margin-top:0' }), h('b', { style: 'min-width:110px' }, s.label), h('span', { class: 'meta', style: 'margin:0;flex:1 1 220px;min-width:0;overflow-wrap:anywhere' }, s.detail)))),
+      h('div', { style: 'margin-top:10px' }, h('a', { class: 'btn', href: '#onboarding' }, ob.done ? 'Open setup' : 'Continue setup')),
+    ] : null);
 }
 // Inline SVG icons for the header tabs (static strings, stroke uses currentColor).
 const TAB_ICONS = {
@@ -4306,7 +4324,7 @@ function setupView() {
     suCard(by.engines, '2. Engines and accounts', ...suEngines()),
     suCard(by.providers, '3. API keys', ...suKeys()),
     h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap' },
-      h('button', { class: 'btn primary', type: 'button', onclick: async () => { try { await api('/api/onboarding/done', {}); toast('Setup finished'); location.hash = '#home'; } catch (e) { toast(e.message, true); } } }, ob.done ? 'Back to the overview' : todo ? 'Skip for now' : 'Finish setup'),
+      h('button', { class: 'btn primary', type: 'button', onclick: async () => { try { if (!ob.done) { await api('/api/onboarding/done', {}); toast('Setup finished. You can find it again in Settings.'); } location.hash = ob.done ? '#settings' : '#home'; } catch (e) { toast(e.message, true); } } }, ob.done ? 'Back to settings' : todo ? 'Skip for now' : 'Finish setup'),
       h('span', { class: 'muted sm' }, 'Prefer the terminal? Run "npm run onboard".')));
 }
 
@@ -4471,9 +4489,10 @@ function render(force) {
   const blocked = S.tasks.filter((t) => t.status === 'blocked').length;
   const okP = S.providers.filter((p) => p.health.status === 'ok').length;
   const counts = { tasks: open, projects: (S.repos || []).length, ideas: S.ideas.filter((i) => !i.vetoed).length, providers: `${okP}/${S.providers.filter((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled').length}`, computers: S.computers.filter((c) => c.online).length, home: blocked || '', team: allAgents().length, onboarding: (S.onboarding?.steps || []).filter((s) => s.status === 'todo').length || '' };
-  const navCur = view.name === 'project' ? 'projects' : view.name;
+  // The finished Setup page lives under Settings, so Settings is the tab that lights up while it is open.
+  const navCur = view.name === 'project' ? 'projects' : view.name === 'onboarding' && setupHidden() ? 'settings' : view.name;
   paintTabbar(counts);
-  $('#nav').replaceChildren(...TABS.flatMap(([k, label]) => [
+  $('#nav').replaceChildren(...navTabs().flatMap(([k, label]) => [
     k === 'providers' ? h('div', { class: 'nav-sep', role: 'separator' }) : null,
     h('a', { href: `#${k}`, 'aria-current': navCur === k ? 'page' : null }, tabIcon(k), label, counts[k] || counts[k] === 0 ? h('span', { class: `cnt${k === 'home' && blocked ? ' attn' : ''}` }, counts[k]) : null),
   ]).filter(Boolean));
@@ -4799,7 +4818,7 @@ function boot() {
       if (S && !S.hosted) items.push({ label: 'Ask AI', icon: 'text', hint: 'A', run: () => askToggle(true) });
       // The read-only hosted copy hides the header's pause button, so the menu leaves it out too.
       if (S && !S.hosted) items.push({ label: S.computer.paused ? 'Resume work' : 'Pause work', icon: S.computer.paused ? 'play' : 'pause', run: () => $('#pause')?.click() });
-      items.push({ label: 'Go to', icon: 'goto', sub: TABS.map(([k, label]) => ({ label, icon: k, current: view.name === k, run: () => (location.hash = `#${k}`) })) });
+      items.push({ label: 'Go to', icon: 'goto', sub: navTabs().map(([k, label]) => ({ label, icon: k, current: view.name === k, run: () => (location.hash = `#${k}`) })) });
       const cur = currentTheme();
       items.push({
         label: 'Theme',

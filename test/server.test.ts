@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { request, type IncomingHttpHeaders } from 'node:http';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { loadConfig, type Config } from '../src/config.ts';
 import { Registry } from '../src/providers/registry.ts';
 import { builtin } from '../src/providers/builtin.ts';
 import { Runner } from '../src/runner.ts';
+import { proofFor } from '../src/lan.ts';
 import { startServer } from '../src/server.ts';
 import { Log, Store } from '../src/store.ts';
 
@@ -530,6 +531,58 @@ describe('peers', () => {
     } finally {
       await teardown(a);
       await teardown(b);
+    }
+  });
+});
+
+describe('finding computers', () => {
+  it('proves it knows the token without needing one, and gives nothing to a bad request', async () => {
+    const h = await harness({ token: 'secret-token', name: 'bee' });
+    try {
+      const nonce = 'ab'.repeat(8);
+      const ok: Json = await (await fetch(`${h.url}/api/hello?nonce=${nonce}`)).json();
+      assert.equal(ok.name, 'bee');
+      assert.equal(ok.proof, proofFor('secret-token', nonce));
+      assert.ok(!JSON.stringify(ok).includes('secret-token'));
+      assert.equal((await fetch(`${h.url}/api/hello?nonce=nothex!`)).status, 404);
+      assert.equal((await fetch(`${h.url}/api/hello`)).status, 404);
+    } finally {
+      await teardown(h);
+    }
+  });
+  it('adds a computer that announces itself with the same token, and only that one', { skip: !Object.values(networkInterfaces()).some((l) => l?.some((a) => a.family === 'IPv4' && !a.internal)) && 'no network interface' }, async () => {
+    const a = await harness({ token: 'shared', name: 'ay', host: '0.0.0.0' });
+    const b = await harness({ token: 'shared', name: 'bee', host: '0.0.0.0' });
+    const c = await harness({ token: 'other', name: 'sea', host: '0.0.0.0' });
+    try {
+      let comps: Json[] = [];
+      const end = Date.now() + 15_000;
+      while (Date.now() < end) {
+        comps = (await getState(a.url)).computers;
+        if (comps.some((x) => x.name === 'bee' && x.online)) break;
+        await sleep(300);
+      }
+      const bee = comps.find((x) => x.name === 'bee');
+      assert.ok(bee?.online, 'bee is found without anyone typing an address');
+      assert.equal(comps.filter((x) => x.name === 'bee').length, 1, 'found once, not once per network adapter');
+      assert.ok(!comps.some((x) => x.name === 'sea'), 'a computer with another token is not added');
+      const st: Json = await getState(a.url);
+      assert.ok(st.nearby.some((n: Json) => n.name === 'sea' && n.why === 'token'), 'it is offered with its token instead');
+    } finally {
+      await teardown(a);
+      await teardown(b);
+      await teardown(c);
+    }
+  });
+  it('says why it is not looking when only this computer can reach it', async () => {
+    const h = await harness();
+    try {
+      const s: Json = await getState(h.url);
+      assert.equal(s.finding.on, false);
+      assert.match(s.finding.why, /loopback|token/);
+      assert.deepEqual(s.nearby, []);
+    } finally {
+      await teardown(h);
     }
   });
 });

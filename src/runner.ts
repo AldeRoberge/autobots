@@ -1028,6 +1028,7 @@ export class Runner {
       const counted = () => t.attempts.length - (t.epoch ?? 0);
       if (r.limitUntil && !r.loginNeeded && (t.limitHits = (t.limitHits ?? 0) + 1) > 6) {
         delete r.limitUntil; // a task that keeps hitting "limits" is the problem, not the engine
+        r.reason = `${r.reason ?? `${engine.name} failed`}, and it has stopped ${t.limitHits} times in a row`;
       }
       if (r.outcome === 'interrupted' || r.limitUntil) {
         t.attempts.pop(); // does not count against the task
