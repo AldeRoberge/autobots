@@ -32,8 +32,6 @@ export function isDir(p: string): boolean {
 }
 
 /** The UTC calendar day of an epoch-ms time, as `YYYY-MM-DD`. */
-/** One day in milliseconds. */
-export const DAY = 86_400_000;
 export const dayKey = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 /**
