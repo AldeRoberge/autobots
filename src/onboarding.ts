@@ -1,8 +1,8 @@
-import { statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { saveConfigKeys } from './config.ts';
 import { candidateScanRoots, driveRoots, scanForRepos, suggestRoots, type RootSuggestion } from './discover.ts';
 import type { Runner } from './runner.ts';
+import { isDir } from './util.ts';
 
 /**
  * First-run setup, shared by the dashboard's Setup tab and `autobots onboard`:
@@ -54,13 +54,6 @@ export function onboardingStatus(r: Runner): OnboardingView {
   return { needs: !cfg.onboarding.done && (folders.status === 'todo' || nothingRuns), done: cfg.onboarding.done, steps, roots: cfg.roots, rootsChosen: cfg.rootsChosen, repos: r.repos.length };
 }
 
-function isDir(p: string): boolean {
-  try {
-    return statSync(p).isDirectory();
-  } catch {
-    return false;
-  }
-}
 
 /** Check a list of folders the user typed: absolute, existing directories, no duplicates. Throws a sentence for the first bad one. */
 export function validateRoots(list: unknown): string[] {

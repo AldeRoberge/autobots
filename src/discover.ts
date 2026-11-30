@@ -4,16 +4,10 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { deployConfig, type Config } from './config.ts';
 import { defaultBranch, gitRaw } from './git.ts';
 import type { Repo } from './types.ts';
+import { isDir } from './util.ts';
 
 const SKIP = new Set(['node_modules', '.git', 'dist', 'build', 'target', 'vendor']);
 
-function isDir(p: string) {
-  try {
-    return statSync(p).isDirectory();
-  } catch {
-    return false;
-  }
-}
 
 /** Every git clone under the roots, two levels deep. */
 export function findClones(roots: string[]): string[] {
