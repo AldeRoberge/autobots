@@ -42,6 +42,8 @@ The release workflow uses GitHub-hosted runners, so it runs only once the reposi
 gh release create v0.4.0 --verify-tag --generate-notes
 ```
 
+The same tag also runs the [launcher workflow](../.github/workflows/launcher.yml), which builds the [launcher](../launcher/README.md) for Windows, Linux and macOS and attaches the files and `SHA256SUMS.txt` to the release once it exists. While the repository is private only the Windows launcher is built (on the self-hosted runner); download it from the workflow run's artifacts and attach it with `gh release upload v0.4.0 <file>`.
+
 ## Release notes
 
 GitHub generates the notes from the titles of the merged pull requests, so write titles a user can understand ("Add a per-project deploy timeout", not "fix deploy.ts"). Before publishing a release with breaking changes, edit the notes to start with what users must do.
@@ -53,4 +55,4 @@ git pull
 npm install
 ```
 
-Then restart autobots. Their `data/` folder is kept.
+Then restart autobots. Their `data/` folder is kept. Users of the [launcher](../launcher/README.md) just run it again: it offers the new release and keeps local changes and `data/`.

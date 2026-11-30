@@ -38,6 +38,8 @@ Ouvrez **http://127.0.0.1:4790**. Une courte configuration trouve vos projets et
 
 Ou double-cliquez simplement sur `run.bat` (Windows) ou `run.command` (macOS), ou lancez `./run.sh` (Linux).
 
+Pas de git clone ? Téléchargez le [lanceur](launcher/README.md) pour votre système depuis la dernière version et double-cliquez dessus : il installe, met à jour et démarre autobots.
+
 Vous préférez les conteneurs ? Voir [Docker](docs/docker.fr.md).
 
 ## Ce que ça fait
