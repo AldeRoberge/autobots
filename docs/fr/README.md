@@ -9,6 +9,7 @@ autobots est un programme que vous laissez tourner. Vous lui dites ce que vous v
 | | |
 | --- | --- |
 | **[Premiers pas](getting-started.md)** | Installer, lancer, et voir votre première tâche livrée, en une dizaine de minutes. Windows, macOS et Linux. |
+| **[Docker](../docker.fr.md)** | Faire tourner autobots dans un conteneur sous Windows, macOS ou Linux : volumes, connexions des moteurs, et ce qui marche dans un conteneur. |
 | **[Cas d'usage et recettes](use-cases.md)** | Des exemples concrets : corriger un test qui échoue, mettre à jour dix dépôts d'un coup, laisser autobots réparer votre CI, déployer à chaque fusion, et plus. |
 
 ## Référence (en anglais)

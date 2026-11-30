@@ -131,3 +131,62 @@ jobs:
       - name: Worker bundles without deploying
         working-directory: worker
         run: npx wrangler deploy --dry-run --outdir dist
+
+  # The same checks on a self-hosted Linux runner while the repository is private, plus the shell scripts.
+  # Register one with the labels self-hosted, linux, autobots (GitHub: Settings > Actions > Runners > New runner).
+  self-hosted-linux:
+    name: lint, typecheck, test, shell scripts (self-hosted Linux)
+    # Never for pull requests from forks: their code would run on the maintainer's computer.
+    if: ${{ github.event.repository.private && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: [self-hosted, linux, autobots]
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci --no-fund --no-audit
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Shell scripts parse
+        run: for f in setup.sh run.sh run.command scripts/*.sh; do bash -n "$f" || exit 1; done
+
+      # Errors fail the job; warnings and style notes are only shown. Skipped with a notice when shellcheck is not installed.
+      - name: shellcheck
+        run: |
+          if ! command -v shellcheck >/dev/null; then echo "::notice::shellcheck is not installed on this runner (apt install shellcheck)"; exit 0; fi
+          shellcheck -S error setup.sh run.sh run.command scripts/*.sh
+          shellcheck -f gcc setup.sh run.sh run.command scripts/*.sh || true
+
+  # macOS: covered by the hosted matrix above once the repository is public. A self-hosted Mac job, off for now:
+  # self-hosted-macos:
+  #   name: lint, typecheck, test (self-hosted macOS)
+  #   if: ${{ github.event.repository.private && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+  #   runs-on: [self-hosted, macos, autobots]
+  #   defaults:
+  #     run:
+  #       shell: bash
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: actions/setup-node@v4
+  #       with:
+  #         node-version: 22
+  #     - run: npm ci --no-fund --no-audit
+  #     - run: npm run lint
+  #     - run: npm run typecheck
+  #     - run: npm test
+  #     - run: for f in setup.sh run.sh run.command scripts/*.sh; do bash -n "$f" || exit 1; done
