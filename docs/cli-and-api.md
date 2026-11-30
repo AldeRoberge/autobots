@@ -128,4 +128,4 @@ curl -X POST http://127.0.0.1:4790/api/tasks \
 
 `POST /api/ask` with `{ "messages": [...], "mode": "smart" | "fast", "fanout": 1-5 }` answers questions about your code, projects and tasks as a server-sent event stream (`plan`, `step`, `answer`, `fail`, `merging`, `merged`, `error`, `done`).
 
-The dashboard uses a few more routes (git actions on the Projects tab, peers, account sign-in). They are all in `src/server.ts`.
+The dashboard uses a few more routes (git actions on the Projects tab, peers, account sign-in). They are all in `src/routes/`.

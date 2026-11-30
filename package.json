@@ -21,7 +21,7 @@
     "preonboard": "node scripts/check-node.mjs",
     "signin": "node src/cli.ts signin",
     "test": "node --test \"test/*.test.ts\"",
-    "typecheck": "tsc -p .",
+    "typecheck": "tsc -p . && tsc -p tsconfig.ui.json",
     "lint": "node scripts/lint.mjs",
     "check": "npm run lint && npm run typecheck && npm test",
     "setup": "node scripts/setup.mjs"

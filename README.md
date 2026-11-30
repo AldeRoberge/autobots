@@ -493,7 +493,7 @@ Each computer runs its own autobots. To see them together:
 
 Peers are polled every 5 seconds through `GET /api/summary`, using the peer's token as a bearer token (set `token` on the peer entry if it differs). Their summaries appear in the dashboard. Their tasks are not copied.
 
-There is no sign-in flow. A browser gives the token once by posting it to `POST /api/login`, which sets an HttpOnly `ab_token` cookie that lasts a year.
+There is no sign-in flow. A browser gives the token once by posting it to `POST /api/login`, which sets an HttpOnly `ab_session` cookie that lasts a year. The cookie holds a signed session (HS256, keyed from the token), never the token itself, so changing the token signs every browser out. Browsers signed in by an older version still hold the raw token in an `ab_token` cookie: it keeps working, and the first request with it swaps it for an `ab_session` cookie.
 
 ## Hosted copy: alderoberge.com/autobots
 
@@ -565,7 +565,7 @@ Run from the project root, using `node src/cli.ts` (or the npm scripts where one
 
 ## HTTP API
 
-Served on `cfg.host:cfg.port`. Routes marked *token* need the token (bearer header or the `ab_token` cookie) when one is set. Every POST except `/api/login` also needs the header `x-autobots: 1`. Task ids may be a unique prefix.
+Served on `cfg.host:cfg.port`. Routes marked *token* need the token (bearer header or the `ab_session` cookie) when one is set. Every POST except `/api/login` also needs the header `x-autobots: 1`. Task ids may be a unique prefix.
 
 | method | path | body | returns |
 | --- | --- | --- | --- |
@@ -576,7 +576,7 @@ Served on `cfg.host:cfg.port`. Routes marked *token* need the token (bearer head
 | GET | `/api/branches?repo=<name>` | | the branch graph, branch states and activity of one project; `since` skips an unchanged answer (token) |
 | GET | `/api/tasks/:id/log` | | latest attempt log, last 30 KB (token) |
 | GET | `/evidence/:file.png` | | a screenshot, no token |
-| POST | `/api/login` | `{ "token" }` | sets the `ab_token` cookie |
+| POST | `/api/login` | `{ "token" }` | sets the `ab_session` cookie |
 | POST | `/api/tasks` | `{ "repo", "prompt", "priority"?: 1-3, "engine"? }` | `201 { id }` (token) |
 | POST | `/api/goals` | `{ "text" }` | `201 { id }` (token) |
 | POST | `/api/tasks/:id/approve` | | move an inbox task to queued (token) |

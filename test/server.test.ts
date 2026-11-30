@@ -449,9 +449,17 @@ describe('token auth', () => {
     assert.equal(r.status, 200);
   });
 
-  it('accepts the ab_token cookie', async () => {
+  it('still accepts the old raw-token ab_token cookie, and swaps it for a session cookie', async () => {
     const r = await raw(h.port, '/api/state', { headers: { cookie: 'ab_token=secret-token' } });
     assert.equal(r.status, 200);
+    const set = ([] as string[]).concat(r.headers['set-cookie'] ?? []);
+    assert.ok(set.some((c) => /^ab_session=[\w-]+\.[\w-]+\.[\w-]+;/.test(c)), 'a session cookie is set');
+    assert.ok(set.some((c) => /^ab_token=;.*Max-Age=0/.test(c)), 'the raw-token cookie is cleared');
+  });
+
+  it('answers 401 to a wrong ab_token cookie', async () => {
+    const r = await raw(h.port, '/api/state', { headers: { cookie: 'ab_token=nope' } });
+    assert.equal(r.status, 401);
   });
 
   it('login rejects a wrong token with 401', async () => {
@@ -471,10 +479,27 @@ describe('token auth', () => {
       body: JSON.stringify({ token: 'secret-token' }),
     });
     assert.equal(r.status, 200);
-    const cookie = String(r.headers['set-cookie'] ?? '');
-    assert.match(cookie, /^ab_token=secret-token/);
-    assert.match(cookie, /Max-Age=31536000/);
-    assert.match(cookie, /HttpOnly/);
+    const set = ([] as string[]).concat(r.headers['set-cookie'] ?? []);
+    const session = set.find((c) => c.startsWith('ab_session='));
+    assert.ok(session, 'a session cookie is set');
+    assert.match(session, /Max-Age=31536000/);
+    assert.match(session, /HttpOnly/);
+    assert.match(session, /SameSite=Strict/);
+    assert.ok(!set.join('\n').includes('secret-token'), 'the token itself never goes into a cookie');
+  });
+
+  it('the session cookie from login signs in, and a tampered one does not', async () => {
+    const login = await raw(h.port, '/api/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'secret-token' }),
+    });
+    const pair = ([] as string[]).concat(login.headers['set-cookie'] ?? []).find((c) => c.startsWith('ab_session='))!.split(';')[0]!;
+    const ok = await raw(h.port, '/api/state', { headers: { cookie: `other=1; ${pair}` } });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers['set-cookie'], undefined, 'a session cookie is not re-issued');
+    const bad = await raw(h.port, '/api/state', { headers: { cookie: pair.slice(0, -2) + (pair.endsWith('AA') ? 'BB' : 'AA') } });
+    assert.equal(bad.status, 401);
   });
 });
 

@@ -54,14 +54,14 @@ CI runs the same checks.
 | `src/attempt.ts`, `src/verify.ts`, `src/merge.ts`, `src/deploy.ts` | One attempt: worktree, engine, checks, delivery, deploy. |
 | `src/engines.ts` | The engines (`claude`, `codex`, `antigravity`, `api` and custom) and the built-in agent's tools. |
 | `src/providers/` | The provider registry, the built-in providers, the OpenAI-compatible client and plugin loading. |
-| `src/server.ts` | The HTTP API and the server for the dashboard. |
+| `src/server.ts`, `src/routes/`, `src/views.ts` | The HTTP server, the API's route tables, and the views it serves. |
 | `src/store.ts`, `src/types.ts` | The state in `data/state.json` and its types. |
 | `src/config.ts` | `data/config.json`: defaults and validation. |
 | `src/discover.ts`, `src/onboarding.ts` | Finding projects and reading task files; the Setup tab. |
 | `src/codeindex.ts`, `src/mcp.ts`, `src/tools.ts` | The local code search index and its MCP server. |
 | `src/accounts.ts`, `src/usage.ts`, `src/spend.ts` | Subscription accounts, usage windows, spend caps. |
 | `src/lan.ts`, `src/publish.ts` | Finding other computers; pushing to the hosted copy. |
-| `ui/` | The dashboard: plain HTML, CSS and one JavaScript file, no build step. |
+| `ui/` | The dashboard: plain HTML, CSS and JavaScript modules (`app.js`, `views/`, `panels/`, `dialogs/`, `shell/`, `lib/`), no build step. `npm run typecheck` checks them too (`tsconfig.ui.json`). |
 | `worker/` | The optional Cloudflare Worker that serves a read-only copy of the dashboard. |
 | `scripts/` | Windows launchers and installers (`.ps1`), the dev setup and lint (`.mjs`). |
 | `test/` | Tests. `test/kit.ts` builds throwaway git repos and a runner with a fake engine. |

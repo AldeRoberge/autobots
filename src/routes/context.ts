@@ -1,0 +1,27 @@
+import type { ServerResponse } from 'node:http';
+import type { Config } from '../config.ts';
+import type { Scans } from '../onboarding.ts';
+import type { Peers } from '../peers.ts';
+import type { Runner } from '../runner.ts';
+import type { Store } from '../store.ts';
+import type { Task } from '../types.ts';
+import type { StateView } from '../server.ts';
+import type { Summary } from '../views.ts';
+
+/** What every route table gets from startServer. */
+export interface ServerCtx {
+  r: Runner;
+  cfg: Config;
+  store: Store;
+  /** Sends the new state to every open browser (coalesced). */
+  push: () => void;
+  /** The full /api/state view. */
+  view: () => StateView;
+  summary: () => Summary;
+  /** The task matching an id or unique prefix, or a 404. */
+  need: (id: string) => Task;
+  /** Browsers listening on /api/events. */
+  clients: Set<ServerResponse>;
+  scans: Scans;
+  peers: Peers;
+}

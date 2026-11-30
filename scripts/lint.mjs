@@ -68,7 +68,8 @@ for (const f of files.filter((f) => /^(ui\/.*\.js|scripts\/.*\.mjs)$/.test(f))) 
   if (r.status !== 0) err(f, 0, `does not parse:\n${(r.stderr || '').trim().split('\n').slice(0, 6).join('\n')}`);
 }
 
-for (const f of files.filter((f) => f.endsWith('.json'))) {
+// tsconfig files are JSON with comments, which tsc itself checks.
+for (const f of files.filter((f) => f.endsWith('.json') && !/(^|\/)[jt]sconfig[^/]*\.json$/.test(f))) {
   try {
     JSON.parse(read(f));
   } catch (e) {

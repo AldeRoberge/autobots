@@ -44,6 +44,7 @@ runs on your computer next to your git clones. It has five parts:
 | `src/cli.ts` | Every command. `up` builds `Config` → `Store`/`Log` → `Registry` → `Runner`, then `startServer`. Read-only commands (`tasks`, `runs`, `repos`…) call the running server and format with `src/report.ts`. `mcp` serves code search over stdio. |
 | `run.bat` → `scripts/run.ps1` | Windows launcher: stops an older instance, deploys the Worker if `ui/` or `worker/` changed, starts `cli.ts up`, opens the dashboard. |
 | `setup.bat` → `scripts/install-harnesses.ps1` | Windows first-run: installs the agent CLIs, then `npm install` and `doctor`. |
+| `scripts/harnesses.json` | The one list of agent CLIs (name, command, label, npm package, how to install, process pattern). Read by `src/harnesses.ts` (installer, first-run guide, fleet scan) and `install-harnesses.ps1`; `install-harnesses.sh` keeps a copy that `test/harnesses.test.ts` checks. |
 | `worker/src/index.ts` | The Cloudflare Worker. |
 
 ## How a task flows
@@ -56,7 +57,7 @@ runs on your computer next to your git clones. It has five parts:
 ```
 
 - **Intake.** `Runner.add()` is the one way a task is created. Sources: the dashboard/CLI (`server.ts`), goals and
-  scouts (`brain.ts`), task files (`discover.ts#readTaskFiles`), failing CI (`ci.ts`, `Runner.scanCi`), failed
+  scouts (`brain.ts`), task files (`discover.ts#readTaskFiles`), failing CI (`ci.ts#scanCi`), failed
   deploys (`deploy.ts`). `orchestrator.ts` triages the list with plain rules (vague, duplicate…), never a model.
 - **Scheduling.** `Runner.tick()` picks queued tasks by priority and project order, respecting concurrency, per-repo
   limits, per-project switches (`util.ts#projectOn`), engine quotas (`accounts.ts`, `usage.ts`) and spend caps
@@ -77,11 +78,11 @@ Files are flat on purpose (one module per concern, no barrels). Grouped by role:
 
 | File | Role |
 | --- | --- |
-| `runner.ts` | The `Runner` class: lifecycle, intake, scheduling, merge/deploy hand-off, outside fixes. The hub every other part plugs into. |
+| `runner.ts` | The `Runner` class: lifecycle, intake and scheduling. The hub every other part plugs into. The flows it starts (CI scan, merge, deploy, outside fixes) live in their own modules and reach back through the narrow `RunnerHost` interface. |
 | `types.ts` | Shared data types (`Task`, `Attempt`, `Repo`, `Idea`, `Goal`…). Persisted shapes live here. |
 | `config.ts` | Loads `data/config.json` + `.env` into a typed `Config` with defaults. |
 | `store.ts` | `Store` (state in `data/state.json`, debounced writes, change events) and `Log` (`data/events.jsonl`). |
-| `util.ts` | Small shared helpers: `run` (spawn with timeout), `which`, `isDir`, `dayKey`, ids, project ordering and switches. Put a helper here once a second module needs it. |
+| `util.ts` | Small shared helpers: `run` (spawn with timeout), `which`, `isDir`, `DAY`, `dayKey`, `appendLog`, ids, project ordering and switches. Put a helper here once a second module needs it. |
 | `git.ts` | `git` wrapper that never prompts, plus default-branch detection. |
 
 **Doing the work**
@@ -125,15 +126,34 @@ Files are flat on purpose (one module per concern, no barrels). Grouped by role:
 | File | Role |
 | --- | --- |
 | `server.ts` | The HTTP API and static UI. `/api/state` is the full view, `/api/events` is an SSE stream of changes; writes need the `x-autobots: 1` header and, off loopback, the token. |
+| `routes/*.ts` | The API's route tables, one per area (core, tasks, repos, accounts, onboarding, peers). `server.ts` does auth and dispatch; `http.ts` holds the shared helpers. |
+| `views.ts` | Pure builders for what the server shows: the computer summary peers read, goal rollups, delivery stats, trimmed tasks. |
+| `peers.ts`, `session.ts` | Other computers (polling, adding, network discovery) and the signed sign-in cookie. |
 | `report.ts` | Pure formatting for the read-only CLI commands. |
 | `publish.ts` | Pushes a sanitized `/api/state` to the hosted Worker when `publish` is configured. |
 
 ## The dashboard (`ui/`)
 
-Plain HTML, CSS and JavaScript with no framework and no build: `index.html`, `app.js`, `app.css`. It reads
-`/api/state`, subscribes to `/api/events`, and posts actions to the API. All paths are relative, so the same files
-are served by `server.ts` at `/` and by the Worker under `/autobots/`. `app.js` is large; when adding a view, keep it
-in its own section of the file and reuse the existing render helpers.
+Plain HTML, CSS and JavaScript with no framework and no build: `index.html`, `app.css`, and ES modules that the
+browser loads directly, starting from `app.js`. It reads `/api/state`, subscribes to `/api/events`, and posts actions
+to the API. All paths are relative, so the same files are served by `server.ts` at `/` and by the Worker under
+`/autobots/`.
+
+| Folder | What lives there |
+|---|---|
+| `app.js` | Entry point: installs the context menu and calls `boot()`. |
+| `lib/` | Helpers with no view of their own: `dom.js` (`h`, `sv`, `ico`, `$`), `format.js`, `api.js`, `dialog.js` (`askDialog`, `toast`), `progress.js`, `jobs.js`, `clipboard.js`, `drafts.js`, `markdown.js`, `console.js`, `highlight.js`, `context-menu.js`. |
+| `state.js` | The runner state `S`, connection status and shared labels. Other modules change `S`, `live`, `lostAt` and `lastOkAt` only through its setters, since an imported binding is read-only. |
+| `components.js` | Pieces several views share: task rows, goal cards, KPI tiles, project tags and pickers, sorting. |
+| `views/` | One module per tab (`home`, `team`, `tasks`, `ideas`, `providers`, `stats`, …); the Projects tab is split under `views/projects/`. |
+| `panels/`, `dialogs/` | The task drawer, Ask AI, the task chat; the New task, connection help and lost-connection dialogs. |
+| `shell/` | `render.js` (`render`, `route` and the view table), `boot.js`, `nav.js`, `command.js`, `tabbar.js`. |
+
+Modules import each other in a cycle through `render()`, which is fine for functions. Code that runs at load time
+(a top-level `const` built from another module's value) may only use `lib/dom.js` and `state.js`, which import
+nothing that could still be loading. Every file starts with `// @ts-check`; `npm run typecheck` checks them with
+`tsconfig.ui.json` (DOM types, not strict). To add a view, give it its own file under `views/` and add it to
+`VIEWS` in `shell/render.js`.
 
 ## The hosted copy (`worker/`)
 

@@ -1,25 +1,25 @@
-import { appendFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { ENGINE_ACCOUNTS, engineQuota, type Accounts, type Quota } from './accounts.ts';
 import { attempt, type AttemptResult } from './attempt.ts';
 import { Council } from './brain.ts';
-import { ciStatus, failedLog } from './ci.ts';
+import { scanCi } from './ci.ts';
 import { CodeIndex } from './codeindex.ts';
 import type { Config } from './config.ts';
 import { discoverRepos, readTaskFiles } from './discover.ts';
 import { buildEngines, type Engine } from './engines.ts';
 import { installable } from './installer.ts';
 import { gitRaw } from './git.ts';
-import { fixPrompt, runDeploy } from './deploy.ts';
-import { mergeDelivered, pendingDelivery } from './merge.ts';
+import { startDeploy } from './deploy.ts';
+import { mergeTask, pendingDelivery } from './merge.ts';
 import { Machine } from './machine.ts';
-import { checkOutsideFix, describeFix, findOutsideFixes, fixFromCommit, markerLine } from './outside.ts';
+import { OUTSIDE, findOutsideFixes, fixFromCommit, markerLine, takeOutsideFix } from './outside.ts';
 import { findCodeNotes, proposeFromNotes, triage, type Decision } from './orchestrator.ts';
 import { enterPhase, finishSteps, planSteps } from './progress.ts';
 import { FactsCollector } from './projects.ts';
 import { Registry } from './providers/registry.ts';
 import type { Log, Store } from './store.ts';
-import type { Attempt, Deliver, Deploy, DeployConfig, Idea, OutsideFix, ProjectSwitch, Repo, Source, Task } from './types.ts';
+import type { Deliver, DeployConfig, Idea, OutsideFix, ProjectSwitch, Repo, Source, Task } from './types.ts';
 import { PROJECT_SWITCHES, hash, newId, now, oneLine, projectOn, repoRank, sortByOrder } from './util.ts';
 import { unlinkModules } from './verify.ts';
 import { budgetFor, buildSpendReport, nextMonthUtc, readLimits } from './spend.ts';
@@ -41,9 +41,32 @@ export interface NewTask {
   fixDepth?: number;
 }
 
+/**
+ * What the flows that live outside the runner (CI scan, merge, deploy, outside fixes) need from it. Each module
+ * takes only the part it uses, so the runner stays the one owner of the task list and its locks.
+ */
+export interface RunnerHost {
+  readonly cfg: Config;
+  readonly log: Log;
+  readonly running: ReadonlyMap<string, unknown>;
+  readonly merging: Set<string>;
+  readonly checkingOutside: Set<string>;
+  readonly deploying: Map<string, { ac: AbortController; done: Promise<void>; task: string }>;
+  /** Aborted when the runner stops; cancels outside-fix checks. */
+  readonly outsideSignal: AbortSignal;
+  readonly deployPollMs: number;
+  readonly stopping: boolean;
+  tasks(): Task[];
+  repo(name: string): Repo | undefined;
+  mergeable(t: Task): boolean;
+  set(t: Task, f: (t: Task) => void): void;
+  lock(repo: string): <T>(fn: () => Promise<T>) => Promise<T>;
+  add(n: NewTask): Task | null;
+  tick(): void;
+}
+
 const MIN = 60_000;
-/** The engine name on attempts that record a fix made outside autobots (a copied prompt pasted into another AI). */
-export const OUTSIDE = 'outside';
+export { OUTSIDE };
 /** Note on a task cancelled because its repo is no longer found under the roots. */
 export const REPO_DELETED = 'Cancelled: this project is no longer on disk';
 /** Note on a task cancelled because its repo is set to `ignore` in the config. */
@@ -100,6 +123,7 @@ export class Runner {
   readonly store: Store;
   readonly log: Log;
   readonly registry: Registry;
+  private readonly host: RunnerHost;
   constructor(cfg: Config, store: Store, log: Log, registry: Registry) {
     this.cfg = cfg;
     this.store = store;
@@ -107,6 +131,29 @@ export class Runner {
     this.registry = registry;
     this.engines = buildEngines(cfg, registry, () => this.index, () => this.repos);
     this.machine = new Machine(cfg.home);
+    const self = this;
+    this.host = {
+      cfg,
+      log,
+      running: this.running,
+      merging: this.merging,
+      checkingOutside: this.checkingOutside,
+      deploying: this.deploying,
+      outsideSignal: this.outsideAc.signal,
+      get deployPollMs() {
+        return self.deployPollMs;
+      },
+      get stopping() {
+        return self.stopping;
+      },
+      tasks: () => this.store.state.tasks,
+      repo: (name) => this.repos.find((r) => r.name === name),
+      mergeable: (t) => this.mergeable(t),
+      set: (t, f) => this.set(t, f),
+      lock: (repo) => this.lock(repo),
+      add: (n) => this.add(n),
+      tick: () => void this.tick(),
+    };
   }
 
   // ───────────── lifecycle ─────────────
@@ -480,40 +527,6 @@ export class Runner {
     });
   }
 
-  private async scanCi() {
-    this.lastCiAt = now();
-    for (const repo of this.repos.filter((r) => r.ci && r.github && this.projectOn(r.name, 'ci'))) {
-      const wfs = await ciStatus(repo);
-      if (!wfs) {
-        this.ciGh = 'missing';
-        continue;
-      }
-      this.ciGh = 'ok';
-      for (const w of wfs) {
-        // The deploy workflow is watched and fixed by the deploy flow; two fixers for one failure would race.
-        if (repo.deploy?.workflow && repo.deploy.workflow.toLowerCase() === w.workflow.toLowerCase()) continue;
-        const ref = `ci:${repo.name}:${w.workflow}`;
-        const mine = this.store.state.tasks.filter((t) => t.sourceRef === ref);
-        if (w.conclusion === 'success') {
-          for (const t of mine) if (t.status === 'queued' || t.status === 'inbox') this.set(t, (x) => ((x.status = 'cancelled'), (x.note = 'CI is green again')));
-          continue;
-        }
-        if (w.conclusion !== 'failure') continue;
-        const openOrRecent = mine.some((t) => ['inbox', 'queued', 'running', 'blocked'].includes(t.status) || now() - t.created < 30 * MIN);
-        if (openOrRecent || mine.some((t) => t.key === `${ref}:${w.runId}`)) continue;
-        const logText = await failedLog(repo, w.runId);
-        this.add({
-          repo: repo.name,
-          priority: 1,
-          source: 'ci',
-          sourceRef: ref,
-          key: `${ref}:${w.runId}`,
-          prompt: `CI workflow "${w.workflow}" is failing on ${repo.defaultBranch}. Fix the cause.\nRun: ${w.url}\n\nFailed log (tail):\n${logText}`,
-        });
-      }
-    }
-  }
-
   // ───────────── scheduling ─────────────
 
   private engineOrder(task: Task, repo: Repo): string[] {
@@ -632,7 +645,11 @@ export class Runner {
       }
       // Project facts for the Projects table, every 5 minutes (after the first repo scan found the repos).
       if (this.repos.length && now() - this.facts.lastPassAt > 5 * MIN && !this.facts.busy) void this.facts.refresh(this.repos).catch((e) => this.log.add('warn', `reading project facts failed: ${oneLine(String((e as Error)?.message ?? e))}`));
-      if (this.cfg.ci && now() - this.lastCiAt > 5 * MIN) void this.scanCi().catch((e) => this.log.add('warn', `CI scan failed: ${oneLine(String(e.message))}`));
+      if (this.cfg.ci && now() - this.lastCiAt > 5 * MIN) {
+        this.lastCiAt = now();
+        const repos = this.repos.filter((r) => r.ci && r.github && this.projectOn(r.name, 'ci'));
+        void scanCi(this.host, repos, (gh) => (this.ciGh = gh)).catch((e) => this.log.add('warn', `CI scan failed: ${oneLine(String(e.message))}`));
+      }
       for (const t of this.store.state.tasks) {
         if (t.status === 'blocked' && t.retryAt && t.retryAt <= now()) {
           this.set(t, (x) => ((x.status = 'queued'), delete x.retryAt));
@@ -738,39 +755,8 @@ export class Runner {
   }
 
   /** Merge a task delivered to a branch or pull request, then deploy it if the repo deploys. Resolves when done. */
-  async merge(t: Task): Promise<{ ok: boolean; reason: string }> {
-    const repo = this.repos.find((r) => r.name === t.repo);
-    if (!repo) return { ok: false, reason: `${t.repo} is no longer on disk` };
-    if (!this.mergeable(t)) return { ok: false, reason: 'this task has nothing waiting to be merged' };
-    this.merging.add(t.id);
-    const ac = new AbortController();
-    const logFile = join(this.cfg.home, 'runs', `${t.id}-merge.log`);
-    try {
-      this.log.add('info', `merging "${t.title}" into ${repo.defaultBranch}`, t.id);
-      const r = await this.lock(repo.name)(() =>
-        mergeDelivered({
-          home: this.cfg.home,
-          repo,
-          task: t,
-          verifyTimeoutMs: this.cfg.verifyTimeoutMs,
-          signal: ac.signal,
-          phase: (p) => this.set(t, (x) => void (x.phase = p)),
-          log: (s) => appendLog(logFile, s),
-        }),
-      );
-      this.set(t, (x) => {
-        delete x.phase;
-        if (!r.ok) return void (x.note = `Merge failed: ${r.reason}`);
-        x.note = r.how;
-        x.merged = { commit: r.commit, at: now(), branch: repo.defaultBranch, by: 'you', how: r.how };
-        if (repo.deploy) x.deploy = { state: 'pending', commit: r.commit, queuedAt: now() };
-      });
-      this.log.add(r.ok ? 'ok' : 'warn', r.ok ? `${r.how}: ${t.title}` : `could not merge "${t.title}": ${r.reason}`, t.id);
-      void this.tick();
-      return r.ok ? { ok: true, reason: r.how } : r;
-    } finally {
-      this.merging.delete(t.id);
-    }
+  merge(t: Task): Promise<{ ok: boolean; reason: string }> {
+    return mergeTask(this.host, t);
   }
 
   /** Deploy a task's merged commit again (after a manual fix outside autobots, or a flaky host). */
@@ -831,96 +817,10 @@ export class Runner {
         const f = found.get(t.id.toLowerCase());
         if (!f || this.stopping) continue;
         if (t === only) mine = f;
-        await this.takeOutsideFix(t, repo, f);
+        await takeOutsideFix(this.host, t, repo, f);
       }
     }
     return mine;
-  }
-
-  /** Check an outside fix and record it on its task: delivered when the checks pass, otherwise noted on the task. */
-  private async takeOutsideFix(t: Task, repo: Repo, f: OutsideFix) {
-    const seen = t.outside;
-    if (seen && seen.commit === f.commit && seen.kind === f.kind) return; // already checked this one
-    if (this.running.has(t.id) || this.merging.has(t.id) || this.checkingOutside.has(t.id)) return;
-    const where = describeFix(f, repo.defaultBranch);
-
-    // A pull request or branch that already passed and has now been merged: the merge is all that is new.
-    if (t.status === 'delivered' && f.kind === 'merged' && seen?.ok) {
-      const how = `fixed outside autobots: ${where}`;
-      this.set(t, (x) => {
-        x.outside = { ...f, at: now(), ok: true };
-        x.note = how;
-        x.merged = { commit: f.commit, at: now(), branch: repo.defaultBranch, by: 'you', how };
-        if (repo.deploy) x.deploy = { state: 'pending', commit: f.commit, queuedAt: now() };
-      });
-      this.log.add('ok', `${how}: ${t.title}`, t.id);
-      return;
-    }
-
-    this.checkingOutside.add(t.id);
-    const startedAt = now();
-    const logFile = join(this.cfg.home, 'runs', `${t.id}-outside.log`);
-    try {
-      this.log.add('info', `found a fix made outside autobots (${where}); running the checks on it: ${t.title}`, t.id);
-      const c = await this.lock(repo.name)(() =>
-        checkOutsideFix({
-          home: this.cfg.home,
-          repo,
-          id: t.id,
-          fix: f,
-          timeoutMs: this.cfg.verifyTimeoutMs,
-          signal: this.outsideAc.signal,
-          phase: (p) => this.set(t, (x) => void (x.phase = p)),
-          log: (s) => appendLog(logFile, s),
-        }),
-      );
-      if (this.stopping) return this.set(t, (x) => void delete x.phase);
-      const ok = c.verified !== false;
-      const v = c.checked;
-      const known = v?.known ?? [];
-      const reason = ok
-        ? `fixed outside autobots: ${where}${c.verified === null ? ' (this repo has no checks to run)' : known.length ? ` (checks pass apart from failures ${repo.defaultBranch} already had: ${known.join('; ')})` : ', and the checks pass'}`
-        : `a fix was made outside autobots (${where}), but ${c.error ? 'its checks could not run' : "the repo's checks fail on it"}`;
-      this.set(t, (x) => {
-        delete x.phase;
-        const a: Attempt = {
-          n: x.attempts.length + 1,
-          engine: OUTSIDE,
-          startedAt,
-          endedAt: now(),
-          outcome: ok ? 'delivered' : 'verify-failed',
-          reason,
-          commit: f.commit,
-          verified: c.verified,
-          ...(f.kind === 'merged' ? { delivered: 'merge' as const } : ok ? { delivered: f.kind === 'pr' ? ('pr' as const) : ('branch' as const) } : {}),
-          ...(f.branch ? { branch: f.branch } : {}),
-          ...(f.prUrl ? { prUrl: f.prUrl } : {}),
-          ...(c.error || v?.failure ? { detail: c.error ?? v!.failure } : {}),
-          ...(v?.failed ? { failedCheck: v.failed } : {}),
-          ...(v?.preexisting != null ? { preexisting: v.preexisting } : {}),
-          ...(known.length ? { known } : {}),
-          ...(v?.flaky.length ? { flaky: v.flaky } : {}),
-        };
-        x.attempts.push(a);
-        x.outside = { ...f, at: now(), ok };
-        x.note = reason;
-        if (ok) {
-          x.status = 'delivered';
-          delete x.retryAt;
-          if (f.kind === 'merged') {
-            x.merged = { commit: f.commit, at: now(), branch: repo.defaultBranch, by: 'you', how: reason };
-            if (repo.deploy) x.deploy = { state: 'pending', commit: f.commit, queuedAt: now() };
-          }
-        } else {
-          if (x.status === 'delivered') x.status = 'blocked';
-          // Someone else's attempt does not use up autobots' own attempts at the task.
-          if (x.status !== 'blocked') x.epoch = x.attempts.length;
-        }
-      });
-      this.log.add(ok ? 'ok' : 'warn', `${reason}: ${t.title}`, t.id);
-    } finally {
-      this.checkingOutside.delete(t.id);
-    }
   }
 
   /**
@@ -951,67 +851,8 @@ export class Runner {
       list.sort((a, b) => b.deploy!.queuedAt - a.deploy!.queuedAt);
       const [newest, ...older] = list;
       for (const t of older) this.set(t, (x) => Object.assign(x.deploy!, { state: 'superseded', endedAt: now(), reason: `included in the deploy of ${newest!.deploy!.commit.slice(0, 7)}` }));
-      this.startDeploy(newest!, repo as Repo & { deploy: DeployConfig });
+      startDeploy(this.host, newest!, repo as Repo & { deploy: DeployConfig });
     }
-  }
-
-  private startDeploy(task: Task, repo: Repo & { deploy: DeployConfig }) {
-    const ac = new AbortController();
-    const dep = task.deploy!;
-    const logFile = join(this.cfg.home, 'runs', `${task.id}-deploy.log`);
-    const upd = (p: Partial<Deploy>) => this.set(task, (x) => void Object.assign(x.deploy!, p));
-    upd({ state: 'running', startedAt: now() });
-    this.log.add('info', `deploying ${repo.name} at ${dep.commit.slice(0, 7)}`, task.id);
-    const done = runDeploy({
-      home: this.cfg.home,
-      repo,
-      commit: dep.commit,
-      signal: ac.signal,
-      log: (s) => appendLog(logFile, s),
-      update: upd,
-      pollMs: this.deployPollMs,
-      ...(dep.runId ? { runId: dep.runId } : {}),
-    })
-      .then((r) => {
-        if (ac.signal.aborted) return upd({ state: 'pending', phase: 'restarted' });
-        if (r.ok) {
-          upd({ state: 'succeeded', endedAt: now(), reason: r.reason, phase: 'deployed' });
-          this.log.add('ok', `deployed ${repo.name} at ${dep.commit.slice(0, 7)}`, task.id);
-          return;
-        }
-        upd({ state: 'failed', endedAt: now(), reason: r.reason, ...(r.detail ? { detail: r.detail.slice(-6000) } : {}), phase: 'failed' });
-        this.onDeployFailed(task, repo, r);
-      })
-      .catch((e) => upd({ state: 'failed', endedAt: now(), reason: 'deploy crashed', detail: String((e as Error)?.message ?? e) }))
-      .finally(() => {
-        this.deploying.delete(repo.name);
-        if (!this.stopping) void this.tick();
-      });
-    this.deploying.set(repo.name, { ac, done, task: task.id });
-  }
-
-  /** Queue a fix for a failed deploy, unless this is already the last fix allowed in a row. */
-  private onDeployFailed(task: Task, repo: Repo & { deploy: DeployConfig }, r: { ok: boolean; reason: string; detail?: string }) {
-    const depth = task.fixDepth ?? 0;
-    const max = repo.deploy.maxFixes;
-    if (depth >= max) {
-      const msg = max === 0 ? 'automatic fixes are off for this repo' : `gave up after ${depth} fix${depth === 1 ? '' : 'es'} in a row`;
-      this.set(task, (x) => void (x.deploy!.reason = `${r.reason}; ${msg}`));
-      this.log.add('err', `deploy of ${repo.name} failed: ${r.reason}. ${msg[0]!.toUpperCase() + msg.slice(1)}; it needs you.`, task.id);
-      return;
-    }
-    const fix = this.add({
-      repo: repo.name,
-      priority: 1,
-      source: 'deploy',
-      sourceRef: `deploy:${repo.name}`,
-      key: `deploy:${task.id}:${task.deploy!.commit}`,
-      parent: task.id,
-      fixDepth: depth + 1,
-      prompt: fixPrompt(repo, task.deploy!.commit, task.title, r, task.deploy!.url),
-    });
-    if (fix) this.set(task, (x) => void (x.deploy!.fixTask = fix.id));
-    this.log.add('warn', `deploy of ${repo.name} failed: ${r.reason}. Queued fix ${depth + 1} of at most ${max}.`, task.id);
   }
 
   private promptFor(task: Task, repo: Repo): string {
@@ -1134,14 +975,6 @@ export function recoveryNote(prev: { failedCheck?: string; preexisting?: boolean
     'Fix the cause in the code or the test setup. Do not delete, skip or loosen tests, and do not change the check scripts.',
     ...(prev.detail ? ['', `Output of the failing check (tail):\n${prev.detail}`] : []),
   ].join('\n');
-}
-
-function appendLog(file: string, s: string) {
-  try {
-    appendFileSync(file, s);
-  } catch {
-    /* logs are best effort */
-  }
 }
 
 const pick = (r: AttemptResult) => {
