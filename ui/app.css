@@ -249,6 +249,26 @@ pre.log { background: var(--inset); border: 1px solid var(--border); border-radi
 #banner:empty { display: none; } .bn { padding: 8px 16px; text-align: center; font-size: 13px; background: #f8514926; color: var(--danger); border-bottom: 1px solid #f8514966; } .bn.warn { background: #d2992226; color: var(--attn); border-color: #d2992266; }
 dialog { background: var(--subtle); color: var(--fg); border: 1px solid var(--border); border-radius: 10px; padding: 0; width: min(520px, calc(100vw - 24px)); box-shadow: var(--shadow); }
 dialog::backdrop { background: #010409b3; } dialog form { padding: 16px; display: grid; gap: 12px; } label { display: grid; gap: 4px; font-weight: 600; font-size: 13px; }
+/* connection help: live status, countdown, restart command */
+.connhelp { width: min(600px, calc(100vw - 24px)); }
+.ch { padding: 16px; display: grid; gap: 14px; max-height: 85vh; overflow: auto; }
+.ch-h { display: flex; align-items: center; gap: 8px; }
+.ch-card { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 10px; background: var(--bg); }
+.ch-status.bad > b:first-child { color: var(--danger); }
+.ch-status.ok > b:first-child { color: var(--success); }
+.ch-next { margin-top: 4px; }
+.ch-next .spinner { vertical-align: -2px; margin-right: 4px; }
+.ch-bar { height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.ch-bar i { display: block; height: 100%; background: var(--accent); transition: width 1s linear; }
+.ch-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.ch-diag { border-left: 3px solid var(--attn); padding: 6px 10px; background: var(--accent-bg); border-radius: 4px; }
+.ch-t { margin: 0 0 6px; font-size: 14px; }
+.ch-tabs { display: flex; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
+.ch-tabs .chip[aria-selected=true] { border-color: var(--accent); color: var(--accent); }
+.ch-cmd { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; background: var(--bg); margin-bottom: 4px; }
+.ch-cmd code { flex: 1; overflow-x: auto; white-space: nowrap; user-select: all; cursor: text; }
+.ch-tries { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 4px; font-size: 13px; }
+.ch-log summary, .ch-more summary { cursor: pointer; font-weight: 600; }
 .toasts { position: fixed; bottom: 70px; left: 50%; transform: translateX(-50%); display: grid; gap: 8px; z-index: 60; width: min(420px, calc(100vw - 24px)); }
 .toast { background: var(--subtle); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 6px; padding: 10px 14px; box-shadow: var(--shadow); } .toast.err { border-left-color: var(--danger); }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; flex: none; margin-top: 6px; } .dot.ok { background: var(--success); } .dot.error { background: var(--danger); } .dot.unchecked { background: var(--attn); } .dot.no-key, .dot.disabled { background: var(--muted); opacity: .5; }
