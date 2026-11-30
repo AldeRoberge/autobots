@@ -211,6 +211,8 @@ export interface State {
   projects?: Record<string, ProjectSwitches>;
   /** Per-provider request log, newest last, capped per provider (see Store.recordStat). */
   providerStats?: Record<string, ProviderStat[]>;
+  /** Per-provider, per-day roll-up of the same calls, kept for months (see providerhistory.ts). */
+  providerDaily?: Record<string, Record<string, import('./providerhistory.ts').DayRoll>>;
 }
 
 /**

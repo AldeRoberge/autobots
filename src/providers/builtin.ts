@@ -3,6 +3,20 @@ import type { ProviderPlugin } from './types.ts';
 /** Built-in provider plugins. All speak the OpenAI chat-completions protocol. */
 export const builtin: ProviderPlugin[] = [
   {
+    // LM Studio's local server. Held like any provider when it is not running.
+    id: 'lmstudio',
+    name: 'LM Studio (this computer)',
+    vars: [],
+    keyless: true,
+    baseUrl: 'http://localhost:1234/v1',
+    urlVar: 'LMSTUDIO_BASE_URL',
+    modelVar: 'LMSTUDIO_MODEL',
+    autoModel: true,
+    model: 'local-model',
+    priority: 12,
+    limits: 'none (your hardware)',
+  },
+  {
     id: 'bionic',
     name: 'Bionic (this computer)',
     vars: [],

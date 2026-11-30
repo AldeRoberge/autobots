@@ -16,6 +16,16 @@ npm run up
 
 Then open http://127.0.0.1:4790.
 
+### First-run setup
+
+The first time you open the dashboard it lands on the **Setup** tab (it stays in the sidebar, and a banner points at it until you finish or skip). Three steps, none of them permanent:
+
+1. **Project folders.** *Scan this computer* looks in the usual places (Documents, Desktop, GitHub, source, code, projects, …) up to three folders deep and suggests the folders that hold your git projects, biggest first. Tick the ones you want and press *Add*. You can also scan one folder you name, add a folder without scanning, or opt in to *Scan every drive* (slow, capped at five minutes). Your choice is saved to `roots` in `data/config.json` and takes effect at once, with no restart.
+2. **Engines and accounts.** Which coding engines are ready, *Install now* for the ones autobots can install (Windows), and sign-in buttons for Claude and ChatGPT subscriptions.
+3. **API keys.** Paste a key for any provider that lacks one (each row links to where to get it). The key is saved to `data/keys.json` and tested right away; it is never sent back to the browser or written to the log.
+
+Prefer a terminal? `npm run onboard` walks the same steps with prompts (typing a key is hidden); `npm run onboard -- --check` only prints the checklist. If autobots is already running, restart it afterwards so it picks up what the terminal saved. Setup is finished once you press *Finish setup* (or *Skip for now*); you can come back any time.
+
 `npm run doctor` checks Node, git, gh, each engine, each provider key, plugin load errors, the configured roots and how many repos it found.
 
 ### Windows: install the agent CLIs
@@ -28,6 +38,7 @@ Then open http://127.0.0.1:4790.
 | --- | --- | --- |
 | `npm run up` | `node src/cli.ts up` | start the runner and dashboard |
 | `npm run dev` | `node --watch src/cli.ts up` | same, restarting on source changes |
+| `npm run onboard` | `node src/cli.ts onboard` | first-run setup in the terminal: find your git projects, set `roots`, add API keys (`-- --check` only prints the checklist) |
 | `npm run doctor` | `node src/cli.ts doctor` | check the environment (uses throwaway state, queues nothing) |
 | `npm test` | `node --test "test/*.test.ts"` | run the test suite |
 | `npm run typecheck` | `tsc -p .` | type-check the project |
@@ -194,7 +205,7 @@ Keys are read from, in order: environment variables (including `.env` in the pro
 }
 ```
 
-A provider is usable when all of its `vars` are present (unless it is `keyless`). The first var in `vars` is sent as the bearer token. You can also put the variables in a `.env` file in the project root (`KEY=VALUE` lines; it never overrides a variable already set in the environment).
+The Setup tab (or `npm run onboard`) writes this file for you: paste the key, and it is saved and tested. A provider is usable when all of its `vars` are present (unless it is `keyless`). The first var in `vars` is sent as the bearer token. You can also put the variables in a `.env` file in the project root (`KEY=VALUE` lines; it never overrides a variable already set in the environment).
 
 To set keys in one step, you can use the import script. It reads a JSON file keyed by provider id, where each entry has a `vars` object:
 
@@ -274,11 +285,11 @@ Search from a terminal with `node src/cli.ts search "retry backoff" [--repo <nam
 
 ## Engines
 
-An engine runs a task in a worktree. Order is `engines.order` (default `claude`, `codex`, `api`), overridable per repo with `repos.<name>.engines`. The first engine that is installed, not paused and has a key or tool runs the task.
+An engine runs a task in a worktree. Order is `engines.order` (default `claude`, `codex`, `antigravity`, `lmlink`, `bionic`, `api`), overridable per repo with `repos.<name>.engines`. The first engine that is installed, not paused and has a key or tool runs the task.
 
 - **`claude`**: runs `claude -p --permission-mode acceptEdits` with the prompt on stdin. A generated settings file (`<home>/claude-settings.json`) also lets it run the repo's own checks (`npm run`/`test`, `pytest`, `go test`, `cargo test`, `dotnet test`, read-only `git status/diff/log/show`). It can never `git add`, commit or push: autobots does that. If an engine's report says it created a file that is not in the change, the attempt fails as `verify-failed` ("the engine said it created X, but that file is not in the change") and is retried.
 - **`codex`**: runs `codex exec --sandbox workspace-write -` with the prompt on stdin.
-- **`antigravity`**: runs Google's Antigravity CLI, `agy --sandbox --dangerously-skip-permissions --print-timeout <timeout> -p <prompt>`. It is not in the default order: install `agy`, run it once to sign in, then add `"antigravity"` to `engines.order` (for example `["claude", "codex", "antigravity", "api"]`) or to `repos.<name>.engines`. Unlike `claude`, it has no command allowlist: every permission prompt is approved, inside `agy`'s terminal sandbox. autobots does not hand it MCP servers. Prompts over 30,000 characters have their middle cut, because it takes the prompt as an argument. `scripts/install-harnesses.ps1` installs `agy` and walks you through its sign-in. Until it is in an order, the Providers tab shows it as "Ready, but not used". If `agy` stops with "authentication required" (signed out), the engine is paused for 30 minutes with the reason shown and the task moves to the next engine, without using up an attempt.
+- **`antigravity`**: runs Google's Antigravity CLI, `agy --sandbox --dangerously-skip-permissions --print-timeout <timeout> -p <prompt>`. It is in the default order, after `codex`, and is skipped until `agy` is installed (`scripts/install-harnesses.ps1 -Only antigravity` installs it from Google) and signed in (run `agy` once; it opens a browser). Remove it from `engines.order`, or leave it out of `repos.<name>.engines`, to keep it from running tasks. Unlike `claude`, it has no command allowlist: every permission prompt is approved, inside `agy`'s terminal sandbox. autobots does not hand it MCP servers. Prompts over 30,000 characters have their middle cut, because it takes the prompt as an argument. If it is ready but no engine order names it, the Providers tab shows it as "Ready, but not used".
 - **`api`**: the built-in agent over the provider registry. It has tools `list_dir`, `read_file`, `write_file`, `replace_in_file`, `run` (an allowlist of project commands, no pipes or chaining) and `finish`. Paths cannot leave the worktree, `.git` is off limits, and it stops after 60 steps.
 - **custom**: any command. Add it under `engines.custom`; it is appended to the order automatically.
 
@@ -295,12 +306,12 @@ The **Providers** tab shows the subscription accounts behind the engines, each w
 
 | account | where autobots reads it | label |
 | --- | --- | --- |
-| Claude | the token the `claude` CLI saved (`~/.claude/.credentials.json`), and any account added with `node src/cli.ts signin claude` | `cli` / `api` |
-| Codex (ChatGPT) | the token the `codex` CLI saved (`~/.codex/auth.json`), and any account added with `node src/cli.ts signin codex` | `cli` / `api` |
-| Cursor | the Cookie header of a signed-in cursor.com request, in `CURSOR_COOKIE` (`.env`) | `scraped` |
+| Claude | the token the `claude` CLI saved (`~/.claude/.credentials.json`), and any account added with **Add account** (or `node src/cli.ts signin claude`) | `cli` / `api` |
+| Codex (ChatGPT) | the token the `codex` CLI saved (`~/.codex/auth.json`), and any account added with **Add account** (or `node src/cli.ts signin codex`) | `cli` / `api` |
+| Cursor | the Cookie header of a signed-in cursor.com request: paste it in **Add account** (any number of accounts, saved in `data/tokens.json`), or put one in `CURSOR_COOKIE` (`.env`) | `api` / `scraped` |
 | Antigravity, or anything else | entered by hand in `data/manual.json` | `manual` |
 
-The CLI tokens are only read, and only while they are valid: autobots never refreshes them, because a refresh would rotate the CLI's own token. Accounts added with `signin` are saved in `data/tokens.json` and refreshed by autobots. The hosted copy shows the provider name instead of an account's email.
+The CLI tokens are only read, and only while they are valid: autobots never refreshes them, because a refresh would rotate the CLI's own token. **Add account** on the Providers tab signs in to another Claude or ChatGPT account in your browser (open the link it shows in a private window to pick a different login) or takes a Cursor cookie; the `x` on a card removes it again. Accounts added this way are saved in `data/tokens.json` and refreshed by autobots. The hosted copy shows the provider name instead of an account's email.
 
 ```json
 [{ "id": "antigravity", "label": "Antigravity", "plan": "Pro", "updatedAt": "2026-11-21T10:00:00Z", "spendUsd": 20,
@@ -351,7 +362,8 @@ Optional. Every field has a default; bad values fall back to the default. `data/
 
 | field | default | meaning |
 | --- | --- | --- |
-| `roots` | the folder that contains autobots | folders scanned for git clones (two levels deep) |
+| `roots` | the folder that contains autobots | folders scanned for git clones (two levels deep). The Setup tab can find and set these for you |
+| `onboarding` | `{ "done": false, "at": "" }` | set by the Setup tab when you finish or skip it; while `done` is false and nothing is configured, the dashboard opens on Setup |
 | `deliver` | `"merge"` | default delivery: `merge`, `pr` or `branch`; sets where each project's **Merge** switch starts, and what a project does with the switch off |
 | `concurrency` | `8` | attempts running at once (max 64) |
 | `perRepo` | `4` | attempts running at once in one repo (max 16); merges to the default branch are still one at a time per repo |
@@ -372,7 +384,7 @@ Optional. Every field has a default; bad values fall back to the default. `data/
 | `mcpServers` | `{}` | extra MCP servers for `claude` and `codex`: `{ "name": { "command", "args", "env"? } }` |
 | `disabledProviders` | `[]` | provider ids to leave alone |
 | `publish` | `{ "url": "", "token": "", "minGapSeconds": 120 }` (or env `AUTOBOTS_PUBLISH_URL`, `AUTOBOTS_PUBLISH_TOKEN`) | push a read-only copy of the dashboard to the hosted Worker; see [Hosted copy](#hosted-copy-alderobergecomautobots) |
-| `engines` | `{ "order": ["claude","codex","bionic","api"], "custom": {} }` | engine order and custom engines; `bionic` runs only on the local model, `api` fails over across all providers |
+| `engines` | `{ "order": ["claude","codex","antigravity","lmlink","bionic","api"], "custom": {} }` | engine order and custom engines; `bionic` runs only on the local model, `api` fails over across all providers |
 | `scout.repoHours` | `6` | minimum hours between scout passes on one repo |
 | `scout.gapMin` | `10` | minimum minutes between any two scout passes |
 | `scout.maxPerDay` | `30` | scout tasks per rolling 24 hours; a safety cap: `0` stops new scout tasks, values above `500` are clamped |
@@ -497,6 +509,16 @@ Register-ScheduledTask -TaskName 'autobots' -Action $action -Trigger $trigger -S
 
 Replace the path with your own. If `node` is not on the PATH for scheduled tasks, use its full path. Run the task as the user who owns the repos, because git credentials, `gh` and the engine CLIs are per user. Keep the machine awake (power settings) or the runner pauses with it.
 
+## Ported from management
+
+- **Usage history.** Every account poll is sampled into `data/history.json` (14 days). Trends and "full around" times are estimates (`autobots usage`).
+- **Windows toasts** when an account window crosses 90%, reaches 100% or resets. `NOTIFY=off` turns them off.
+- **LM Studio** is a provider (`lmstudio`, `http://localhost:1234/v1`; `LMSTUDIO_BASE_URL`, `LMSTUDIO_MODEL`).
+- **Other agents** running on this computer: `autobots agents`.
+- **Read-only commands** against the running server: `why <id>`, `runs [n]`, `repos`, `spend`, `usage`, `ai`.
+- **Start at logon:** `powershell -ExecutionPolicy Bypass -File scriptsinstall-autostart.ps1` (`-Remove` undoes it).
+- **Tray icon:** `powershell -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File scripts	ray.ps1`.
+
 ## CLI
 
 Run from the project root, using `node src/cli.ts` (or the npm scripts where one exists):
@@ -505,6 +527,7 @@ Run from the project root, using `node src/cli.ts` (or the npm scripts where one
 | --- | --- |
 | `npm run up` / `node src/cli.ts up [--home <dir>] [--port <n>]` | start the runner and dashboard |
 | `npm run dev` | same, restarting on source changes |
+| `npm run onboard` / `node src/cli.ts onboard [--check]` | first-run setup: scan for git projects, choose `roots`, add provider keys |
 | `npm run doctor` / `node src/cli.ts doctor` | check the environment and print what is ready |
 | `node src/cli.ts add <repo> "<task>"` | queue a task in a repo (the runner must be up) |
 | `node src/cli.ts goal "<text>"` | plan a goal across all repos |
@@ -541,6 +564,13 @@ Served on `cfg.host:cfg.port`. Routes marked *token* need the token (bearer head
 | POST | `/api/ideas/:id/veto` | | veto an idea; cancels its open task. Returns `{ task: "cancelled" \| "kept" \| "none" }` (token) |
 | POST | `/api/ideas/:id/restore` | | undo a veto; puts back a task it cancelled. Returns `{ task: "restored" \| "none" }` (token) |
 | POST | `/api/providers/:id/probe` | | check one provider now (token) |
+| POST | `/api/providers/:id/key` | `{ "var", "value" }` | save one credential to `data/keys.json` (empty value removes it) and test the provider; returns `{ health, missing }`, never the key (token) |
+| GET | `/api/onboarding` | | the setup checklist: `{ needs, done, steps, roots, repos }` (token) |
+| POST | `/api/onboarding/scan` | `{ "mode": "common"\|"folder"\|"drive", "path"? }` | start a background scan for git projects; `202 { id }` (token) |
+| GET | `/api/onboarding/scan?id=<n>` | | scan progress and results: `{ scan: { state, dirs, repos, suggestions } }` (token) |
+| POST | `/api/onboarding/scan/cancel` | | stop the scan (token) |
+| POST | `/api/onboarding/roots` | `{ "roots": [path, ...] }` | save the project folders, use them now and rescan; returns `{ roots, repos }` (token) |
+| POST | `/api/onboarding/done` | | mark setup finished (token) |
 | POST | `/api/orchestrate` | | run an orchestrator pass now; returns `{ decisions, suggested }` (token) |
 | POST | `/api/accounts/refresh` | | read every AI account's usage now; returns `{ accounts }` (token) |
 | POST | `/api/limits` | `{ "monthlyUsd": { "total"?, "<provider>"?: usd }, "warnPercent"? }` | replace the monthly spend caps (token) |

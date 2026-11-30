@@ -5,16 +5,22 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { join, normalize, sep } from 'node:path';
 import { askAssistant, type ChatTurn } from './assistant.ts';
 import { ask, codeHitsFor, codeTools, type AskEvent, type AskTurn } from './ask.ts';
-import { createGoal } from './brain.ts';
+import { createGoal, intakeTask, type IntakeAnswer } from './brain.ts';
+import { draftCommitMessage, draftCommitMessages } from './commitmsg.ts';
 import { PROJECT_ROOT } from './config.ts';
-import { projectDetail, projectOp, projectStatus, type GitOp } from './projectstatus.ts';
+import { isNonce, newNonce, proofFor, proofOk, startDiscovery, type Discovery, type Found } from './lan.ts';
+import { gitJobBusy, gitJobView, moveOrigin, projectDetail, projectOp, projectStatus, startGitJob, type GitOp } from './projectstatus.ts';
 import type { MachineStats } from './machine.ts';
 import type { Runner } from './runner.ts';
 import { STATS_CAP, summarizeStats } from './store.ts';
 import { estimateSpend } from './usage.ts';
 import { buildStats } from './stats.ts';
+import { buildHistory } from './providerhistory.ts';
+import { installBusy, installView, startInstall } from './installer.ts';
+import { applyRoots, markDone, onboardingStatus, Scans, validateRoots } from './onboarding.ts';
 import { branchesView } from './branches.ts';
 import { buildSpendReport, parseLimits, readLimits, writeLimits } from './spend.ts';
+import { readHistory, trends } from './history.ts';
 import { stageAverages } from './progress.ts';
 import { startPublisher } from './publish.ts';
 import type { Goal, ProjectSwitch, Repo, Task } from './types.ts';
@@ -103,6 +109,7 @@ interface Summary {
 export function startServer(r: Runner): Promise<{ server: Server; port: number; close: () => Promise<void> }> {
   const { cfg, store } = r;
   if (cfg.host !== '127.0.0.1' && cfg.host !== 'localhost' && !cfg.token) return Promise.reject(new Error(`refusing to listen on ${cfg.host} without a token (set AUTOBOTS_TOKEN)`));
+  const scans = new Scans();
   const peerCfg = cfg.peers.map((p) => ({ ...p }));
   const peers = new Map<string, PeerInfo>(peerCfg.map((p) => [p.name, { name: p.name, url: p.url.replace(/\/$/, ''), online: false }]));
   const clients = new Set<ServerResponse>();
@@ -206,15 +213,27 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       manualOrder: !!store.state.repoOrder?.length,
       repos: r.repos.map((x) => ({ ranked: !!store.state.repoOrder?.includes(x.name), name: x.name, defaultBranch: x.defaultBranch, deliver: r.deliverFor(x), github: x.github, hasOrigin: x.hasOrigin, remote: x.remote, preview: !!cfg.repos[x.name]?.preview, deploy: !!x.deploy, open: store.state.tasks.filter((t) => t.repo === x.name && ['inbox', 'queued', 'running'].includes(t.status)).length, switches: r.projectSwitches(x.name), locked: lockedSwitches(x) })),
       engines: r.engineStatus(),
+      /** First-run setup: what is ready and what is missing (the Setup tab and the "finish setup" banner). */
+      onboarding: onboardingStatus(r),
+      /** "Install now" jobs of this session, by engine name. */
+      installs: installView(),
       /** The Statistics tab: quality over 7-day windows, tokens per day, engines ranked. */
       charts: buildStats(store.state.tasks, store.state.providerStats, t0),
+      /** The Providers tab overview: per-provider reliability, speed and volume by day, last 30 days. */
+      providerHistory: buildHistory(store.state.providerDaily, t0, 30, store.state.providerStats),
       /** Subscription accounts behind the engines (Claude, Codex, Cursor, manual entries) and the monthly spend caps. */
       accounts: r.accounts?.list() ?? [],
+      /** Usage trends from data/history.json. Every one is an estimate. */
+      trends: trends(readHistory(cfg.home)),
       spend: buildSpendReport(r.accounts?.list() ?? [], readLimits(cfg.home), t0),
       providers: r.registry.list().map((p) => ({ ...p, stats: summarizeStats(store.state.providerStats?.[p.id], t0), spendEstimate: estimateSpend(p, store.state.providerStats?.[p.id], t0) })),
       pluginErrors: r.registry.loadErrors,
       activity: r.log.ring.slice(-120),
       computers: [{ name: cfg.name, self: true, online: true, seenAt: t0, data: summary() }, ...[...peers.values()].map((p) => ({ name: p.name, self: false, url: p.url, online: p.online, seenAt: p.seenAt, error: p.error, data: p.data }))],
+      /** Computers heard on the network that could not be added by themselves (still announcing in the last minute). */
+      nearby: [...nearby.entries()].filter(([, n]) => t0 - n.at < 60_000 && !peers.has(n.name)).map(([url, n]) => ({ url, ...n })),
+      /** Whether this computer announces itself and looks for others; false says why in `why`. */
+      finding: discovering ? { on: true } : { on: false, why: !cfg.discovery ? 'off in the config file' : !cfg.token ? 'needs a token' : 'only this computer can reach it (host is loopback)' },
     };
   };
 
@@ -260,7 +279,76 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       throw new HttpError(500, 'config_unreadable', 'config.json is not valid JSON, so the list of computers could not be saved');
     }
     file.peers = peerCfg;
+    file.ignoredPeers = [...ignored];
     writeFileSync(f, JSON.stringify(file, null, 2) + '\n');
+  };
+
+  // ── finding computers by themselves (see lan.ts): added once they prove they know the same token ──
+  const LOOPBACK = ['127.0.0.1', 'localhost', '[::1]', '::1'];
+  let discovery: Discovery | undefined;
+  let discovering = false;
+  const ignored = new Set(cfg.ignoredPeers);
+  const nearby = new Map<string, { name: string; ip: string; port: number; why: 'token' | 'unreachable'; at: number }>();
+  const lastTry = new Map<string, number>();
+  const joining = new Set<string>();
+  const joiningIds = new Set<string>();
+  const joinedIds = new Map<string, string>();
+  /** Asks a computer to prove it knows our token. Resolves false for a different token; rejects when it cannot be reached. */
+  const sameToken = async (url: string): Promise<boolean> => {
+    const nonce = newNonce();
+    const res = await fetch(`${url}/api/hello?nonce=${nonce}`, { signal: AbortSignal.timeout(3000) });
+    if (!res.ok) return false; // an older autobots has no /api/hello: it can still be added by typing its address
+    const j = (await res.json().catch(() => ({}))) as { proof?: unknown };
+    return proofOk(cfg.token, nonce, j.proof);
+  };
+  const onFound = async ({ beacon, ip }: Found) => {
+    const url = `http://${ip.includes(':') ? `[${ip}]` : ip}:${beacon.port}`;
+    const known = [...peers.values()].find((p) => p.url === url);
+    if (known) {
+      nearby.delete(url);
+      return;
+    }
+    // One computer announces from every network adapter it has: act on the first address that works, once.
+    if (ignored.has(beacon.name) || joining.has(url) || joiningIds.has(beacon.id) || peers.get(joinedIds.get(beacon.id) ?? '')?.online || now() - (lastTry.get(url) ?? 0) < 30_000) return;
+    // Same name as a computer we already list, listed offline: it moved to a new address, so follow it.
+    const moved = peers.get(joinedIds.get(beacon.id) ?? '') ?? [...peers.values()].find((p) => p.name === beacon.name && !p.online);
+    if (!moved && [...peers.values()].some((p) => p.name === beacon.name && p.online)) return;
+    joining.add(url);
+    joiningIds.add(beacon.id);
+    lastTry.set(url, now());
+    try {
+      if (!(await sameToken(url))) {
+        nearby.set(url, { name: beacon.name, ip, port: beacon.port, why: 'token', at: now() });
+        push();
+        return;
+      }
+      const data = await fetchSummary(url);
+      nearby.delete(url);
+      if (moved) {
+        joinedIds.set(beacon.id, moved.name);
+        moved.url = url;
+        const c = peerCfg.find((x) => x.name === moved.name);
+        if (c) c.url = url;
+        savePeers();
+        r.log.add('info', `${moved.name} is now at ${url}`);
+        void pollPeers();
+        return;
+      }
+      let name = data.name || beacon.name || ip;
+      for (let i = 2; peers.has(name); i++) name = `${data.name || 'computer'} ${i}`;
+      joinedIds.set(beacon.id, name);
+      peerCfg.push({ name, url, auto: true });
+      peers.set(name, { name, url, online: true, seenAt: now(), data });
+      savePeers();
+      r.log.add('info', `found ${name} on the network and added it`);
+      push();
+    } catch {
+      nearby.set(url, { name: beacon.name, ip, port: beacon.port, why: 'unreachable', at: now() });
+      push();
+    } finally {
+      joining.delete(url);
+      joiningIds.delete(beacon.id);
+    }
   };
   /** "192.168.1.20", "desktop:4790" or a full URL → a base URL (port defaults to 4790). */
   const peerUrl = (raw: string) => {
@@ -359,6 +447,12 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       fails.delete(ip);
       return json(res, 200, { ok: true }, { 'set-cookie': `ab_token=${encodeURIComponent(cfg.token)}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict` });
     }
+    // Open on purpose: it proves this computer knows the token (HMAC of a nonce) without revealing it, so a computer found on the network can be vetted before it is sent the token.
+    if (path === '/api/hello' && req.method === 'GET') {
+      const nonce = url.searchParams.get('nonce') ?? '';
+      if (!cfg.token || !isNonce(nonce)) throw new HttpError(404, 'not_found', 'no route for GET /api/hello');
+      return json(res, 200, { proof: proofFor(cfg.token, nonce), name: cfg.name });
+    }
     const isStatic = !path.startsWith('/api/') && !path.startsWith('/evidence/');
     if (!isStatic && !authed(req)) throw new HttpError(401, 'auth_required', 'token required');
     if (req.method === 'POST' && req.headers['x-autobots'] !== '1') throw new HttpError(403, 'csrf', 'missing x-autobots header');
@@ -379,6 +473,12 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const limit = Math.min(1000, Math.max(20, Number(url.searchParams.get('limit')) || 200));
         const v = await branchesView(repo, store.state.tasks, r.log.ring, limit);
         return json(res, 200, url.searchParams.get('since') === v.sig ? { sig: v.sig, same: true } : v);
+      }
+      if (path === '/api/repos/git/job') return json(res, 200, { job: gitJobView(), now: now() });
+      if (path === '/api/onboarding') return json(res, 200, onboardingStatus(r));
+      if (path === '/api/onboarding/scan') {
+        const id = url.searchParams.get('id');
+        return json(res, 200, { scan: scans.view(id ? Number(id) : undefined) });
       }
       if (path === '/api/repos/status') {
         const list = await Promise.all(r.repos.map((x) => projectStatus(x)));
@@ -432,6 +532,19 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const t = r.add({ repo: String(b.repo ?? ''), prompt: String(b.prompt ?? ''), priority: ([1, 2, 3].includes(prio) ? prio : 2) as 1 | 2 | 3, ...(b.engine ? { engine: String(b.engine) } : {}) });
         void r.tick();
         return json(res, 201, { id: t?.id });
+      }
+      if (path === '/api/intake') {
+        const repo = String(b.repo ?? '');
+        if (!r.repos.some((x) => x.name === repo)) throw new HttpError(404, 'not_found', `no project named "${repo}"`);
+        const answers = (Array.isArray(b.answers) ? b.answers : []).filter((x): x is IntakeAnswer => !!x && typeof x.q === 'string' && typeof x.a === 'string');
+        let out;
+        try {
+          out = await intakeTask(r, { repo, text: String(b.text ?? ''), answers, skip: b.skip === true }, AbortSignal.timeout(60_000));
+        } catch (e) {
+          throw new HttpError(400, 'bad_request', oneLine(String((e as Error).message), 200));
+        }
+        if ('id' in out) void r.tick();
+        return json(res, 'id' in out ? 201 : 200, out);
       }
       if (path === '/api/goals') {
         const g = createGoal(r, String(b.text ?? ''));
@@ -587,16 +700,62 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       if (path === '/api/repos/git') {
         const op = String(b.op ?? '') as GitOp;
         if (!['fetch', 'pull', 'push', 'commit'].includes(op)) throw new HttpError(400, 'bad_op', 'op must be fetch, pull, push or commit');
-        const message = String(b.message ?? '');
-        if (op === 'commit' && !message.trim()) throw new HttpError(400, 'bad_message', 'a commit message is required');
+        const names = Array.isArray(b.repos) ? b.repos.map(String) : [];
+        // One message for every project, or `messages`: each project's own (a project with none is committed only if it has nothing to commit).
+        const each = b.messages && typeof b.messages === 'object' && !Array.isArray(b.messages) ? (b.messages as Record<string, unknown>) : null;
+        const message: string | Record<string, string> = each ? Object.fromEntries(names.map((n) => [n, String(each[n] ?? b.message ?? '')])) : String(b.message ?? '');
+        if (op === 'commit' && !(typeof message === 'string' ? message : Object.values(message).join('')).trim()) throw new HttpError(400, 'bad_message', 'a commit message is required');
+        if (!names.length || names.length > 100) throw new HttpError(400, 'bad_repos', 'repos must be a list of 1 to 100 project names');
+        const picked = names.map((n) => r.repos.find((x) => x.name === n));
+        const missing = names.filter((_, i) => !picked[i]);
+        if (missing.length) throw new HttpError(404, 'no_project', `no project named "${missing[0]}"`);
+        if (gitJobBusy()) throw new HttpError(409, 'busy', 'a bulk operation is already running, wait for it to finish');
+        // Runs in the background: the table polls /api/repos/git/job to show each project's step, progress and time left.
+        return json(res, 202, { op, job: startGitJob(picked as Repo[], op, message) });
+      }
+      if (path === '/api/repos/commit-message') {
+        // A draft for the Commit dialog: the model reads what changed and writes the message. Nothing is staged or committed.
         const names = Array.isArray(b.repos) ? b.repos.map(String) : [];
         if (!names.length || names.length > 100) throw new HttpError(400, 'bad_repos', 'repos must be a list of 1 to 100 project names');
         const picked = names.map((n) => r.repos.find((x) => x.name === n));
         const missing = names.filter((_, i) => !picked[i]);
         if (missing.length) throw new HttpError(404, 'no_project', `no project named "${missing[0]}"`);
-        const results: Awaited<ReturnType<typeof projectOp>>[] = [];
-        for (const repo of picked as Repo[]) results.push(await projectOp(repo, op, message));
-        return json(res, 200, { op, results });
+        try {
+          return json(res, 200, await draftCommitMessage(r.registry, picked as Repo[], AbortSignal.timeout(45_000)));
+        } catch (e) {
+          throw new HttpError(502, 'draft_failed', `could not write a message: ${oneLine(String((e as Error).message), 200)}`);
+        }
+      }
+      if (path === '/api/repos/commit-messages') {
+        // One draft per project for the Commit dialog, each from that project's own changes. Nothing is staged or committed.
+        const names = Array.isArray(b.repos) ? b.repos.map(String) : [];
+        if (!names.length || names.length > 100) throw new HttpError(400, 'bad_repos', 'repos must be a list of 1 to 100 project names');
+        const picked = names.map((n) => r.repos.find((x) => x.name === n));
+        const missing = names.filter((_, i) => !picked[i]);
+        if (missing.length) throw new HttpError(404, 'no_project', `no project named "${missing[0]}"`);
+        try {
+          return json(res, 200, await draftCommitMessages(r.registry, picked as Repo[], AbortSignal.timeout(60_000)));
+        } catch (e) {
+          throw new HttpError(502, 'draft_failed', `could not write the messages: ${oneLine(String((e as Error).message), 200)}`);
+        }
+      }
+      if (path === '/api/repos/origin') {
+        // Follow a repository that was moved to an organization or renamed: origin is pointed at its new address.
+        const repo = r.repos.find((x) => x.name === String(b.repo ?? ''));
+        if (!repo) throw new HttpError(404, 'no_project', `no project named "${String(b.repo ?? '')}"`);
+        if (gitJobBusy()) throw new HttpError(409, 'busy', 'a bulk operation is already running, wait for it to finish');
+        try {
+          const moved = await moveOrigin(repo);
+          r.log.add('info', `${repo.name}: origin now ${moved.to} (was ${moved.from})`);
+          await r.refresh();
+          // Optionally bring this clone's unpushed commits along: a plain push of the current branch, never forced.
+          // The move is already done if it fails (for example when the new repository is archived).
+          const pushed = b.push === true ? await projectOp(r.repos.find((x) => x.name === repo.name) ?? repo, 'push').catch((e) => ({ name: repo.name, ok: false, detail: (e as Error).message })) : null;
+          push();
+          return json(res, 200, { ...moved, ...(pushed ? { push: { ok: pushed.ok, detail: pushed.detail } } : {}) });
+        } catch (e) {
+          throw new HttpError(409, 'move_failed', (e as Error).message);
+        }
       }
       if (path === '/api/repos/switch') {
         const name = String(b.repo ?? '');
@@ -608,6 +767,23 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         push();
         return json(res, 200, { repo: name, switches });
       }
+      if (path === '/api/engines/install') {
+        const name = String(b.engine ?? '');
+        const engine = r.engines.get(name);
+        if (!engine) throw new HttpError(404, 'no_engine', `no engine named "${name}"`);
+        if (!r.engineStatus().find((e) => e.name === name)?.installable) throw new HttpError(409, 'not_installable', process.platform === 'win32' ? `${name} is already installed, or autobots does not know how to install it` : 'Install now only works on Windows; install the tool yourself');
+        if (installBusy()) throw new HttpError(409, 'busy', 'another install is already running, wait for it to finish');
+        const job = startInstall(name, engine.command, (j) => {
+          if (j.state !== 'running') {
+            r.log.add(j.state === 'done' ? 'info' : 'warn', j.state === 'done' ? `${j.label} installed` : `${j.label} install failed: ${j.message}`);
+            // The engine is ready now: let waiting tasks start.
+            if (j.state === 'done') void r.tick();
+          }
+          push();
+        });
+        push();
+        return json(res, 202, { job });
+      }
       if (path === '/api/orchestrate') {
         const { decisions, suggested } = await r.orchestrate();
         push();
@@ -617,6 +793,43 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         await r.accounts?.poll();
         push();
         return json(res, 200, { accounts: r.accounts?.list() ?? [] });
+      }
+      if (path === '/api/accounts/signin') {
+        const provider = String(b.provider ?? '');
+        if (provider !== 'claude' && provider !== 'codex') throw new HttpError(400, 'bad_provider', 'provider must be "claude" or "codex"');
+        if (!r.accounts) throw new HttpError(409, 'no_accounts', 'account tracking is not running');
+        let started;
+        try {
+          started = await r.accounts.beginSignIn(provider);
+        } catch (e) {
+          throw new HttpError(409, 'signin_failed', String((e as Error).message));
+        }
+        started.done.then(
+          () => r.log.add('info', `${provider} account added`),
+          (e) => r.log.add('warn', `${provider} sign-in failed: ${(e as Error).message}`),
+        );
+        return json(res, 202, { url: started.url });
+      }
+      if (path === '/api/accounts/cursor') {
+        if (!r.accounts) throw new HttpError(409, 'no_accounts', 'account tracking is not running');
+        try {
+          const who = await r.accounts.addCursor(String(b.cookie ?? ''));
+          r.log.add('info', `cursor account added: ${who}`);
+          push();
+          return json(res, 201, { ok: true, label: who });
+        } catch (e) {
+          throw new HttpError(400, 'bad_cookie', String((e as Error).message));
+        }
+      }
+      if (path === '/api/accounts/remove') {
+        if (!r.accounts) throw new HttpError(409, 'no_accounts', 'account tracking is not running');
+        try {
+          await r.accounts.remove(String(b.id ?? ''));
+          push();
+          return json(res, 200, { ok: true });
+        } catch (e) {
+          throw new HttpError(400, 'bad_account', String((e as Error).message));
+        }
       }
       if (path === '/api/limits') {
         const caps = b.monthlyUsd;
@@ -646,6 +859,9 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         let name = String(b.name ?? '').trim() || data.name || new URL(url).hostname;
         for (let i = 2; peers.has(name); i++) name = `${data.name || 'computer'} ${i}`;
         peerCfg.push({ name, url, ...(token ? { token } : {}) });
+        ignored.delete(name);
+        if (data.name) ignored.delete(data.name);
+        nearby.delete(url);
         peers.set(name, { name, url, online: true, seenAt: now(), data });
         savePeers();
         push();
@@ -655,6 +871,10 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const name = String(b.name ?? '');
         const i = peerCfg.findIndex((p) => p.name === name);
         if (i < 0) throw new HttpError(404, 'no_such_peer', `no computer called "${name}"`);
+        // Remember it, or the next announcement from that computer would add it straight back.
+        ignored.add(name);
+        const was = peers.get(name)?.data?.name;
+        if (was) ignored.add(was);
         peerCfg.splice(i, 1);
         peers.delete(name);
         savePeers();
@@ -671,6 +891,62 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         }
         push();
         return json(res, 200, { ok: true });
+      }
+      if (path === '/api/onboarding/scan') {
+        const mode = String(b.mode ?? 'common');
+        if (mode !== 'common' && mode !== 'folder' && mode !== 'drive') throw new HttpError(400, 'bad_mode', 'mode must be "common", "folder" or "drive"');
+        try {
+          const job = scans.start(mode, { path: String(b.path ?? ''), roots: cfg.roots, onChange: push });
+          return json(res, 202, { id: job.id });
+        } catch (e) {
+          throw new HttpError(400, 'bad_path', (e as Error).message);
+        }
+      }
+      if (path === '/api/onboarding/scan/cancel') {
+        scans.cancel();
+        return json(res, 200, { ok: true });
+      }
+      if (path === '/api/onboarding/roots') {
+        let roots: string[];
+        try {
+          roots = validateRoots(b.roots);
+        } catch (e) {
+          throw new HttpError(400, 'bad_roots', (e as Error).message);
+        }
+        let repos: number;
+        try {
+          repos = await applyRoots(r, roots);
+        } catch (e) {
+          throw new HttpError(500, 'save_failed', (e as Error).message);
+        }
+        r.log.add('info', `project folders set: ${roots.join(', ')} (${repos} projects)`);
+        push();
+        return json(res, 200, { roots, repos });
+      }
+      if (path === '/api/onboarding/done') {
+        try {
+          markDone(r);
+        } catch (e) {
+          throw new HttpError(500, 'save_failed', (e as Error).message);
+        }
+        push();
+        return json(res, 200, { ok: true });
+      }
+      m = /^\/api\/providers\/([\w-]+)\/key$/.exec(path);
+      if (m) {
+        if (typeof b.var !== 'string' || typeof b.value !== 'string') throw new HttpError(400, 'bad_key', 'send {"var": "NAME", "value": "the key"}, or an empty value to remove it');
+        try {
+          r.registry.setKey(m[1]!, b.var, b.value);
+        } catch (e) {
+          throw new HttpError(400, 'bad_key', (e as Error).message);
+        }
+        r.log.add('info', `${m[1]}: ${b.value.trim() ? `${b.var} saved` : `${b.var} removed`}`); // never the value
+        // Test what was just saved, so the answer is "works" or why not, not just "saved".
+        if (b.value.trim()) await r.registry.probe(m[1]);
+        push();
+        void r.tick();
+        const p = r.registry.list().find((x) => x.id === m![1]);
+        return json(res, 200, { ok: true, health: p?.health ?? null, missing: p?.missing ?? [] });
       }
       m = /^\/api\/providers\/([\w-]+)\/probe$/.exec(path);
       if (m) {
@@ -698,6 +974,13 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     server.listen(cfg.port, cfg.host, () => {
       const addr = server.address();
       const port = typeof addr === 'object' && addr ? addr.port : cfg.port;
+      if (cfg.discovery && cfg.token && !LOOPBACK.includes(cfg.host)) {
+        discovery = startDiscovery({ name: cfg.name, httpPort: port, onFound: (f) => void onFound(f), onError: (m) => {
+            discovering = false;
+            r.log.add('warn', m);
+          } });
+        discovering = true;
+      }
       resolve({
         server,
         port,
@@ -705,6 +988,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
           new Promise<void>((done) => {
             clearInterval(beat);
             clearInterval(peerTimer);
+            discovery?.stop();
             publisher?.stop();
             for (const c of clients) c.end();
             server.close(() => done());

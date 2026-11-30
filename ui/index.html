@@ -14,19 +14,24 @@
 <body>
   <header class="hdr">
     <div class="hdr-in">
+      <button id="sidebtn" class="btn icon sidebtn" type="button" title="Show or hide the sidebar" aria-label="Toggle sidebar" aria-controls="side" aria-expanded="true"><svg class="ico" viewBox="0 0 16 16" width="16" height="16"><path d="M2 4h12M2 8h12M2 12h12"/></svg></button>
       <a class="brand" href="#home" aria-label="Autobots home"><svg class="ico" viewBox="0 0 16 16" width="26" height="26"><rect x="3" y="5" width="10" height="8" rx="2"/><path d="M8 2v3"/><circle cx="6" cy="9" r=".7" fill="currentColor"/><circle cx="10" cy="9" r=".7" fill="currentColor"/></svg><b>autobots</b></a>
-      <nav id="nav" class="nav" aria-label="Sections"></nav>
       <div class="hdr-r">
-        <button id="askbtn" class="btn sm ask-btn" type="button" title="Ask AI about your code, projects, tasks and computers (A)" aria-pressed="false">✦ Ask AI</button>
+        <button id="askbtn" class="btn sm ask-btn" type="button" title="Ask AI about your code, projects, tasks and computers (A)" aria-pressed="false"><svg class="ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 2l1.6 4.4L14 8l-4.4 1.6L8 14l-1.6-4.4L2 8l4.4-1.6z"/></svg>Ask AI</button>
         <span id="live" class="pill" title="Connection to the runner">connecting…</span>
         <button id="pause" class="btn sm" title="Pause or resume all work"></button>
-        <button id="theme" class="btn sm icon" title="Toggle theme" aria-label="Toggle theme">◐</button>
+        <button id="theme" class="btn sm icon" title="Toggle theme" aria-label="Toggle theme"><svg class="ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg></button>
       </div>
     </div>
   </header>
   <noscript><div class="wrap" role="alert" style="padding:24px;font:15px/1.5 system-ui,sans-serif">Autobots needs JavaScript to run. Please enable JavaScript in your browser and reload this page.</div></noscript>
-  <div id="banner"></div>
-  <main id="app" class="wrap"></main>
+  <div class="shell">
+    <aside id="side" class="side"><nav id="nav" class="nav" aria-label="Sections"></nav></aside>
+    <div class="main">
+      <div id="banner"></div>
+      <main id="app" class="wrap"></main>
+    </div>
+  </div>
   <aside id="drawer" class="drawer" aria-hidden="true"></aside>
   <div id="scrim" class="scrim"></div>
   <dialog id="newtask" aria-label="New task"></dialog>

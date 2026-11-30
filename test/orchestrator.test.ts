@@ -58,6 +58,15 @@ describe('discovery', () => {
     assert.equal(isNoteComment("const re = '// TODO';"), false);
     const notes = parseGrep(['src/a.ts:3:// TODO one', 'src/a.ts:9:  /* FIXME two */', 'test/a.test.ts:1:// TODO skip', 'node_modules/x/i.js:1:// TODO skip', 'src/b.ts:2:log("TODO")'].join('\n'));
     assert.deepEqual(notes.map((x) => `${x.file}:${x.line}`), ['src/a.ts:3', 'src/a.ts:9']);
+    // Other people's code inside a project (Unity plugin assets, third-party folders) is not the project's TODO.
+    const foreign = parseGrep([
+      'AGX-Unity/Assets/Plugins/Febucci/Text Animator/Scripts/A.cs:1:// TODO skip',
+      'AGX-Unity/Assets/Plugins/GooglePlayPlugins/com.google.a/B.cs:2:// FIXME skip',
+      'src/CL-Unity/Assets/ThirdParty/C.cs:3:// TODO skip',
+      'src/Assets/Third Party/D.cs:3:// TODO skip',
+      'src/Game/Player.cs:4:// TODO keep',
+    ].join('\n'));
+    assert.deepEqual(foreign.map((x) => x.file), ['src/Game/Player.cs']);
   });
   test('one suggestion per file with 3+ notes or any FIXME', () => {
     const p = proposeFromNotes([

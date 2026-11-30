@@ -1,5 +1,6 @@
 import { readdirSync, statSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { deployConfig, type Config } from './config.ts';
 import { defaultBranch, gitRaw } from './git.ts';
 import type { Repo } from './types.ts';
@@ -34,6 +35,130 @@ export function findClones(roots: string[]): string[] {
   };
   for (const r of roots) walk(r, 1);
   return out;
+}
+
+export interface ScanOptions {
+  /** How many folder levels below each start folder to look (1 = its direct children). */
+  maxDepth?: number;
+  /** Stop after this many milliseconds; the result so far is returned with `truncated` set. */
+  maxMs?: number;
+  /** Stop after this many repos. */
+  maxRepos?: number;
+  signal?: AbortSignal;
+  onFound?: (path: string) => void;
+  onProgress?: (dirsScanned: number) => void;
+}
+export interface ScanResult {
+  repos: string[];
+  dirs: number;
+  truncated: boolean;
+}
+
+/** Folders never worth walking when hunting for clones (build output, caches, system folders). */
+const SCAN_SKIP = new Set(['node_modules', '.git', 'dist', 'build', 'target', 'vendor', 'appdata', 'windows', 'program files', 'program files (x86)', 'programdata', '$recycle.bin', 'system volume information', 'library', 'applications']);
+
+const hasGit = (p: string) => {
+  try {
+    const s = statSync(join(p, '.git'));
+    return s.isDirectory() || s.isFile(); // a .git file marks a worktree or submodule
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Find git clones below the start folders. Unlike findClones this goes as deep as asked, understands worktrees,
+ * can be stopped (time, count, abort signal) and reports as it goes. A folder holding a clone is not searched further.
+ * Async with a yield between folders, so a long scan never freezes the server.
+ */
+export async function scanForRepos(starts: string[], opt: ScanOptions = {}): Promise<ScanResult> {
+  const { maxDepth = 3, maxMs = 30_000, maxRepos = 2000 } = opt;
+  const t0 = Date.now();
+  const seen = new Set<string>();
+  const repos: string[] = [];
+  let dirs = 0;
+  let truncated = false;
+  const stop = () => {
+    if (opt.signal?.aborted || Date.now() - t0 > maxMs || repos.length >= maxRepos) truncated = true;
+    return truncated;
+  };
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (stop()) return;
+    let names: import('node:fs').Dirent[];
+    try {
+      names = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    dirs++;
+    if (dirs % 50 === 0) {
+      opt.onProgress?.(dirs);
+      await new Promise((r) => setImmediate(r)); // let HTTP requests through
+    }
+    for (const d of names) {
+      if (!d.isDirectory() || d.isSymbolicLink() || d.name.startsWith('.') || SCAN_SKIP.has(d.name.toLowerCase())) continue;
+      const p = join(dir, d.name);
+      if (hasGit(p)) {
+        if (!seen.has(p)) {
+          seen.add(p);
+          repos.push(p);
+          opt.onFound?.(p);
+        }
+      } else if (depth < maxDepth) await walk(p, depth + 1);
+      if (stop()) return;
+    }
+  };
+  for (const s of starts) {
+    if (!isDir(s)) continue;
+    // The start folder may itself be a clone: report it, there is nothing to walk.
+    if (hasGit(s)) {
+      if (!seen.has(s)) {
+        seen.add(s);
+        repos.push(s);
+        opt.onFound?.(s);
+      }
+      continue;
+    }
+    await walk(s, 1);
+  }
+  opt.onProgress?.(dirs);
+  return { repos, dirs, truncated };
+}
+
+/** The usual places people keep code, that exist on this computer. */
+export function candidateScanRoots(extra: string[] = []): string[] {
+  const home = homedir();
+  const names = ['GitHub', 'Documents/GitHub', 'Documents/Projects', 'Documents/Code', 'Documents', 'Desktop', 'source', 'source/repos', 'code', 'Code', 'dev', 'Dev', 'projects', 'Projects', 'repos', 'Repos', 'src', 'work', 'workspace', 'git', 'OneDrive/Documents', 'OneDrive/Documents/GitHub', 'OneDrive/Desktop'];
+  const out = new Set<string>();
+  for (const p of [...extra, ...names.map((n) => join(home, n))]) if (isDir(p)) out.add(resolve(p));
+  if (process.platform === 'win32') {
+    for (const drive of 'CDEFGH') for (const n of ['dev', 'code', 'repos', 'projects', 'git', 'GitHub', 'source']) if (isDir(`${drive}:\\${n}`)) out.add(`${drive}:\\${n}`);
+  }
+  return [...out];
+}
+
+/** Every drive root (Windows) or the root folder, for the opt-in whole-computer scan. */
+export function driveRoots(): string[] {
+  if (process.platform !== 'win32') return [homedir()];
+  return [...'CDEFGHIJKLMNOPQRSTUVWXYZ'].map((d) => `${d}:\\`).filter(isDir);
+}
+
+export interface RootSuggestion {
+  dir: string;
+  count: number;
+  sample: string[];
+}
+
+/** Group clones by their parent folder: those folders are what `roots` should hold. Biggest first. */
+export function suggestRoots(repos: string[]): RootSuggestion[] {
+  const by = new Map<string, string[]>();
+  for (const p of repos) {
+    const dir = dirname(p);
+    (by.get(dir) ?? by.set(dir, []).get(dir)!).push(basename(p));
+  }
+  return [...by.entries()]
+    .map(([dir, names]) => ({ dir, count: names.length, sample: names.sort().slice(0, 4) }))
+    .sort((a, b) => b.count - a.count || a.dir.localeCompare(b.dir));
 }
 
 export async function discoverRepos(cfg: Config): Promise<Repo[]> {

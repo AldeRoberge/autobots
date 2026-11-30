@@ -74,6 +74,12 @@ function derive(t: Task): Ask | null {
   if (a?.outcome === 'engine-error' && / failed$/.test(reason)) {
     return { to: `check that ${engine} works on this computer`, why: `${reason} ${tries(n)}. Open the task to see its output.` };
   }
+  if (a?.outcome === 'engine-error' && /could not answer|at its limit|times in a row/.test(reason)) {
+    return {
+      to: `retry on another engine, or fix ${engine}`,
+      why: `${reason.replace(/[.!?]+$/, '')}. The task itself never ran to the end. Use "Retry with…" to pick a different engine, or open Providers to see why ${engine} is failing.`,
+    };
+  }
   if (/unexpected error/.test(reason)) {
     return { to: 'look at the error in the task log', why: `Autobots hit an ${reason}, ${tries(n)}.` };
   }
