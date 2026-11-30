@@ -38,6 +38,8 @@ Open **http://127.0.0.1:4790**. A short setup finds your projects and your AI to
 
 Or just double-click `run.bat` (Windows) or `run.command` (macOS), or run `./run.sh` (Linux).
 
+No git clone? Download the [launcher](launcher/README.md) for your system from the latest release and double-click it: it installs, updates and starts autobots.
+
 Prefer containers? See [Docker](docs/docker.md).
 
 ## What it does
