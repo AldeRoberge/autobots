@@ -6,7 +6,7 @@ import { sanitize, startPublisher } from '../src/publish.ts';
 
 const SECRET = 's'.repeat(40);
 const INGEST = 'i'.repeat(40);
-const ORIGIN = 'https://alderoberge.com';
+const ORIGIN = 'https://example.com';
 
 function env(over: Partial<Env> = {}): Env & { kv: Map<string, string> } {
   const kv = new Map<string, string>();
@@ -125,13 +125,13 @@ test('publish: off without url or token; pushes the state with the bearer token'
   assert.equal(startPublisher({ url: '', token: 't', minGapMs: 60_000 }, () => ({}), () => {}), null);
   const calls: { url: string; init: RequestInit }[] = [];
   const f = (async (url: string, init: RequestInit) => (calls.push({ url, init }), new Response('{}'))) as unknown as typeof fetch;
-  const p = startPublisher({ url: 'https://alderoberge.com/autobots', token: 'tok', minGapMs: 60_000 }, () => state, () => {}, f)!;
+  const p = startPublisher({ url: 'https://example.com/autobots', token: 'tok', minGapMs: 60_000 }, () => state, () => {}, f)!;
   await new Promise((r) => setTimeout(r, 20));
   p.poke(); // within the gap: waits, does not push again now
   await new Promise((r) => setTimeout(r, 20));
   p.stop();
   assert.equal(calls.length, 1);
-  assert.equal(calls[0]!.url, 'https://alderoberge.com/autobots/ingest');
+  assert.equal(calls[0]!.url, 'https://example.com/autobots/ingest');
   assert.equal(calls[0]!.init.method, 'PUT');
   assert.equal((calls[0]!.init.headers as Record<string, string>).authorization, 'Bearer tok');
   assert.ok(p.status().lastOkAt > 0);

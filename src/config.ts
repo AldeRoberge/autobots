@@ -77,7 +77,7 @@ export interface Config {
   outsideFixes: boolean;
   /** Extra MCP servers (name → how to start it) handed to the claude and codex engines. */
   mcpServers: Record<string, McpServerConfig>;
-  /** Push a read-only copy of the dashboard to the hosted Worker (alderoberge.com/autobots). Empty url = off. */
+  /** Push a read-only copy of the dashboard to the hosted Worker (docs/hosting.md). Empty url = off. */
   publish: PublishConfig;
   /** First-run setup: set once the user finishes (or skips) the Setup wizard. `at` is an ISO date, '' while not done. */
   onboarding: { done: boolean; at: string };
@@ -85,7 +85,7 @@ export interface Config {
   rootsChosen: boolean;
 }
 export interface PublishConfig {
-  /** The Worker's base URL, e.g. https://alderoberge.com/autobots. Env AUTOBOTS_PUBLISH_URL. */
+  /** The Worker's base URL, e.g. https://example.com/autobots. Env AUTOBOTS_PUBLISH_URL. */
   url: string;
   /** The Worker's INGEST_TOKEN. Env AUTOBOTS_PUBLISH_TOKEN. */
   token: string;

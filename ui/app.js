@@ -249,7 +249,7 @@ function busyBar() {
   clearTimeout(busyTimer);
   busyTimer = setTimeout(() => $('#busy')?.classList.toggle('on', inflight > 0), 150);
 }
-// Set when the page is the read-only copy on alderoberge.com/autobots (the Worker marks its API answers).
+// Set when the page is the hosted read-only copy (docs/hosting.md) (the Worker marks its API answers).
 let hosted = false;
 async function api(path, body, progress) {
   inflight++;
@@ -1633,7 +1633,7 @@ const ENGINES = {
   claude: { icon: '✳️', name: 'Claude Code', what: 'Anthropic’s CLI on this computer' },
   codex: { icon: '📘', name: 'Codex', what: 'OpenAI’s CLI on this computer' },
   antigravity: { icon: '🪐', name: 'Antigravity', what: 'Google’s CLI on this computer' },
-  lmlink: { icon: '🔗', name: 'LM Link', what: 'built-in agent on the 4090’s model, through Bionic and LM Link' },
+  lmlink: { icon: '🔗', name: 'LM Link', what: 'built-in agent on your linked computer’s model, through Bionic and LM Link' },
   bionic: { icon: '🖥️', name: 'Bionic', what: 'built-in agent on this computer’s own model' },
   api: { icon: '🌐', name: 'Autobots agent', what: 'built-in agent on the model providers below' },
   outside: { icon: '🤝', name: 'Fixed outside autobots', what: 'a fix from a copied prompt, found by its Autobots-Task line' },
@@ -1862,7 +1862,7 @@ function engineReadyDetail(e) {
   }
   if (e.name === 'lmlink') {
     const b = S.providers.find((p) => p.id === 'lmlink');
-    return b ? h('span', null, 'runs ', h('span', { class: 'mono' }, b.model), ' on the linked 4090, no limits') : null;
+    return b ? h('span', null, 'runs ', h('span', { class: 'mono' }, b.model), ' on your linked computer, no limits') : null;
   }
   if (e.name === 'bionic') {
     const b = S.providers.find((p) => p.id === 'bionic');

@@ -1,5 +1,5 @@
-// Pushes a read-only copy of the dashboard state to the hosted Worker (worker/, alderoberge.com/autobots), the same
-// way management's agent pushes its snapshot. Off unless publish.url and publish.token are set. Never throws: a failed
+// Pushes a read-only copy of the dashboard state to the hosted Worker (worker/, https://<your-domain>/autobots).
+// Off unless publish.url and publish.token are set. Never throws: a failed
 // push is logged once per kind of error and retried on the next change or heartbeat.
 import type { PublishConfig } from './config.ts';
 

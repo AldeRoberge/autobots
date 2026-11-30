@@ -1,5 +1,5 @@
-// The hosted, read-only copy of the autobots dashboard at https://alderoberge.com/autobots.
-// Same design as alderoberge/management (apps/worker): the local runner pushes a snapshot of /api/state with a bearer
+// The hosted, read-only copy of the autobots dashboard at https://<your-domain>/autobots (docs/hosting.md).
+// The local runner pushes a snapshot of /api/state with a bearer
 // token, the Worker keeps the last one in KV, and only Google accounts in ALLOWED_EMAILS can read it. The UI files in
 // ../ui are served as Worker static assets, behind the same sign-in. Nothing here can change the runner: every write
 // route answers 403, so the hosted page is for looking only.
@@ -29,7 +29,7 @@ export interface Env extends AuthEnv {
   INGEST_TOKEN?: string;
 }
 
-/** Public path prefix: the Worker route is alderoberge.com/autobots, like /management, /home, /storage and /chess. */
+/** Public path prefix: the Worker's routes are <your-domain>/autobots and <your-domain>/autobots/*. */
 export const BASE = "/autobots";
 /** One stored state per computer ("state:<name>"), and the list of names under COMPUTERS_KEY. */
 const STATE_PREFIX = "state:";
@@ -41,7 +41,7 @@ export const ONLINE_MS = 15 * 60_000;
 export const MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024;
 const MIN_INGEST_TOKEN = 32;
 const NOTHING_PUSHED = "No snapshot has been pushed yet. Start autobots on your computer with publishing turned on.";
-const READ_ONLY = "This is the read-only copy on alderoberge.com. Make changes from the dashboard on your computer.";
+const READ_ONLY = "This is the hosted read-only copy. Make changes from the dashboard on your computer.";
 
 export const SECURITY_HEADERS: Record<string, string> = {
   "X-Content-Type-Options": "nosniff",
@@ -94,7 +94,7 @@ const json = (body: unknown, status = 200, extra: Record<string, string> = {}): 
 /** Errors in the shape the UI's api() helper reads: { error: { code, message } }. */
 const apiError = (status: number, code: string, message: string): Response => json({ error: { code, message } }, status, { "X-Autobots-Hosted": "1" });
 
-// ---- rate limits (per isolate, like management: a platform eviction resets them) -------------------
+// ---- rate limits (per isolate: a platform eviction resets them) -------------------
 const LIMITS: Record<string, number> = { auth: 20, ingest: 30 };
 const hits = new Map<string, { n: number; at: number }>();
 function overRateLimit(req: Request, bucket: string, nowMs = Date.now()): boolean {

@@ -1,6 +1,5 @@
 // The facts behind the Projects table: per project, its CI (with the latest error), its last deployment,
-// its open pull requests, its version and when it was last pushed. Brought over from management's
-// projects table. Everything GitHub says is read with `gh api`, the same tool the CI watcher uses.
+// its open pull requests, its version and when it was last pushed.  Everything GitHub says is read with `gh api`, the same tool the CI watcher uses.
 //
 // Two layers:
 // - parse*/…From* turn the JSON GitHub returns into facts. Pure, and they never throw.

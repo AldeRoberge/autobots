@@ -252,7 +252,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       for (const c of clients) c.write(frame);
     }, 250);
   };
-  // ── the read-only copy at alderoberge.com/autobots (off unless publish.url and publish.token are set) ──
+  // ── the hosted read-only copy (docs/hosting.md) (off unless publish.url and publish.token are set) ──
   const publisher = startPublisher(cfg.publish, view, (msg) => r.log.add(msg.includes('could not') ? 'warn' : 'info', msg));
   if (publisher) r.log.add('info', `publishing a read-only copy to ${cfg.publish.url}`);
   const changed = () => {
