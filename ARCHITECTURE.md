@@ -56,7 +56,7 @@ runs on your computer next to your git clones. It has five parts:
 ```
 
 - **Intake.** `Runner.add()` is the one way a task is created. Sources: the dashboard/CLI (`server.ts`), goals and
-  scouts (`brain.ts`), task files (`discover.ts#readTaskFiles`), failing CI (`ci.ts`, `Runner.scanCi`), failed
+  scouts (`brain.ts`), task files (`discover.ts#readTaskFiles`), failing CI (`ci.ts#scanCi`), failed
   deploys (`deploy.ts`). `orchestrator.ts` triages the list with plain rules (vague, duplicate…), never a model.
 - **Scheduling.** `Runner.tick()` picks queued tasks by priority and project order, respecting concurrency, per-repo
   limits, per-project switches (`util.ts#projectOn`), engine quotas (`accounts.ts`, `usage.ts`) and spend caps
@@ -77,11 +77,11 @@ Files are flat on purpose (one module per concern, no barrels). Grouped by role:
 
 | File | Role |
 | --- | --- |
-| `runner.ts` | The `Runner` class: lifecycle, intake, scheduling, merge/deploy hand-off, outside fixes. The hub every other part plugs into. |
+| `runner.ts` | The `Runner` class: lifecycle, intake and scheduling. The hub every other part plugs into. The flows it starts (CI scan, merge, deploy, outside fixes) live in their own modules and reach back through the narrow `RunnerHost` interface. |
 | `types.ts` | Shared data types (`Task`, `Attempt`, `Repo`, `Idea`, `Goal`…). Persisted shapes live here. |
 | `config.ts` | Loads `data/config.json` + `.env` into a typed `Config` with defaults. |
 | `store.ts` | `Store` (state in `data/state.json`, debounced writes, change events) and `Log` (`data/events.jsonl`). |
-| `util.ts` | Small shared helpers: `run` (spawn with timeout), `which`, `isDir`, `dayKey`, ids, project ordering and switches. Put a helper here once a second module needs it. |
+| `util.ts` | Small shared helpers: `run` (spawn with timeout), `which`, `isDir`, `DAY`, `dayKey`, `appendLog`, ids, project ordering and switches. Put a helper here once a second module needs it. |
 | `git.ts` | `git` wrapper that never prompts, plus default-branch detection. |
 
 **Doing the work**

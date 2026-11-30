@@ -1,6 +1,6 @@
 import type { ProviderStat } from './types.ts';
 import { wilson } from './stats.ts';
-import { dayKey } from './util.ts';
+import { DAY, dayKey } from './util.ts';
 
 /**
  * Per-provider history for the Providers tab overview. The request log keeps only the latest 500 calls
@@ -22,7 +22,6 @@ export interface DayRoll {
 }
 export type DailyRolls = Record<string, Record<string, DayRoll>>;
 
-const DAY = 86_400_000;
 /** Days of roll-up kept per provider. */
 export const KEEP_DAYS = 120;
 const blank = (): DayRoll => ({ n: 0, ok: 0, err: 0, to: 0, latSum: 0, latN: 0, tIn: 0, tOut: 0 });
