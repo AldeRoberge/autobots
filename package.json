@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "description": "A 24/7 runner that turns tasks into verified, delivered code changes across all your repos.",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/AldeRoberge/autobots.git" },
   "engines": {
     "node": ">=22.18"
   },
