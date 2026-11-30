@@ -1,0 +1,35 @@
+# Documentation d'autobots
+
+autobots est un programme que vous laissez tourner. Vous lui dites ce que vous voulez changer dans vos projets git; il fait le travail dans une copie séparée de chaque projet, lance les vérifications du projet, et ne livre que les changements qui passent.
+
+*[English version](../README.md)*
+
+## Pour commencer
+
+| | |
+| --- | --- |
+| **[Premiers pas](getting-started.md)** | Installer, lancer, et voir votre première tâche livrée, en une dizaine de minutes. Windows, macOS et Linux. |
+| **[Cas d'usage et recettes](use-cases.md)** | Des exemples concrets : corriger un test qui échoue, mettre à jour dix dépôts d'un coup, laisser autobots réparer votre CI, déployer à chaque fusion, et plus. |
+
+## Référence (en anglais)
+
+| | |
+| --- | --- |
+| **[How it works](../how-it-works.md)** | Le parcours d'une tâche, de son ajout à sa livraison, et les règles de sécurité. |
+| **[Configuration](../configuration.md)** | Chaque clé de `data/config.json`, les réglages par projet, les variables d'environnement. |
+| **[Engines and providers](../engines-and-providers.md)** | Les outils de code (Claude Code, Codex, Antigravity, l'agent intégré), les fournisseurs de modèles, les clés, les limites et les plafonds de dépenses. |
+| **[Multiple computers and running 24/7](../multiple-computers.md)** | Un tableau de bord pour plusieurs ordinateurs, et lancer autobots au démarrage. |
+| **[CLI and HTTP API](../cli-and-api.md)** | Toutes les commandes et toutes les routes. |
+| **[Troubleshooting](../troubleshooting.md)** | Ce que veut dire une erreur et comment la corriger. |
+| **[Development](../development.md)** | Pour contribuer : installation en une commande, organisation du code, tests et CI. |
+
+## La version en dix secondes
+
+```sh
+git clone https://github.com/AldeRoberge/autobots
+cd autobots
+npm install
+npm run up
+```
+
+Ouvrez http://127.0.0.1:4790, suivez l'onglet **Setup**, puis écrivez ce que vous voulez faire.

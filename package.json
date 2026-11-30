@@ -12,7 +12,9 @@
     "doctor": "node src/cli.ts doctor",
     "onboard": "node src/cli.ts onboard",
     "test": "node --test \"test/*.test.ts\"",
-    "typecheck": "tsc -p ."
+    "typecheck": "tsc -p .",
+    "lint": "node scripts/lint.mjs",
+    "setup": "node scripts/setup.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
