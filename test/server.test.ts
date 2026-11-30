@@ -550,6 +550,7 @@ describe('finding computers', () => {
       await teardown(h);
     }
   });
+  const stateOf = async (h: Harness): Promise<Json> => (await fetch(h.url + '/api/state', { headers: { authorization: `Bearer ${h.cfg.token}` } })).json();
   it('adds a computer that announces itself with the same token, and only that one', { skip: !Object.values(networkInterfaces()).some((l) => l?.some((a) => a.family === 'IPv4' && !a.internal)) && 'no network interface' }, async () => {
     const a = await harness({ token: 'shared', name: 'ay', host: '0.0.0.0' });
     const b = await harness({ token: 'shared', name: 'bee', host: '0.0.0.0' });
@@ -558,7 +559,7 @@ describe('finding computers', () => {
       let comps: Json[] = [];
       const end = Date.now() + 15_000;
       while (Date.now() < end) {
-        comps = (await getState(a.url)).computers;
+        comps = (await stateOf(a)).computers;
         if (comps.some((x) => x.name === 'bee' && x.online)) break;
         await sleep(300);
       }
@@ -566,7 +567,7 @@ describe('finding computers', () => {
       assert.ok(bee?.online, 'bee is found without anyone typing an address');
       assert.equal(comps.filter((x) => x.name === 'bee').length, 1, 'found once, not once per network adapter');
       assert.ok(!comps.some((x) => x.name === 'sea'), 'a computer with another token is not added');
-      const st: Json = await getState(a.url);
+      const st: Json = await stateOf(a);
       assert.ok(st.nearby.some((n: Json) => n.name === 'sea' && n.why === 'token'), 'it is offered with its token instead');
     } finally {
       await teardown(a);

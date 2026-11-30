@@ -189,18 +189,103 @@ function cliEngine(name: string, command: string, argv: string[] | ((ctx: RunCtx
 
 // ───────────────────────── tool-calling agent over provider plugins ─────────────────────────
 
-function fn(name: string, description: string, props: string[]) {
-  const properties = Object.fromEntries(props.map((k) => [k, { type: 'string' }]));
+function fn(name: string, description: string, props: string[], optional: string[] = []) {
+  const properties = Object.fromEntries([...props, ...optional].map((k) => [k, { type: 'string' }]));
   return { type: 'function', function: { name, description, parameters: { type: 'object', properties, required: props } } };
 }
 const TOOLS = [
   fn('list_dir', 'List files in a directory (relative path, "." for root).', ['path']),
-  fn('read_file', 'Read a text file.', ['path']),
+  fn('read_file', 'Read a text file. Long files come back in parts: pass offset (1-based first line) and limit (number of lines) to read a specific part, and use the offset in the trailing note to continue.', ['path'], ['offset', 'limit']),
   fn('write_file', 'Create or overwrite a file with full content.', ['path', 'content']),
   fn('replace_in_file', 'Replace one exact, unique occurrence of old with new in a file.', ['path', 'old', 'new']),
   fn('run', 'Run a project command (npm, node, pnpm, yarn, python, pytest, go, cargo, dotnet, tsc, git status/diff). No pipes or chaining.', ['command']),
   fn('finish', 'Call when the task is complete.', ['summary']),
 ];
+
+/** Most of a file one read_file call returns. Small local models have small context windows, so a read is a part, never the whole of a big file. */
+export const READ_CHARS = 10_000;
+
+/** Whole lines `offset` (1-based) to `offset+limit-1`, at most READ_CHARS, with a note saying what was left out and how to get it. */
+export function readSlice(text: string, offset?: number, limit?: number): string {
+  const lines = text.split('\n');
+  const total = lines.length;
+  const start = Number.isFinite(offset) && offset! >= 1 ? Math.floor(offset!) : 1;
+  if (start > total) return `[the file has ${total} lines; offset ${start} is past the end]`;
+  const want = Number.isFinite(limit) && limit! >= 1 ? Math.floor(limit!) : Infinity;
+  let end = start - 1;
+  let chars = 0;
+  while (end < total && end - (start - 1) < want) {
+    const add = lines[end]!.length + 1;
+    if (chars + add > READ_CHARS && end >= start) break;
+    chars += add;
+    end++;
+  }
+  let body = lines.slice(start - 1, end).join('\n');
+  if (body.length > READ_CHARS) body = body.slice(0, READ_CHARS) + '… [line cut]'; // one very long line (minified code)
+  if (start === 1 && end === total) return body;
+  return `${body}\n[lines ${start}-${end} of ${total}${end < total ? `; call read_file again with offset=${end + 1} for the next part` : ''}]`;
+}
+
+// ── keeping the conversation inside the model's context window ──
+
+const msgSize = (m: ChatMessage) => (m.content?.length ?? 0) + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0);
+export const conversationSize = (ms: ChatMessage[]) => ms.reduce((n, m) => n + msgSize(m), 0);
+const clipHead = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n[… ${s.length - n} more characters left out]` : s);
+
+/** An old tool call's arguments with the bulky parts (file contents, edits) dropped, keeping which file or command it was about. */
+function slimArgs(raw: string): string {
+  try {
+    const a = JSON.parse(raw || '{}') as Record<string, unknown>;
+    const keep: Record<string, string> = {};
+    for (const k of ['path', 'command', 'summary', 'query']) if (typeof a[k] === 'string') keep[k] = clipHead(a[k] as string, 120);
+    return JSON.stringify({ ...keep, omitted: `${raw.length} characters of arguments` });
+  } catch {
+    return JSON.stringify({ omitted: `${raw.length} characters of arguments` });
+  }
+}
+
+/**
+ * Shrinks a conversation to about `budget` characters, oldest material first: old tool output, then old tool-call arguments,
+ * then whatever is left (the newest `keep` messages are touched last). Never drops or reorders a message, so every tool call
+ * still has its answer. The system prompt is kept as is and the task prompt is only cut as a last resort.
+ */
+export function compactMessages(messages: ChatMessage[], budget: number, keep = 4): ChatMessage[] {
+  if (conversationSize(messages) <= budget) return messages;
+  const out = messages.map((m) => ({ ...m }));
+  const over = () => conversationSize(out) > budget;
+  const recent = Math.max(2, out.length - keep);
+  const pass = (from: number, to: number, f: (m: ChatMessage) => void) => {
+    for (let i = from; i < to && over(); i++) f(out[i]!);
+  };
+  const omit = (m: ChatMessage) => {
+    if (m.role === 'tool' && (m.content?.length ?? 0) > 200) m.content = `[earlier output left out to save context: ${m.content!.length} characters; call the tool again if you need it]`;
+  };
+  const slim = (m: ChatMessage) => {
+    if (m.tool_calls) m.tool_calls = m.tool_calls.map((c) => (c.function.arguments.length > 300 ? { ...c, function: { ...c.function, arguments: slimArgs(c.function.arguments) } } : c));
+  };
+  pass(2, recent, omit);
+  pass(2, recent, slim);
+  const share = Math.max(500, Math.floor(budget / (keep * 2)));
+  const clip = (m: ChatMessage) => {
+    if (m.content && m.content.length > share) m.content = clipHead(m.content, share);
+  };
+  pass(2, recent, clip);
+  pass(recent, out.length, (m) => {
+    clip(m);
+    slim(m);
+  });
+  // Last resort: the task itself, keeping its start (what to do) and its end (the latest failure details).
+  const task = out[1];
+  if (over() && task?.content) {
+    const cap = Math.max(1000, Math.floor(budget / 3));
+    if (task.content.length > cap) task.content = `${task.content.slice(0, cap / 2)}\n[… cut to fit the context window …]\n${task.content.slice(-cap / 2)}`;
+  }
+  return out;
+}
+
+// Characters, not tokens (about 4 per token). Start generous; every "too big" answer halves it, down to the floor.
+const START_BUDGET = 80_000;
+const MIN_BUDGET = 4_000;
 
 const SAFE_CMD = /^(npm|pnpm|yarn|pytest|go|cargo|dotnet|tsc|git)\b/;
 const SAFE_GIT = /^git (status|diff|log|show)\b/;
@@ -222,7 +307,7 @@ async function runTool(cwd: string, name: string, a: Record<string, string>, sig
         .join('\n');
     }
     case 'read_file':
-      return tail(readFileSync(abs(a.path ?? ''), 'utf8'), 24_000);
+      return readSlice(readFileSync(abs(a.path ?? ''), 'utf8'), a.offset === undefined ? undefined : Number(a.offset), a.limit === undefined ? undefined : Number(a.limit));
     case 'write_file': {
       const f = abs(a.path ?? '');
       mkdirSync(dirname(f), { recursive: true });
@@ -259,11 +344,12 @@ function apiEngine(reg: Registry, getIndex: () => CodeIndex | null, repos: () =>
       const index = getIndex();
       const local = index ? localTools({ index, repos, ...(ctx.repo ? { defaultRepo: ctx.repo } : {}) }) : [];
       const tools = [...TOOLS, ...toFunctionDefs(local)];
-      const messages: ChatMessage[] = [
+      let messages: ChatMessage[] = [
         {
           role: 'system',
           content:
             'You are an autonomous coding agent working in a git checkout. Inspect with list_dir/read_file, edit with replace_in_file or write_file, verify with run when the repo has tests, then call finish. Make the smallest correct change.' +
+            ' read_file returns big files in parts (use its offset and limit to jump to the part you need) and your context window is small: read only what you need, never the same part twice.' +
             (local.length ? ' search_code finds relevant code across all of the user\'s local repos; use it before reading files, and read_repo_file to look at other repos.' : '') +
             ' Never run git add, commit or push: autobots stages, commits and delivers your edits itself. Do not edit TASKS.md or TODO.md.',
         },
@@ -273,15 +359,33 @@ function apiEngine(reg: Registry, getIndex: () => CodeIndex | null, repos: () =>
       const log = (s: string) => ctx.onData(s + '\n');
       let edits = 0;
       let nudged = false;
+      let budget = START_BUDGET;
       for (let step = 0; step < 60; step++) {
         let message: ChatMessage;
-        try {
-          ({ message } = await reg.chat(messages, tools, signal, log, undefined, only));
-        } catch (e) {
-          if (signal.aborted) return { ok: false, out: 'stopped', aborted: ctx.signal.aborted, timedOut: !ctx.signal.aborted };
-          const pe = e as ProviderError;
-          // Every provider failed: pause this engine for the shortest hold, do not burn the task's attempts.
-          return { ok: false, out: `all providers failed: ${pe.message}`, limitUntil: Date.now() + Math.min(pe.holdMs ?? 600_000, 15 * 60_000) };
+        messages = compactMessages(messages, budget);
+        for (;;) {
+          try {
+            ({ message } = await reg.chat(messages, tools, signal, log, undefined, only));
+            break;
+          } catch (e) {
+            if (signal.aborted) return { ok: false, out: 'stopped', aborted: ctx.signal.aborted, timedOut: !ctx.signal.aborted };
+            const pe = e as ProviderError;
+            if (pe.kind === 'context') {
+              // The providers are fine, the conversation is too big for them. Trim it and ask again instead of giving up.
+              const before = conversationSize(messages);
+              const next = compactMessages(messages, Math.max(MIN_BUDGET, Math.floor(Math.min(budget, before) / 2)));
+              if (budget > MIN_BUDGET && conversationSize(next) < before) {
+                budget = Math.max(MIN_BUDGET, Math.floor(Math.min(budget, before) / 2));
+                messages = next;
+                log(`context window exceeded: trimmed earlier output (${before} → ${conversationSize(next)} characters) and retrying`);
+                continue;
+              }
+              // Nothing left to trim. This is the task's problem, not a provider outage: no hold, and the attempt counts.
+              return { ok: false, out: `the task no longer fits any provider's context window, even after trimming the conversation (${before} characters): ${pe.message}` };
+            }
+            // Every provider failed: pause this engine for the shortest hold, do not burn the task's attempts.
+            return { ok: false, out: `all providers failed: ${pe.message}`, limitUntil: Date.now() + Math.min(pe.holdMs ?? 600_000, 15 * 60_000) };
+          }
         }
         messages.push({ role: 'assistant', content: message.content ?? null, ...(message.tool_calls ? { tool_calls: message.tool_calls } : {}) });
         if (message.content) log(oneLine(message.content, 300));
@@ -304,7 +408,8 @@ function apiEngine(reg: Registry, getIndex: () => CodeIndex | null, repos: () =>
           } catch (e) {
             result = `error: ${(e as Error).message}`;
           }
-          messages.push({ role: 'tool', tool_call_id: c.id, content: tail(result, 8000) });
+          // read_file already cut itself to a part (from the start, with a note on how to continue); everything else keeps its end.
+          messages.push({ role: 'tool', tool_call_id: c.id, content: c.function.name === 'read_file' && !result.startsWith('error:') ? result : tail(result, 8000) });
         }
       }
       return { ok: false, out: 'step limit reached' };
