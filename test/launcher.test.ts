@@ -15,6 +15,9 @@ const L = require(SCRIPT);
 const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@localhost', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@localhost' };
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env: GIT_ENV, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
+/** A checkout's src/cli.ts, with line endings as committed (a Windows git with core.autocrlf writes CRLF). */
+const src = (dir: string) => readFileSync(join(dir, 'src', 'cli.ts'), 'utf8').replace(/\r\n/g, '\n');
+
 /** Run the launcher script (async, so an in-process HTTP server can answer it). */
 function launch(args: string[], env: Record<string, string> = {}): Promise<{ code: number; out: string }> {
   return new Promise((resolve) => {
@@ -155,7 +158,7 @@ describe('launcher: install and update from a repository', () => {
     commit('unreleased');
     const r = await launch(['install', '--dir', dir, '--repo', origin]);
     assert.equal(r.code, 0, r.out);
-    assert.equal(readFileSync(join(dir, 'src', 'cli.ts'), 'utf8'), '// three\n'); // the release, not the newer commit
+    assert.equal(src(dir), '// three\n'); // the release, not the newer commit
     const s = await launch(['status', '--dir', dir]);
     assert.match(s.out, /installed\s+v0\.3\.0\s+\(stable channel\)/);
     assert.match(s.out, /latest\s+you have it/);
@@ -166,7 +169,7 @@ describe('launcher: install and update from a repository', () => {
     const u = await launch(['--dir', dir, '--no-start', '-y']); // the double-click path, answered yes
     assert.equal(u.code, 0, u.out);
     assert.match(u.out, /updated\s+v0\.3\.0 -> v0\.4\.0/);
-    assert.equal(readFileSync(join(dir, 'src', 'cli.ts'), 'utf8'), '// four\n');
+    assert.equal(src(dir), '// four\n');
     const again = await launch(['update', '--dir', dir]);
     assert.match(again.out, /up to date\s+v0\.4\.0/);
   });
@@ -178,7 +181,7 @@ describe('launcher: install and update from a repository', () => {
     const u = await launch(['update', '--dir', dir]);
     assert.equal(u.code, 1);
     assert.match(u.out, /local changes/);
-    assert.equal(readFileSync(join(dir, 'src', 'cli.ts'), 'utf8'), '// mine\n');
+    assert.equal(src(dir), '// mine\n');
   });
 
   it('on the main channel, fast-forwards to the newest commit', async () => {
@@ -187,7 +190,7 @@ describe('launcher: install and update from a repository', () => {
     commit('six');
     const u = await launch(['update', '--dir', dir]);
     assert.equal(u.code, 0, u.out);
-    assert.equal(readFileSync(join(dir, 'src', 'cli.ts'), 'utf8'), '// six\n');
+    assert.equal(src(dir), '// six\n');
   });
 
   it('will not install into a folder that has other things in it', async () => {
