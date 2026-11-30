@@ -1,0 +1,137 @@
+name: Launcher
+
+# Builds the autobots launcher (launcher/autobots-launcher.cjs) into one executable per platform with Node's single
+# executable applications, checks that each one runs and can install autobots, and on a release tag attaches them to
+# the GitHub release. See launcher/README.md.
+on:
+  push:
+    tags: ['v*.*.*']
+  pull_request:
+    paths:
+      - launcher/**
+      - scripts/build-launcher.mjs
+      - test/launcher.test.ts
+      - .github/workflows/launcher.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: launcher-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # GitHub-hosted runners, free once the repository is public.
+  build:
+    name: build ${{ matrix.name }}
+    if: ${{ !github.event.repository.private }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows-x64 }
+          - { os: ubuntu-latest, name: linux-x64 }
+          - { os: ubuntu-24.04-arm, name: linux-arm64 }
+          - { os: macos-latest, name: macos-arm64 }
+          - { os: macos-15-intel, name: macos-x64 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # The executable embeds this Node, and downloads the same version when a user's Node is missing or too old.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build
+        run: node scripts/build-launcher.mjs
+
+      - name: Smoke test
+        shell: bash
+        run: |
+          set -e
+          git config --global user.name "autobots CI"
+          git config --global user.email "ci@example.invalid"
+          exe=$(ls launcher/dist/autobots-launcher-*)
+          "$exe" --version
+          "$exe" help
+          # Install from this checkout, with a private Node, without starting it.
+          AUTOBOTS_IGNORE_SYSTEM_NODE=1 "$exe" install --dir "$RUNNER_TEMP/ab" --repo "$GITHUB_WORKSPACE" --channel main -y
+          "$exe" status --dir "$RUNNER_TEMP/ab"
+          AUTOBOTS_IGNORE_SYSTEM_NODE=1 "$exe" update --dir "$RUNNER_TEMP/ab"
+          node -e "require('fs').statSync(process.argv[1])" "$RUNNER_TEMP/ab/src/cli.ts"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: autobots-launcher-${{ matrix.name }}
+          path: launcher/dist/autobots-launcher-*
+          if-no-files-found: error
+
+  # While the repository is private, hosted minutes are billed, so the maintainer's self-hosted Windows runner builds and
+  # checks the Windows launcher instead. Never for pull requests from forks: their code would run on that computer.
+  self-hosted:
+    name: build windows-x64 (self-hosted)
+    if: ${{ github.event.repository.private && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: [self-hosted, windows, autobots]
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: cmd
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build
+        run: node scripts/build-launcher.mjs
+
+      - name: Smoke test
+        run: |
+          launcher\dist\autobots-launcher-windows-x64.exe --version || exit /b 1
+          launcher\dist\autobots-launcher-windows-x64.exe help || exit /b 1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: autobots-launcher-windows-x64
+          path: launcher/dist/autobots-launcher-*
+          if-no-files-found: error
+
+  # On a release tag: attach the executables to the release. The release itself is made by release.yml when that
+  # workflow exists (it checks and tests first); without it, this job makes the release.
+  publish:
+    name: attach to the release
+    needs: build
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          ls -l assets
+          (cd assets && sha256sum autobots-launcher-* > SHA256SUMS.txt)
+          if [ -f .github/workflows/release.yml ]; then
+            # Wait for release.yml to publish (up to 30 minutes), so the release keeps its checks and notes.
+            for i in $(seq 1 60); do gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 && break; sleep 30; done
+            gh release view "$GITHUB_REF_NAME" >/dev/null || { echo "::error::No release $GITHUB_REF_NAME appeared; did release.yml fail?"; exit 1; }
+          elif ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            pre=""; case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "autobots $GITHUB_REF_NAME" $pre
+          fi
+          gh release upload "$GITHUB_REF_NAME" assets/* --clobber
