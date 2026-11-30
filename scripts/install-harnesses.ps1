@@ -722,7 +722,7 @@ $loginSteps = @{
   gemini   = @{ Args = @(); Optional = $false
                 Say = 'Gemini starts. Choose "Login with Google", finish in the browser, then type /quit to come back here. (A GEMINI_API_KEY from the step above also works.)' }
   antigravity = @{ Args = @(); Optional = $false
-                Say = 'Antigravity starts and opens a browser page. Sign in with Google, then type /quit to come back here. Tasks run it headless with these saved credentials.' }
+                Say = 'Antigravity starts and opens a browser page. Sign in with Google, then type /quit to come back here. Tasks run it headless with these saved credentials. It keeps the sign-in in the system keyring, so this guide cannot tell afterwards whether it worked: if a task later says agy is not signed in, run agy once again.' }
   opencode = @{ Args = @('auth', 'login'); Optional = $true
                 Say = 'Optional: the free engine here gives opencode its keys from .env, so you only need this to use opencode by itself. Pick a provider and paste its key.' }
 }
