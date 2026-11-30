@@ -109,15 +109,29 @@ export function codexArgs(cfg: Config): string[] {
   return out;
 }
 
-function cliEngine(name: string, command: string, argv: string[] | (() => string[])): Engine {
+// Windows caps a command line at 32767 characters. Keep the start (the task) and the end (the latest failure details).
+const MAX_PROMPT_ARG = 30_000;
+
+/**
+ * Antigravity CLI takes the prompt as the value of `-p`, not on stdin. Its own print timeout is short, so it gets ours.
+ * Nobody can answer an approval prompt in a headless run, so prompts are skipped and its terminal sandbox is turned on.
+ */
+export function antigravityArgs(prompt: string, timeoutMs: number): string[] {
+  const half = MAX_PROMPT_ARG / 2;
+  const p = prompt.length > MAX_PROMPT_ARG ? `${prompt.slice(0, half)}\n…\n${prompt.slice(-half)}` : prompt;
+  return ['--sandbox', '--dangerously-skip-permissions', '--print-timeout', `${Math.ceil(timeoutMs / 1000)}s`, '-p', p];
+}
+
+/** `argv` as a function gets the run, for tools that take the prompt as an argument (`stdin: false`). */
+function cliEngine(name: string, command: string, argv: string[] | ((ctx: RunCtx) => string[]), stdin = true): Engine {
   return {
     name,
     unavailable: () => (which(command) ? null : `\`${command}\` is not installed or not on PATH`),
     async run(ctx) {
       const exe = which(command);
       if (!exe) return { ok: false, out: `${command} not found` };
-      const args = typeof argv === 'function' ? argv() : argv;
-      const r = await run(exe, args, { cwd: ctx.cwd, input: ctx.prompt, timeoutMs: ctx.timeoutMs, signal: ctx.signal, onData: ctx.onData });
+      const args = typeof argv === 'function' ? argv(ctx) : argv;
+      const r = await run(exe, args, { cwd: ctx.cwd, input: stdin ? ctx.prompt : '', timeoutMs: ctx.timeoutMs, signal: ctx.signal, onData: ctx.onData });
       const ok = r.code === 0 && !r.timedOut && !r.aborted;
       const limited = !ok && LIMIT.test(tail(r.out, 4000));
       return { ok, out: r.out, timedOut: r.timedOut, aborted: r.aborted, ...(limited ? { limitUntil: Date.now() + 30 * 60_000 } : {}) };
@@ -254,6 +268,7 @@ export function buildEngines(cfg: Config, reg: Registry, getIndex: () => CodeInd
   const m = new Map<string, Engine>();
   m.set('claude', cliEngine('claude', 'claude', () => claudeArgs(cfg)));
   m.set('codex', cliEngine('codex', 'codex', () => ['exec', '--sandbox', 'workspace-write', ...codexArgs(cfg), '-']));
+  m.set('antigravity', cliEngine('antigravity', 'agy', (ctx) => antigravityArgs(ctx.prompt, ctx.timeoutMs), false));
   m.set('lmlink', apiEngine(reg, getIndex, repos, 'lmlink', 'lmlink'));
   m.set('bionic', apiEngine(reg, getIndex, repos, 'bionic', 'bionic'));
   m.set('api', apiEngine(reg, getIndex, repos));

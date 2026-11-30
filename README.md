@@ -239,6 +239,7 @@ An engine runs a task in a worktree. Order is `engines.order` (default `claude`,
 
 - **`claude`**: runs `claude -p --permission-mode acceptEdits` with the prompt on stdin. A generated settings file (`<home>/claude-settings.json`) also lets it run the repo's own checks (`npm run`/`test`, `pytest`, `go test`, `cargo test`, `dotnet test`, read-only `git status/diff/log/show`). It can never `git add`, commit or push: autobots does that. If an engine's report says it created a file that is not in the change, the attempt fails as `verify-failed` ("the engine said it created X, but that file is not in the change") and is retried.
 - **`codex`**: runs `codex exec --sandbox workspace-write -` with the prompt on stdin.
+- **`antigravity`**: runs Google's Antigravity CLI, `agy --sandbox --dangerously-skip-permissions --print-timeout <timeout> -p <prompt>`. It is not in the default order: install `agy`, run it once to sign in, then add `"antigravity"` to `engines.order` (for example `["claude", "codex", "antigravity", "api"]`) or to `repos.<name>.engines`. Unlike `claude`, it has no command allowlist: every permission prompt is approved, inside `agy`'s terminal sandbox. autobots does not hand it MCP servers. Prompts over 30,000 characters have their middle cut, because it takes the prompt as an argument.
 - **`api`**: the built-in agent over the provider registry. It has tools `list_dir`, `read_file`, `write_file`, `replace_in_file`, `run` (an allowlist of project commands, no pipes or chaining) and `finish`. Paths cannot leave the worktree, `.git` is off limits, and it stops after 60 steps.
 - **custom**: any command. Add it under `engines.custom`; it is appended to the order automatically.
 
@@ -267,7 +268,7 @@ The CLI tokens are only read, and only while they are valid: autobots never refr
    "windows": [{ "label": "Weekly", "usedPercent": 40, "resetsAt": "2026-11-25T00:00:00Z" }] }]
 ```
 
-**Pausing at 100%.** The `claude` engine follows Claude accounts, `codex` follows Codex and OpenAI ones. When every account of an engine with numbers is at 100% of a window, the engine is paused until the earliest of those windows resets, and tasks go to the next engine. At 90% or more it is "close to its limit": it still runs, but only when no other engine is free. Accounts with errors or stale manual numbers are not counted; with none left, the engine runs and its own error says if it is out.
+**Pausing at 100%.** The `claude` engine follows Claude accounts, `codex` follows Codex and OpenAI ones, `antigravity` follows Antigravity ones (manual entries, including any whose provider is not recognised). When every account of an engine with numbers is at 100% of a window, the engine is paused until the earliest of those windows resets, and tasks go to the next engine. At 90% or more it is "close to its limit": it still runs, but only when no other engine is free. Accounts with errors or stale manual numbers are not counted; with none left, the engine runs and its own error says if it is out.
 
 **Monthly spend caps.** "Set a cap" on the Providers tab (or `POST /api/limits`) writes `data/limits.json`:
 
@@ -275,7 +276,7 @@ The CLI tokens are only read, and only while they are valid: autobots never refr
 { "monthlyUsd": { "total": 100, "claude": 50, "codex": 30 }, "warnPercent": 80 }
 ```
 
-Spend this month comes from `spendUsd` on accounts that report one (today: `data/manual.json`, counted only when its `updatedAt` is in the current UTC month). A reached cap pauses the engines it covers (`claude`, `codex`, and any custom engine named in a cap; `total` covers all of them) until the first of next month. A cap with no figure shows "spend unknown" and never blocks work. Free engines (`api`, `bionic`, `lmlink`) are never capped.
+Spend this month comes from `spendUsd` on accounts that report one (today: `data/manual.json`, counted only when its `updatedAt` is in the current UTC month). A reached cap pauses the engines it covers (`claude`, `codex`, `antigravity`, and any custom engine named in a cap; `total` covers all of them) until the first of next month. A cap with no figure shows "spend unknown" and never blocks work. Free engines (`api`, `bionic`, `lmlink`) are never capped.
 
 ## Orchestrator
 

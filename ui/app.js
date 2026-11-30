@@ -992,6 +992,7 @@ function ideasView() {
 const ENGINES = {
   claude: { icon: '✳️', name: 'Claude Code', what: 'Anthropic’s CLI on this computer' },
   codex: { icon: '📘', name: 'Codex', what: 'OpenAI’s CLI on this computer' },
+  antigravity: { icon: '🪐', name: 'Antigravity', what: 'Google’s CLI on this computer' },
   lmlink: { icon: '🔗', name: 'LM Link', what: 'built-in agent on the 4090’s model, through Bionic and LM Link' },
   bionic: { icon: '🖥️', name: 'Bionic', what: 'built-in agent on this computer’s own model' },
   api: { icon: '🌐', name: 'Autobots agent', what: 'built-in agent on the model providers below' },
@@ -1251,6 +1252,7 @@ function engineHead(e) {
 const ENGINE_ABOUT = {
   claude: 'Claude Code CLI (the `claude` command) runs in the task worktree.',
   codex: 'OpenAI Codex CLI (the `codex` command) runs in the task worktree.',
+  antigravity: 'Google Antigravity CLI (the `agy` command) runs in the task worktree.',
   bionic: 'Built-in coding agent driven by the local model server on this computer.',
   api: 'Built-in coding agent driven by the hosted model providers below, with failover.',
 };

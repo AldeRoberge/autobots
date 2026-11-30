@@ -430,7 +430,7 @@ export class Accounts {
 }
 
 /** Which accounts an engine draws on. Custom and API engines have no account to watch. */
-export const ENGINE_ACCOUNTS: Record<string, AccountProvider[]> = { claude: ['claude'], codex: ['codex', 'openai'] };
+export const ENGINE_ACCOUNTS: Record<string, AccountProvider[]> = { claude: ['claude'], codex: ['codex', 'openai'], antigravity: ['antigravity'] };
 
 export interface Quota {
   state: 'ok' | 'low' | 'exhausted';

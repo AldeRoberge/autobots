@@ -185,7 +185,7 @@ Ok 'Node.js' $nodeVersion
 if ($null -eq (Get-Command git -ErrorAction SilentlyContinue)) { Stop-Run 'git was not found on PATH. autobots needs it to create worktrees.' 'Install Git for Windows, then run run.bat again.' }
 Ok 'git' ((((& git --version) | Out-String).Trim()) -replace '^git version\s*', '')
 
-foreach ($tool in @(@{ Name = 'claude'; Note = 'engine: runs tasks with Claude Code' }, @{ Name = 'codex'; Note = 'engine: runs tasks with Codex' }, @{ Name = 'gh'; Note = 'opens pull requests when a branch cannot be merged' })) {
+foreach ($tool in @(@{ Name = 'claude'; Note = 'engine: runs tasks with Claude Code' }, @{ Name = 'codex'; Note = 'engine: runs tasks with Codex' }, @{ Name = 'agy'; Note = 'engine: runs tasks with Antigravity once "antigravity" is in engines.order' }, @{ Name = 'gh'; Note = 'opens pull requests when a branch cannot be merged' })) {
   if ($null -ne (Get-Command $tool.Name -ErrorAction SilentlyContinue)) { Ok $tool.Name $tool.Note }
   else { Skip $tool.Name ('not installed; ' + $tool.Note) }
 }

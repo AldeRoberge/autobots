@@ -6,6 +6,8 @@ export function classify(status: number, body: string): ErrorKind {
   if (status === 429) return /quota|credit|billing|exceeded your current/i.test(body) ? 'quota' : 'rate_limit';
   if (status === 402) return 'quota';
   if (status === 408) return 'timeout';
+  // The model is down, not our request: counts as a server error so the provider's next model is tried and the hold is short.
+  if (status >= 400 && /model_unavailable|model\b.{0,80}\b(currently|temporarily) unavailable/i.test(body)) return 'server';
   if (status >= 500) return 'server';
   if (status >= 400) return 'bad_request';
   return 'unknown';

@@ -156,6 +156,8 @@ export const builtin: ProviderPlugin[] = [
     keyless: true,
     baseUrl: 'https://api.llm7.io/v1',
     model: 'gpt-oss-120b',
+    // LLM7's "whatever is up" selector, for when the pinned model is unavailable.
+    fallbackModels: ['default'],
     priority: 80,
     limits: 'anonymous about 30 req/min, higher with a free key; reliability varies',
     signup: 'https://token.llm7.io',
