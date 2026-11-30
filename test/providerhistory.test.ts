@@ -65,6 +65,37 @@ describe('provider history', () => {
     assert.equal(many.perDay.rate7[0], null, 'no calls yet that early');
   });
 
+  test('with only a few minutes of history the charts zoom to the finest bucket that fits, and go back to days once the log is truncated', () => {
+    const logs = { a: [{ t: NOW - 100_000, outcome: 'success' as const, latencyMs: 5 }, { t: NOW - 2000, outcome: 'error' as const, latencyMs: 5 }] };
+    const h = buildHistory(backfill(logs), NOW, 30, logs);
+    assert.equal(h.stepMs, 5000, '100 s fits in 48 columns of 5 s, not of 1 s');
+    assert.equal(h.starts.length, 21);
+    assert.equal(h.starts.at(-1), Math.floor(NOW / 5000) * 5000);
+    const a = h.providers[0]!;
+    assert.equal(a.calls, 2);
+    assert.equal(a.perDay.n[0], 1, 'the first call sits in the first column');
+    assert.equal(a.perDay.n.at(-2), 1, 'the second call is 2 s old, so it is in the 5 s column just before now');
+
+    const tiny = { a: [{ t: NOW - 1000, outcome: 'success' as const, latencyMs: 5 }] };
+    assert.equal(buildHistory(backfill(tiny), NOW, 30, tiny).starts.length, 12, 'never fewer than 12 columns');
+
+    const hours = { a: [{ t: NOW - 20 * 3600_000, outcome: 'success' as const, latencyMs: 5 }] };
+    assert.equal(buildHistory(backfill(hours), NOW, 30, hours).stepMs, 30 * 60_000);
+
+    const truncated = backfill(logs);
+    truncated['a']!['2026-11-29'] = { n: 5, ok: 5, err: 0, to: 0, latSum: 5, latN: 5, tIn: 0, tOut: 0 };
+    const d = buildHistory(truncated, NOW, 30, logs);
+    assert.equal(d.stepMs, DAY, 'the roll-up knows more than the log, so use days');
+    assert.equal(d.days.length, 7);
+    assert.equal(buildHistory(backfill(logs), NOW).stepMs, DAY, 'no log given, so days');
+    assert.equal(buildHistory(backfill(logs), NOW).days.length, 7, 'a day of history shows a week, not 30 mostly empty days');
+
+    const scrolled = { a: [...Array.from({ length: 500 }, () => ({ t: NOW - 3600_000, outcome: 'success' as const, latencyMs: 5 }))] };
+    const rolled = backfill(scrolled);
+    rollStat(rolled, 'a', { t: NOW, outcome: 'success', latencyMs: 5 });
+    assert.equal(buildHistory(rolled, NOW, 30, scrolled).stepMs, 300_000, 'a call or two scrolled out of the log still zooms (1 h of data fits 5-minute columns)');
+  });
+
   test('buildHistory with no data is empty, not an error', () => {
     assert.deepEqual(buildHistory(undefined, NOW).providers, []);
   });

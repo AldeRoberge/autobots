@@ -6,6 +6,7 @@ import { join, normalize, sep } from 'node:path';
 import { askAssistant, type ChatTurn } from './assistant.ts';
 import { ask, codeHitsFor, codeTools, type AskEvent, type AskTurn } from './ask.ts';
 import { createGoal, intakeTask, type IntakeAnswer } from './brain.ts';
+import { draftCommitMessage } from './commitmsg.ts';
 import { PROJECT_ROOT } from './config.ts';
 import { gitJobBusy, gitJobView, moveOrigin, projectDetail, projectOp, projectStatus, startGitJob, type GitOp } from './projectstatus.ts';
 import type { MachineStats } from './machine.ts';
@@ -213,7 +214,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       /** The Statistics tab: quality over 7-day windows, tokens per day, engines ranked. */
       charts: buildStats(store.state.tasks, store.state.providerStats, t0),
       /** The Providers tab overview: per-provider reliability, speed and volume by day, last 30 days. */
-      providerHistory: buildHistory(store.state.providerDaily, t0),
+      providerHistory: buildHistory(store.state.providerDaily, t0, 30, store.state.providerStats),
       /** Subscription accounts behind the engines (Claude, Codex, Cursor, manual entries) and the monthly spend caps. */
       accounts: r.accounts?.list() ?? [],
       spend: buildSpendReport(r.accounts?.list() ?? [], readLimits(cfg.home), t0),
@@ -618,6 +619,19 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         // Runs in the background: the table polls /api/repos/git/job to show each project's step, progress and time left.
         return json(res, 202, { op, job: startGitJob(picked as Repo[], op, message) });
       }
+      if (path === '/api/repos/commit-message') {
+        // A draft for the Commit dialog: the model reads what changed and writes the message. Nothing is staged or committed.
+        const names = Array.isArray(b.repos) ? b.repos.map(String) : [];
+        if (!names.length || names.length > 100) throw new HttpError(400, 'bad_repos', 'repos must be a list of 1 to 100 project names');
+        const picked = names.map((n) => r.repos.find((x) => x.name === n));
+        const missing = names.filter((_, i) => !picked[i]);
+        if (missing.length) throw new HttpError(404, 'no_project', `no project named "${missing[0]}"`);
+        try {
+          return json(res, 200, await draftCommitMessage(r.registry, picked as Repo[], AbortSignal.timeout(45_000)));
+        } catch (e) {
+          throw new HttpError(502, 'draft_failed', `could not write a message: ${oneLine(String((e as Error).message), 200)}`);
+        }
+      }
       if (path === '/api/repos/origin') {
         // Follow a repository that was moved to an organization or renamed: origin is pointed at its new address.
         const repo = r.repos.find((x) => x.name === String(b.repo ?? ''));
@@ -672,6 +686,43 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         await r.accounts?.poll();
         push();
         return json(res, 200, { accounts: r.accounts?.list() ?? [] });
+      }
+      if (path === '/api/accounts/signin') {
+        const provider = String(b.provider ?? '');
+        if (provider !== 'claude' && provider !== 'codex') throw new HttpError(400, 'bad_provider', 'provider must be "claude" or "codex"');
+        if (!r.accounts) throw new HttpError(409, 'no_accounts', 'account tracking is not running');
+        let started;
+        try {
+          started = await r.accounts.beginSignIn(provider);
+        } catch (e) {
+          throw new HttpError(409, 'signin_failed', String((e as Error).message));
+        }
+        started.done.then(
+          () => r.log.add('info', `${provider} account added`),
+          (e) => r.log.add('warn', `${provider} sign-in failed: ${(e as Error).message}`),
+        );
+        return json(res, 202, { url: started.url });
+      }
+      if (path === '/api/accounts/cursor') {
+        if (!r.accounts) throw new HttpError(409, 'no_accounts', 'account tracking is not running');
+        try {
+          const who = await r.accounts.addCursor(String(b.cookie ?? ''));
+          r.log.add('info', `cursor account added: ${who}`);
+          push();
+          return json(res, 201, { ok: true, label: who });
+        } catch (e) {
+          throw new HttpError(400, 'bad_cookie', String((e as Error).message));
+        }
+      }
+      if (path === '/api/accounts/remove') {
+        if (!r.accounts) throw new HttpError(409, 'no_accounts', 'account tracking is not running');
+        try {
+          await r.accounts.remove(String(b.id ?? ''));
+          push();
+          return json(res, 200, { ok: true });
+        } catch (e) {
+          throw new HttpError(400, 'bad_account', String((e as Error).message));
+        }
       }
       if (path === '/api/limits') {
         const caps = b.monthlyUsd;

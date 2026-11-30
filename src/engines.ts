@@ -58,7 +58,14 @@ const LIMIT =/usage limit (reached|exceeded)|rate limit (reached|exceeded|hit)|y
  * the sign-in page on every attempt, so it is recognised, stopped at once and the engine is paused for LOGIN_HOLD_MS.
  */
 export const LOGIN_NEEDED = /^authentication required\b[^\n]*\b(log|sign) ?in\b|accounts\.google\.com\/o\/oauth2\/(v2\/)?auth\?\S*client_id=/im;
-export const LOGIN_HOLD_MS = 6 * 3_600_000;
+/**
+ * How long a not-signed-in engine is left alone. Short, because checking again is harmless (see `authProbe`): once you
+ * sign in from a terminal the engine is back within this long, without a restart.
+ */
+export const LOGIN_HOLD_MS = 20 * 60_000;
+/** What a CLI's quiet "am I signed in?" command prints when you are not. */
+export const NOT_SIGNED_IN = /\b(please )?sign ?in\b|\blog ?in (required|first)\b|not (signed|logged) in|authentication required/i;
+const SIGNED_IN_TTL = 10 * 60_000;
 
 // ───────────────────────── local MCP tools ─────────────────────────
 
@@ -135,9 +142,20 @@ export function antigravityArgs(prompt: string, timeoutMs: number): string[] {
 }
 
 /** `argv` as a function gets the run, for tools that take the prompt as an argument (`stdin: false`). */
-function cliEngine(name: string, command: string, argv: string[] | ((ctx: RunCtx) => string[]), stdin = true, extraDirs: string[] = []): Engine {
+function cliEngine(name: string, command: string, argv: string[] | ((ctx: RunCtx) => string[]), stdin = true, extraDirs: string[] = [], authProbe?: string[]): Engine {
   // `extraDirs` are where the tool's own installer puts it, so a runner started before it was added to PATH still finds it.
   const find = () => which(command) ?? (extraDirs.length ? which(command, { ...process.env, PATH: [process.env.PATH, ...extraDirs].filter(Boolean).join(delimiter) }) : null);
+  // `authProbe` is a quiet command that fails with "please sign in" when the CLI is signed out (agy: `models`). Asking it first means
+  // a signed-out CLI is never started for real, so it never gets the chance to open the browser's sign-in page.
+  let signedInAt = 0;
+  const signedOut = async (exe: string, cwd: string, signal: AbortSignal): Promise<boolean> => {
+    if (!authProbe || Date.now() - signedInAt < SIGNED_IN_TTL) return false;
+    const r = await run(exe, authProbe, { cwd, input: '', timeoutMs: 20_000, signal });
+    if (r.aborted || r.timedOut) return false; // could not tell: let the real run find out
+    if (r.code !== 0 && (NOT_SIGNED_IN.test(r.out) || LOGIN_NEEDED.test(r.out))) return true;
+    if (r.code === 0) signedInAt = Date.now();
+    return false;
+  };
   return {
     name,
     command,
@@ -146,6 +164,7 @@ function cliEngine(name: string, command: string, argv: string[] | ((ctx: RunCtx
       const exe = find();
       if (!exe) return { ok: false, out: `${command} not found` };
       const args = typeof argv === 'function' ? argv(ctx) : argv;
+      if (await signedOut(exe, ctx.cwd, ctx.signal)) return { ok: false, out: `${command} is not signed in`, loginNeeded: true, limitUntil: Date.now() + LOGIN_HOLD_MS };
       // Stop the run the moment the CLI asks to sign in, instead of letting it wait for a login nobody is there to do.
       const stop = new AbortController();
       let seen = '';
@@ -297,7 +316,7 @@ export function buildEngines(cfg: Config, reg: Registry, getIndex: () => CodeInd
   const m = new Map<string, Engine>();
   m.set('claude', cliEngine('claude', 'claude', () => claudeArgs(cfg)));
   m.set('codex', cliEngine('codex', 'codex', () => ['exec', '--sandbox', 'workspace-write', ...codexArgs(cfg), '-']));
-  m.set('antigravity', cliEngine('antigravity', 'agy', (ctx) => antigravityArgs(ctx.prompt, ctx.timeoutMs), false, process.env.LOCALAPPDATA ? [join(process.env.LOCALAPPDATA, 'agy', 'bin')] : []));
+  m.set('antigravity', cliEngine('antigravity', 'agy', (ctx) => antigravityArgs(ctx.prompt, ctx.timeoutMs), false, process.env.LOCALAPPDATA ? [join(process.env.LOCALAPPDATA, 'agy', 'bin')] : [], ['models']));
   m.set('lmlink', apiEngine(reg, getIndex, repos, 'lmlink', 'lmlink'));
   m.set('bionic', apiEngine(reg, getIndex, repos, 'bionic', 'bionic'));
   m.set('api', apiEngine(reg, getIndex, repos));

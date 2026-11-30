@@ -295,12 +295,12 @@ The **Providers** tab shows the subscription accounts behind the engines, each w
 
 | account | where autobots reads it | label |
 | --- | --- | --- |
-| Claude | the token the `claude` CLI saved (`~/.claude/.credentials.json`), and any account added with `node src/cli.ts signin claude` | `cli` / `api` |
-| Codex (ChatGPT) | the token the `codex` CLI saved (`~/.codex/auth.json`), and any account added with `node src/cli.ts signin codex` | `cli` / `api` |
-| Cursor | the Cookie header of a signed-in cursor.com request, in `CURSOR_COOKIE` (`.env`) | `scraped` |
+| Claude | the token the `claude` CLI saved (`~/.claude/.credentials.json`), and any account added with **Add account** (or `node src/cli.ts signin claude`) | `cli` / `api` |
+| Codex (ChatGPT) | the token the `codex` CLI saved (`~/.codex/auth.json`), and any account added with **Add account** (or `node src/cli.ts signin codex`) | `cli` / `api` |
+| Cursor | the Cookie header of a signed-in cursor.com request: paste it in **Add account** (any number of accounts, saved in `data/tokens.json`), or put one in `CURSOR_COOKIE` (`.env`) | `api` / `scraped` |
 | Antigravity, or anything else | entered by hand in `data/manual.json` | `manual` |
 
-The CLI tokens are only read, and only while they are valid: autobots never refreshes them, because a refresh would rotate the CLI's own token. Accounts added with `signin` are saved in `data/tokens.json` and refreshed by autobots. The hosted copy shows the provider name instead of an account's email.
+The CLI tokens are only read, and only while they are valid: autobots never refreshes them, because a refresh would rotate the CLI's own token. **Add account** on the Providers tab signs in to another Claude or ChatGPT account in your browser (open the link it shows in a private window to pick a different login) or takes a Cursor cookie; the `x` on a card removes it again. Accounts added this way are saved in `data/tokens.json` and refreshed by autobots. The hosted copy shows the provider name instead of an account's email.
 
 ```json
 [{ "id": "antigravity", "label": "Antigravity", "plan": "Pro", "updatedAt": "2026-11-21T10:00:00Z", "spendUsd": 20,

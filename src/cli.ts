@@ -86,7 +86,7 @@ async function boot() {
   const registry = new Registry(cfg.home, cfg.disabledProviders);
   registry.onStat = (id, stat) => store.recordStat(id, stat);
   const runner = new Runner(cfg, store, log, registry);
-  runner.accounts = new Accounts({ home: cfg.home, onChange: () => store.emit('change') });
+  runner.accounts = new Accounts({ home: cfg.home, onChange: () => store.emit('change'), openUrl: openBrowser });
   return { cfg, store, log, registry, runner };
 }
 

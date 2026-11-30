@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path';
  *   while it is still valid: autobots never refreshes it, because a refresh would rotate the CLI's own token.
  * - `api`: an account you signed in with `node src/cli.ts signin claude|codex` (saved in data/tokens.json).
  * - `scraped`: Cursor, from the Cookie header you put in CURSOR_COOKIE.
+ * - Cursor accounts added in the dashboard keep their cookie in data/tokens.json too (source `api`).
  * - `manual`: entries you keep in data/manual.json (Antigravity has no usage API), optionally with `spendUsd`.
  *
  * An engine whose every account is at 100% of a window is paused until the window resets (see engineQuota).
@@ -215,9 +216,15 @@ export interface StoredToken {
   accessToken?: string;
   expiresAt?: number;
 }
+/** A Cursor account is a signed-in cursor.com Cookie header; there is no refresh token. */
+export interface StoredCursor {
+  cookie: string;
+  label?: string;
+}
 export interface TokenFile {
   claude: StoredToken[];
   codex: StoredToken[];
+  cursor: StoredCursor[];
 }
 
 async function refreshToken(f: Fetch, provider: 'claude' | 'codex', refresh: string): Promise<StoredToken> {
@@ -233,9 +240,14 @@ export function readTokens(file: string): TokenFile {
   try {
     const o = rec(JSON.parse(readFileSync(file, 'utf8'))) ?? {};
     const list = (v: unknown) => (Array.isArray(v) ? v.filter((t): t is StoredToken => typeof rec(t)?.refreshToken === 'string') : []);
-    return { claude: list(o.claude), codex: list(o.codex) };
+    const cursor = (Array.isArray(o.cursor) ? o.cursor : []).flatMap((c): StoredCursor[] => {
+      const cookie = str(rec(c)?.cookie);
+      const label = str(rec(c)?.label);
+      return cookie ? [{ cookie, ...(label ? { label } : {}) }] : [];
+    });
+    return { claude: list(o.claude), codex: list(o.codex), cursor };
   } catch {
-    return { claude: [], codex: [] };
+    return { claude: [], codex: [], cursor: [] };
   }
 }
 
@@ -287,6 +299,8 @@ export interface AccountsOptions {
   pollMs?: number;
   now?: () => number;
   onChange?: () => void;
+  /** Opens the sign-in page in a browser (the CLI passes its own opener). The URL is also returned to the caller. */
+  openUrl?: (url: string) => void;
 }
 
 const MAX_BACKOFF = 30 * 60_000;
@@ -332,7 +346,76 @@ export class Accounts {
 
   /** Every account, live ones first, then manual entries (read fresh, so edits show without a restart). */
   list(): AccountSnapshot[] {
-    return [...this.latest.values(), ...this.manual()];
+    // The same login added twice (say the CLI's and one signed in from the dashboard) counts once: the first one wins.
+    const seen = new Set<string>();
+    const live = [...this.latest.values()].filter((a) => {
+      if (!a.label.includes('@')) return true;
+      const key = `${a.provider}|${a.label.toLowerCase()}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    return [...live, ...this.manual()];
+  }
+
+  private signing = new Set<string>();
+  /**
+   * Starts a browser sign-in for another Claude or ChatGPT account. Resolves with the page to open as soon as it is
+   * ready; the account is saved and polled once the sign-in finishes, and `done` settles then.
+   */
+  beginSignIn(provider: 'claude' | 'codex'): Promise<{ url: string; done: Promise<void> }> {
+    if (this.signing.has(provider)) return Promise.reject(new Error(`a ${provider} sign-in is already waiting for the browser. Finish it, or wait 5 minutes for it to time out`));
+    this.signing.add(provider);
+    return new Promise((resolve, reject) => {
+      const done: Promise<void> = signIn(
+        provider,
+        this.o.home,
+        (url) => {
+          this.o.openUrl?.(url);
+          resolve({ url, done });
+        },
+        this.f,
+      )
+        .then(async () => {
+          await this.poll();
+          this.o.onChange?.();
+        })
+        .finally(() => this.signing.delete(provider));
+      // Before the page was shown the caller gets the error; after that it reads `done` (rejecting a settled promise is a no-op).
+      done.catch((e) => reject(e));
+    });
+  }
+
+  /** Adds a Cursor account from a signed-in cursor.com Cookie header. Checked first, so a bad paste is never saved. */
+  async addCursor(cookie: string): Promise<string> {
+    const c = cookie.trim().replace(/^cookie:\s*/i, '');
+    if (!c) throw new Error('paste the Cookie header of a signed-in cursor.com request');
+    let u;
+    try {
+      u = await fetchCursor(this.f, c);
+    } catch (e) {
+      throw new Error(`Cursor did not accept that cookie (${friendlyError(e)}). Copy the Cookie header from a request to cursor.com while signed in.`);
+    }
+    const t = readTokens(this.tokensFile);
+    t.cursor.push({ cookie: c, ...(u.email ? { label: u.email } : {}) });
+    writeTokens(this.tokensFile, t);
+    await this.poll();
+    return u.email ?? 'Cursor';
+  }
+
+  /** Forgets an account added from the dashboard ("claude:1", "codex:0", "cursor:0"). The CLIs' own accounts are not ours to remove. */
+  async remove(id: string): Promise<void> {
+    const m = /^(claude|codex|cursor):(\d+)$/.exec(id);
+    if (!m) throw new Error('only accounts added here can be removed. Sign out of the CLI itself to drop its account');
+    const provider = m[1] as 'claude' | 'codex' | 'cursor';
+    const t = readTokens(this.tokensFile);
+    const list: unknown[] = t[provider];
+    const i = Number(m[2]);
+    if (i >= list.length) throw new Error('that account is already removed');
+    list.splice(i, 1);
+    writeTokens(this.tokensFile, t);
+    this.fails.clear(); // slots shift down: a failure backoff would sit on the wrong account
+    await this.poll();
   }
   manual(): AccountSnapshot[] {
     try {
@@ -393,6 +476,15 @@ export class Accounts {
         });
       });
     }
+    tokens.cursor.forEach((c, i) => {
+      targets.push({
+        id: `cursor:${i}`, provider: 'cursor', source: 'api',
+        run: async () => {
+          const u = await fetchCursor(this.f, c.cookie);
+          return { windows: u.windows, label: u.email ?? c.label ?? `Cursor ${i + 1}`, plan: u.plan };
+        },
+      });
+    });
     const cookie = this.env.CURSOR_COOKIE?.trim();
     if (cookie) {
       targets.push({

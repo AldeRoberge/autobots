@@ -270,13 +270,38 @@ function askDialog({ title, message, items, itemsLabel, note, field, tone = '', 
     const d = h('dialog', { class: `dlg ${tone}`, 'aria-labelledby': 'dlg-t' });
     let input = null;
     let err = null;
+    let suggestBar = null;
+    let startDraft = null;
     let done = false;
     const finish = (v) => { if (done) return; done = true; d.close(); d.remove(); resolve(v); };
     if (field) {
-      input = h(field.multiline ? 'textarea' : 'input', { id: 'dlg-f', rows: field.multiline ? 3 : null, placeholder: field.placeholder || '', value: field.multiline ? null : field.value || '' });
+      input = h(field.multiline ? 'textarea' : 'input', { id: 'dlg-f', rows: field.multiline ? field.rows || 3 : null, placeholder: field.placeholder || '', value: field.multiline ? null : field.value || '' });
       if (field.multiline) input.value = field.value || '';
       err = h('div', { class: 'dlg-err', role: 'alert' });
       input.addEventListener('input', () => (err.textContent = ''));
+      if (field.suggest) {
+        // An AI draft for the field: filled in once it arrives (only if you have not started typing), and again on request.
+        const status = h('span', { class: 'muted sm' });
+        const again = h('button', { type: 'button', class: 'btn sm', onclick: () => draft(true) }, 'Write again');
+        const draft = async (force) => {
+          again.disabled = true;
+          status.textContent = 'Writing a message with AI…';
+          input.placeholder = 'Writing a message with AI…';
+          try {
+            const v = await field.suggest();
+            if (done) return;
+            if (force || !input.value.trim()) input.value = v;
+            status.textContent = 'Written by AI from your changes. Edit it freely.';
+          } catch (e) {
+            if (done) return;
+            status.textContent = `${e.message} Type your own below.`;
+          } finally {
+            if (!done) { again.disabled = false; input.placeholder = field.placeholder || ''; }
+          }
+        };
+        suggestBar = h('div', { class: 'dlg-sug' }, status, h('span', { class: 'grow' }), again);
+        startDraft = () => draft(false);
+      }
       if (!field.multiline) input.addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), d.querySelector('form').requestSubmit()));
     }
     d.append(h('form', {
@@ -293,6 +318,7 @@ function askDialog({ title, message, items, itemsLabel, note, field, tone = '', 
     message ? h('p', { class: 'dlg-msg' }, message) : null,
     items?.length ? h('div', { class: 'dlg-items' }, h('div', { class: 'dlg-items-h' }, itemsLabel || `Applies to ${items.length} ${items.length === 1 ? 'item' : 'items'}`), h('ul', null, items.map((n) => h('li', null, n)))) : null,
     field ? h('label', { for: 'dlg-f' }, field.label, input, err) : null,
+    suggestBar,
     note ? h('p', { class: 'dlg-note' }, note) : null,
     h('div', { class: 'dlg-acts' },
       h('button', { type: 'button', class: 'btn', onclick: () => finish(no) }, cancelLabel),
@@ -304,6 +330,7 @@ function askDialog({ title, message, items, itemsLabel, note, field, tone = '', 
     d.showModal();
     (input || d.querySelector('button[type=submit]')).focus();
     input?.select?.();
+    startDraft?.();
   });
 }
 /** A short notice. `action` adds one button to it (such as Undo), and keeps it up longer so there is time to press it. */
@@ -375,12 +402,18 @@ function paintAllFor(key) {
 // is down, so the real result is read back from the provider's health and reported here.
 const PROBE_TIMEOUT_MS = 20000;
 const probeExpectMs = (hl) => (hl?.latencyMs ? Math.min(PROBE_TIMEOUT_MS, Math.max(2000, Math.round(hl.latencyMs * 1.5))) : 8000);
+// The last test of each provider this page session, so "Make them better" can keep saying what it found.
+// A test does not touch the call history those rows are judged on, so without this a test looks like it did nothing.
+const probeSeen = new Map(); // provider id -> { ok, at, text }
 async function testProvider(p) {
   const t0 = Date.now();
   const { health: hl } = await api(`/api/providers/${p.id}/probe`, {});
   const took = fmtMs(Date.now() - t0);
-  if (hl?.status === 'ok') toast(`${p.name} works: ${hl.latencyMs} ms (checked in ${took})`);
+  const ok = hl?.status === 'ok';
+  probeSeen.set(p.id, { ok, at: Date.now(), text: ok ? `works, ${hl.latencyMs} ms` : `failed, ${hl?.lastError?.message || hl?.status || 'no answer'}` });
+  if (ok) toast(`${p.name} works: ${hl.latencyMs} ms (checked in ${took})`);
   else toast(`${p.name} is failing: ${hl?.lastError?.message || hl?.status || 'no answer'} (checked in ${took})`, true);
+  render(true);
 }
 
 // ───────── clipboard ─────────
@@ -912,9 +945,9 @@ async function bulkOp(op) {
   if (op === 'commit') {
     message = await askDialog({
       title: `Commit changes in ${many}`, icon: 'commit', confirmLabel: 'Commit',
-      message: 'Everything that changed in each selected project, new files included, is staged and committed with this one message.',
+      message: 'Everything that changed in each selected project, new files included, is staged and committed with this one message. AI drafts it from the changes; edit it before you commit.',
       items: names, itemsLabel: `Committing in ${many}`,
-      field: { label: 'Commit message', multiline: true, placeholder: 'What changed, in a sentence' },
+      field: { label: 'Commit message', multiline: true, rows: 5, placeholder: 'What changed, in a sentence', suggest: async () => (await api('/api/repos/commit-message', { repos: names })).message },
       note: 'Check the rows first for files you do not want in the commit. Nothing is pushed.',
     });
     if (!message) return;
@@ -1599,7 +1632,7 @@ function spendBar(p) {
 const ACCOUNT_ICONS = { claude: '✳️', codex: '🌀', openai: '🌀', cursor: '🖱️', antigravity: '🪐' };
 const SOURCE_NOTE = {
   cli: 'Read from the token the CLI saved on this computer (never refreshed by autobots).',
-  api: 'Signed in with "node src/cli.ts signin".',
+  api: 'Added from this page (Add account). Its sign-in is kept in data/tokens.json and can be removed here.',
   scraped: 'Read from cursor.com with the cookie in CURSOR_COOKIE.',
   manual: 'Entered by hand in data/manual.json.',
 };
@@ -1621,7 +1654,9 @@ function accountCard(a) {
       h('span', { 'aria-hidden': 'true' }, ACCOUNT_ICONS[a.provider] || '🔑'),
       h('b', { class: 'grow' }, a.label),
       a.plan ? h('span', { class: 'label' }, a.plan) : null,
-      h('span', { class: 'label', title: SOURCE_NOTE[a.source] || '' }, a.source)),
+      h('span', { class: 'label', title: SOURCE_NOTE[a.source] || '' }, a.source),
+      !S.hosted && a.source === 'api' && /^(claude|codex|cursor):\d+$/.test(a.id)
+        ? h('button', { class: 'btn sm icon', type: 'button', title: `Remove ${a.label} from this list`, 'aria-label': `Remove ${a.label}`, onclick: () => removeAccount(a) }, '✕') : null),
     a.error ? h('div', { class: 'meta s-failed' }, a.error) : null,
     a.stale ? h('div', { class: 'meta' }, 'Out of date: a window has reset since this was entered.') : null,
     a.windows.length ? a.windows.map(windowBar) : h('div', { class: 'meta' }, 'No usage numbers yet.'),
@@ -1631,14 +1666,98 @@ function accountsSection() {
   const accts = S.accounts || [];
   const wrap = h('div', null,
     h('h2', null, 'AI accounts', h('span', { class: 'muted sm' }, 'subscription usage; an engine pauses when its account is at 100%'),
-      S.hosted ? null : h('button', { class: 'btn sm', style: 'margin-left:auto', onclick: () => api('/api/accounts/refresh', {}).then(() => toast('Usage refreshed')).catch((e) => toast(e.message, true)) }, 'Refresh')));
+      S.hosted ? null : h('span', { style: 'margin-left:auto;display:flex;gap:6px' },
+        h('button', { class: 'btn sm', type: 'button', onclick: () => addAccount() }, 'Add account'),
+        h('button', { class: 'btn sm', type: 'button', onclick: () => api('/api/accounts/refresh', {}).then(() => toast('Usage refreshed')).catch((e) => toast(e.message, true)) }, 'Refresh'))));
   wrap.append(accts.length
     ? h('div', { class: 'grid2' }, accts.map(accountCard))
     : h('div', { class: 'box meta', style: 'padding:12px;display:block' },
-      'No accounts found. Autobots reads the token the claude and codex CLIs save after you sign in to them. To watch other accounts, run ',
-      h('code', null, 'node src/cli.ts signin claude'), ' (or ', h('code', null, 'codex'), '), set ', h('code', null, 'CURSOR_COOKIE'), ' in .env, or list accounts in ', h('code', null, 'data/manual.json'), '.'));
+      'No accounts found. Autobots reads the token the claude and codex CLIs save after you sign in to them. Use ', h('b', null, 'Add account'), ' to watch more: Claude, ChatGPT or Cursor logins. Antigravity and other accounts without a usage API go in ', h('code', null, 'data/manual.json'), '.'));
   wrap.append(spendSection());
   return wrap;
+}
+async function removeAccount(a) {
+  if (!(await askDialog({ title: `Stop tracking ${a.label}?`, icon: 'trash', tone: 'danger', confirmLabel: 'Remove', message: 'Its saved sign-in is deleted from data/tokens.json. You can add it again later.', note: 'This does not sign you out anywhere else.' }))) return;
+  try {
+    await api('/api/accounts/remove', { id: a.id });
+    toast(`${a.label} removed`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+// One dialog for every provider: Claude and ChatGPT sign in through the browser, Cursor takes the cookie of a signed-in session.
+const ADD_KINDS = {
+  claude: { name: 'Claude', note: 'Your Claude subscription (Pro, Max, Team). Sign in as the account you want to add.' },
+  codex: { name: 'ChatGPT (Codex)', note: 'Your ChatGPT subscription (Plus, Pro, Team), the one Codex uses.' },
+  cursor: { name: 'Cursor', note: 'Cursor has no sign-in button for this: paste the Cookie header of a signed-in cursor.com request.' },
+};
+function addAccount(kind = 'claude') {
+  let d = $('#acctdlg');
+  if (!d) document.body.append((d = h('dialog', { id: 'acctdlg', 'aria-label': 'Add an AI account' })));
+  const draw = (k, waiting) => {
+    const info = ADD_KINDS[k];
+    const err = h('div', { class: 'meta s-failed', role: 'alert' });
+    const busy = (b, on, text) => { b.disabled = on; relabel(b, text); };
+    const kinds = h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' }, Object.entries(ADD_KINDS).map(([id, x]) =>
+      h('button', { type: 'button', class: `btn sm${id === k ? ' primary' : ''}`, 'aria-pressed': String(id === k), onclick: () => draw(id) }, x.name)));
+    const close = h('button', { type: 'button', class: 'btn', onclick: () => d.close() }, waiting ? 'Close' : 'Cancel');
+    let body;
+    if (waiting) {
+      const url = waiting;
+      body = [
+        h('div', { class: 'meta' }, 'The sign-in page was opened in your browser. Finish signing in there and this account appears here within a few seconds. You can close this box.'),
+        h('div', { class: 'meta' }, 'Wrong account, or it signed straight into the one you already have? Copy the link and open it in a private window, or a browser profile where the account you want is signed in.'),
+        h('div', { style: 'display:flex;gap:8px' }, h('input', { readonly: true, value: url, style: 'flex:1;min-width:0', 'aria-label': 'Sign-in link', onfocus: (e) => e.target.select() }), copyBtn(() => url)),
+        h('div', { style: 'display:flex;justify-content:flex-end' }, close),
+      ];
+    } else if (k === 'cursor') {
+      const cookie = h('textarea', { 'data-nodraft': '', rows: '4', placeholder: 'WorkosCursorSessionToken=…; …', style: 'font-family:monospace;font-size:12px' });
+      const go = h('button', { class: 'btn primary', type: 'submit' }, 'Add Cursor account');
+      body = [
+        h('div', { class: 'meta' }, 'In a browser signed in to the Cursor account: open cursor.com/dashboard, press F12, Network, reload, click a request to cursor.com, and copy the "Cookie" request header. Autobots checks it before saving, and stores it only in data/tokens.json on this computer.'),
+        h('label', null, 'Cookie header', cookie), err,
+        h('div', { style: 'display:flex;gap:8px;justify-content:flex-end' }, close, go),
+      ];
+      d.onsubmit = async (e) => {
+        e.preventDefault();
+        err.textContent = '';
+        busy(go, true, 'Checking…');
+        try {
+          const r = await api('/api/accounts/cursor', { cookie: cookie.value });
+          toast(`Added ${r.label}`);
+          d.close();
+        } catch (x) {
+          err.textContent = x.message;
+          busy(go, false, 'Add Cursor account');
+        }
+      };
+    } else {
+      const go = h('button', { class: 'btn primary', type: 'submit' }, 'Sign in…');
+      body = [
+        h('div', { class: 'meta' }, `A browser page opens on this computer. Sign in there; ${info.name} then shares only its usage numbers, and autobots keeps a refresh token in data/tokens.json. Add one account at a time.`),
+        err,
+        h('div', { style: 'display:flex;gap:8px;justify-content:flex-end' }, close, go),
+      ];
+      d.onsubmit = async (e) => {
+        e.preventDefault();
+        err.textContent = '';
+        busy(go, true, 'Opening…');
+        try {
+          const r = await api('/api/accounts/signin', { provider: k });
+          draw(k, r.url);
+        } catch (x) {
+          err.textContent = x.message;
+          busy(go, false, 'Sign in…');
+        }
+      };
+    }
+    d.replaceChildren(h('form', { method: 'dialog' },
+      h('b', { style: 'font-size:16px' }, 'Add an AI account'),
+      waiting ? null : [kinds, h('div', { class: 'meta' }, info.note)],
+      body));
+  };
+  draw(kind);
+  if (!d.open) d.showModal();
 }
 function spendSection() {
   const sp = S.spend;
@@ -1768,18 +1887,35 @@ function povModel() {
   const okLat = ranked.reduce((s, r) => s + (r.avgMs == null ? 0 : r.avgMs * r.ok), 0);
   const okLatN = ranked.reduce((s, r) => s + (r.avgMs == null ? 0 : r.ok), 0);
   return {
-    days: hist.days, series, ranked, nameOf,
+    days: hist.days, starts: hist.starts || hist.days.map((d) => Date.parse(d + 'T00:00:00Z')), stepMs: hist.stepMs || 86400000, series, ranked, nameOf,
     colorOf: (id) => colorOf.get(id) || 'var(--s-other)',
     total: { calls, ok, rate: calls ? ok / calls : null, avgMs: okLatN ? Math.round(okLat / okLatN) : null, tokens: ranked.reduce((s, r) => s + r.tokens, 0) },
   };
 }
 
+/** How long a chart column is: "day", "hour", "5 minutes"... The charts zoom in while there is little history. */
+const stepName = (ms) => {
+  const [n, unit] = ms >= 86400000 ? [ms / 86400000, 'day'] : ms >= 3600000 ? [ms / 3600000, 'hour'] : ms >= 60000 ? [ms / 60000, 'minute'] : [ms / 1000, 'second'];
+  return n === 1 ? unit : `${n} ${unit}s`;
+};
+/** Label for column i: a UTC date for day columns, otherwise local time, with the date once the span passes midnight. */
+const povLabel = (m, i, full) => {
+  if (m.stepMs >= 86400000) return dayLabel(m.days[i]);
+  const d = new Date(m.starts[i]);
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(m.stepMs < 60000 ? { second: '2-digit' } : {}), hour12: false });
+  const multiDay = new Date(m.starts[0]).toDateString() !== new Date(m.starts[m.starts.length - 1]).toDateString();
+  return multiDay || full ? `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}` : time;
+};
+/** "7 days", "35 seconds", "3.5 hours": the span the reliability line trails over (7 columns). */
+const povTrail = (m) => stepName(m.stepMs * 7);
+
 const POV_W = 520, POV_H = 210, POV_L = 40, POV_R = 12, POV_T = 10, POV_B = 22;
-function povAxes(days, ticks, fmt) {
+function povAxes(m, ticks, fmt) {
+  const days = m.days;
   const iw = POV_W - POV_L - POV_R, ih = POV_H - POV_T - POV_B;
   return [
     ticks.map(([v, f]) => [sv('line', { x1: POV_L, x2: POV_L + iw, y1: POV_T + ih * (1 - f), y2: POV_T + ih * (1 - f), class: 'ch-grid' }), sv('text', { x: POV_L - 6, y: POV_T + ih * (1 - f) + 4, 'text-anchor': 'end', class: 'ch-ax' }, fmt(v))]),
-    [0, Math.floor((days.length - 1) / 2), days.length - 1].map((i) => sv('text', { x: POV_L + (iw * (i + 0.5)) / days.length, y: POV_H - 6, 'text-anchor': i === 0 ? 'start' : i === days.length - 1 ? 'end' : 'middle', class: 'ch-ax' }, dayLabel(days[i]))),
+    [0, Math.floor((days.length - 1) / 2), days.length - 1].map((i) => sv('text', { x: POV_L + (iw * (i + 0.5)) / days.length, y: POV_H - 6, 'text-anchor': i === 0 ? 'start' : i === days.length - 1 ? 'end' : 'middle', class: 'ch-ax' }, povLabel(m, i))),
   ];
 }
 const povLegend = (series) => h('div', { class: 'ch-legend' }, series.map((s) => h('span', null, h('i', { style: `background:${s.color}` }), s.name)));
@@ -1801,9 +1937,9 @@ function povLine(m) {
   };
   // A day with calls between two quiet days draws no line, so mark single points.
   const lone = (s) => s.perDay.rate7.map((v, i) => (v != null && s.perDay.rate7[i - 1] == null && s.perDay.rate7[i + 1] == null ? sv('circle', { cx: x(i), cy: y(v), r: 3.5, fill: s.color, class: 'pov-dot' }) : null));
-  const tip = (i) => `${dayLabel(m.days[i])}\n` + lines.filter((s) => s.perDay.rate7[i] != null).map((s) => `${s.name}: ${pctOf(s.perDay.rate7[i])} (${s.perDay.n[i]} call${s.perDay.n[i] === 1 ? '' : 's'} that day)`).join('\n');
-  return sv('svg', { viewBox: `0 0 ${POV_W} ${POV_H}`, class: 'chart', role: 'img', 'aria-label': 'Share of calls that worked per provider, 7-day windows, last 30 days' },
-    povAxes(m.days, [[0, 0], [0.5, 0.5], [1, 1]], (v) => `${v * 100}%`),
+  const tip = (i) => `${povLabel(m, i, true)}\n` + lines.filter((s) => s.perDay.rate7[i] != null).map((s) => `${s.name}: ${pctOf(s.perDay.rate7[i])} (${s.perDay.n[i]} call${s.perDay.n[i] === 1 ? '' : 's'} in that ${stepName(m.stepMs)})`).join('\n');
+  return sv('svg', { viewBox: `0 0 ${POV_W} ${POV_H}`, class: 'chart', role: 'img', 'aria-label': `Share of calls that worked per provider, trailing ${povTrail(m)}` },
+    povAxes(m, [[0, 0], [0.5, 0.5], [1, 1]], (v) => `${v * 100}%`),
     lines.map((s) => sv('path', { d: path(s), class: 'pov-line', stroke: s.color })),
     lines.map(lone),
     lines.map((s) => { const i = s.perDay.rate7.findLastIndex((v) => v != null); return sv('circle', { cx: x(i), cy: y(s.perDay.rate7[i]), r: 4, fill: s.color, class: 'pov-dot' }); }),
@@ -1820,8 +1956,8 @@ function povBars(m) {
   const bw = Math.max(2, iw / m.days.length - 4);
   const x = (i) => POV_L + (iw * (i + 0.5)) / m.days.length - bw / 2;
   const base = POV_T + ih;
-  return sv('svg', { viewBox: `0 0 ${POV_W} ${POV_H}`, class: 'chart', role: 'img', 'aria-label': 'Calls per day by provider, last 30 days' },
-    povAxes(m.days, [[0, 0], [top / 2, 0.5], [top, 1]], (v) => compact(v)),
+  return sv('svg', { viewBox: `0 0 ${POV_W} ${POV_H}`, class: 'chart', role: 'img', 'aria-label': `Calls per ${stepName(m.stepMs)} by provider` },
+    povAxes(m, [[0, 0], [top / 2, 0.5], [top, 1]], (v) => compact(v)),
     m.days.map((d, i) => {
       let y0 = base;
       const last = m.series.findLastIndex((s) => s.perDay.n[i] > 0);
@@ -1834,7 +1970,7 @@ function povBars(m) {
         const r = Math.min(3, bw / 2, hh);
         return sv('path', { class: 'pov-bar', fill: s.color, d: `M${x(i)},${y0 + hh}V${y0 + r}Q${x(i)},${y0} ${x(i) + r},${y0}H${x(i) + bw - r}Q${x(i) + bw},${y0} ${x(i) + bw},${y0 + r}V${y0 + hh}Z` });
       });
-      const tip = `${dayLabel(d)}: ${sums[i].toLocaleString()} call${sums[i] === 1 ? '' : 's'}\n` + m.series.filter((s) => s.perDay.n[i]).map((s) => `${s.name}: ${s.perDay.n[i].toLocaleString()}`).join('\n');
+      const tip = `${povLabel(m, i, true)}: ${sums[i].toLocaleString()} call${sums[i] === 1 ? '' : 's'}\n` + m.series.filter((s) => s.perDay.n[i]).map((s) => `${s.name}: ${s.perDay.n[i].toLocaleString()}`).join('\n');
       return sv('g', null, segs, sv('rect', { x: x(i) - 2, y: POV_T, width: bw + 4, height: ih, class: 'ch-hit' }, sv('title', null, tip)));
     }));
 }
@@ -1861,16 +1997,18 @@ function povDonut(m) {
     h('div', { class: 'pov-key' }, rows.length ? rows.map(({ s, v }) => h('div', { title: `${s.name}: ${fmt(v)} ${label.toLowerCase()}` }, h('span', { class: 'sw', style: `background:${s.color}` }), h('span', { class: 'nm' }, s.name), h('span', { class: 'v' }, `${Math.round((100 * v) / total)}%`))) : h('div', { class: 'muted' }, POV.metric === 'failed' ? 'Nothing has failed in this window.' : 'Nothing recorded.')));
 }
 
-function povBoard(title, sub, rows, empty) {
+/** A leaderboard as a table. `cols` names the four columns: [who, value, detail] after the rank. */
+function povBoard(title, sub, rows, empty, cols) {
   return h('div', { class: 'pov-card' },
     h('h3', null, title, h('span', { class: 'muted' }, sub)),
     rows.length
-      ? h('ol', { class: 'board' }, rows.map((r, i) => h('li', { title: r.tip || null },
-        h('span', { class: 'rk' }, String(i + 1)),
-        h('span', { class: 'sw', style: `background:${r.color || 'var(--s-other)'}` }),
-        h('span', { class: 'nm' }, r.name),
-        h('span', { class: 'val' }, r.value),
-        h('div', { class: 'tr' }, h('div', { class: 'bar-f' }, h('i', { style: `width:${Math.max(3, Math.round(100 * r.frac))}%;${r.color ? `background:${r.color}` : ''}` })), h('span', null, r.detail)))))
+      ? h('table', { class: 'tbl board' },
+        h('thead', null, h('tr', null, h('th', { class: 'rk' }, '#'), h('th', null, cols[0]), h('th', { class: 'val' }, cols[1]), h('th', { class: 'val' }, cols[2]))),
+        h('tbody', null, rows.map((r, i) => h('tr', { title: r.tip || null },
+          h('td', { class: 'rk' }, String(i + 1)),
+          h('td', { class: 'nm' }, h('span', { class: 'sw', style: `background:${r.color || 'var(--s-other)'}` }), r.name),
+          h('td', { class: 'val' }, r.value),
+          h('td', { class: 'val muted' }, r.detail)))))
       : h('div', { class: 'meta' }, empty));
 }
 
@@ -1882,7 +2020,6 @@ function providersOverview() {
   const rateCls = t.rate == null ? '' : t.rate >= 0.8 ? 's-delivered' : t.rate >= 0.5 ? 's-active' : 's-failed';
   const real = m.ranked; // leaderboards rank real providers, not the grey "others" bucket
   const top = (list, n = 6) => list.slice(0, n);
-  const maxCalls = Math.max(1, ...real.map((r) => r.calls));
   const timed = real.filter((r) => r.avgMs != null && r.ok >= 3).sort((a, b) => a.avgMs - b.avgMs);
   const engines = (S.charts?.engines || []).slice(0, 6);
   const toggle = h('div', { class: 'ch-tabs', role: 'tablist', 'aria-label': 'Share of' }, Object.entries(POV_METRICS).map(([k, [lab]]) => h('button', { type: 'button', class: 'chip', role: 'tab', 'aria-selected': String(POV.metric === k), onclick: () => { POV.metric = k; render(true); } }, lab)));
@@ -1894,18 +2031,18 @@ function providersOverview() {
       kpi('tokens', compact(t.tokens)),
       kpi('providers used', String(real.length))),
     h('div', { class: 'pov-grid' },
-      h('div', { class: 'pov-card' }, h('h3', null, 'Reliability over time', h('span', { class: 'muted' }, 'calls that worked, 7-day windows')), povLegend(m.series.filter((s) => s.id !== '_other')), povLine(m)),
-      h('div', { class: 'pov-card' }, h('h3', null, 'Calls per day', h('span', { class: 'muted' }, 'stacked by provider')), povLegend(m.series), povBars(m)),
+      h('div', { class: 'pov-card' }, h('h3', null, 'Reliability over time', h('span', { class: 'muted' }, `calls that worked, trailing ${povTrail(m)}`)), povLegend(m.series.filter((s) => s.id !== '_other')), povLine(m)),
+      h('div', { class: 'pov-card' }, h('h3', null, `Calls per ${stepName(m.stepMs)}`, h('span', { class: 'muted' }, 'stacked by provider')), povLegend(m.series), povBars(m)),
       h('div', { class: 'pov-card' }, h('h3', null, 'Who does the work', h('span', { class: 'muted' }, 'share of the last 30 days')), toggle, povDonut(m))),
     h('div', { class: 'pov-boards' },
       povBoard('Most reliable', 'ranked by the low end of a 95% interval',
-        top(real).map((r) => ({ name: m.nameOf(r.id), color: m.colorOf(r.id), value: pctOf(r.rate), frac: r.score, detail: `${r.ok.toLocaleString()} of ${r.calls.toLocaleString()} calls worked`, tip: `Score ${pctOf(r.score)}` })), 'No calls yet.'),
+        top(real).map((r) => ({ name: m.nameOf(r.id), color: m.colorOf(r.id), value: pctOf(r.rate), detail: `${r.ok.toLocaleString()} of ${r.calls.toLocaleString()}`, tip: `Score ${pctOf(r.score)}` })), 'No calls yet.', ['Provider', 'Worked', 'Calls']),
       povBoard('Fastest', 'typical reply, 3+ working calls',
-        top(timed).map((r) => ({ name: m.nameOf(r.id), color: m.colorOf(r.id), value: niceMs(r.avgMs), frac: timed[0].avgMs / r.avgMs, detail: `${r.ok.toLocaleString()} working calls` })), 'Needs a provider with 3 working calls.'),
+        top(timed).map((r) => ({ name: m.nameOf(r.id), color: m.colorOf(r.id), value: niceMs(r.avgMs), detail: r.ok.toLocaleString() })), 'Needs a provider with 3 working calls.', ['Provider', 'Typical reply', 'Working calls']),
       povBoard('Busiest', 'calls sent',
-        top([...real].sort((a, b) => b.calls - a.calls)).map((r) => ({ name: m.nameOf(r.id), color: m.colorOf(r.id), value: r.calls.toLocaleString(), frac: r.calls / maxCalls, detail: `${compact(r.tokens)} tokens` })), 'No calls yet.'),
+        top([...real].sort((a, b) => b.calls - a.calls)).map((r) => ({ name: m.nameOf(r.id), color: m.colorOf(r.id), value: r.calls.toLocaleString(), detail: compact(r.tokens) })), 'No calls yet.', ['Provider', 'Calls sent', 'Tokens']),
       povBoard('Engines', 'attempts delivered, same ranking as Stats',
-        engines.map((e) => ({ name: cap(e.engine), color: null, value: pctOf(e.rate), frac: e.score, detail: `${e.delivered} of ${e.runs} attempts delivered`, tip: `Score ${pctOf(e.score)}` })), 'No engine has finished an attempt yet.')));
+        engines.map((e) => ({ name: cap(e.engine), color: null, value: pctOf(e.rate), detail: `${e.delivered} of ${e.runs}`, tip: `Score ${pctOf(e.score)}` })), 'No engine has finished an attempt yet.', ['Engine', 'Delivered', 'Attempts'])));
 }
 
 const FIX_HINT = {
@@ -1942,7 +2079,12 @@ function improvement() {
     else if (hl.holdUntil > t) g.wait.push({ ...row, until: hl.holdUntil, why: `${ERR_HEAD[kind] || 'Paused'} · back ${fmtWhen(hl.holdUntil, 'in')}`, acts: [] });
     else if (hl.status === 'error') g.fix.push({ ...row, why: `${ERR_HEAD[kind] || 'Failing'}. ${FIX_HINT[kind] || FIX_HINT.unknown}`, acts: [testBtn(p)] });
     else if (hl.status === 'unchecked') g.setup.push({ ...row, why: 'Has a key but was never tested. A test tells you if it works.', acts: [testBtn(p)] });
-    else if (r && r.calls >= 10 && r.rate < 0.8) g.fix.push({ ...row, why: `Reachable, but only ${pctOf(r.rate)} of its last ${r.calls.toLocaleString()} calls worked. ${r.errors > r.timeouts ? 'Mostly errors: check the model and key.' : 'Mostly timeouts: try a faster model.'}`, acts: [testBtn(p)] });
+    else if (r && r.calls >= 10 && r.rate < 0.8) {
+      const seen = probeSeen.get(p.id);
+      const tested = seen ? ` Tested ${fmtWhen(seen.at, 'ago')}: ${seen.text}.${seen.ok ? ' The percentage is past calls, so it only rises as new calls succeed. A faster model helps.' : ''}` : '';
+      const pick = S.hosted ? null : h('button', { type: 'button', class: 'btn sm', title: 'Open this provider and pick another model', onclick: () => jumpTo('provider', p.id) }, 'Change model');
+      g.fix.push({ ...row, why: `Reachable, but only ${pctOf(r.rate)} of its last ${r.calls.toLocaleString()} calls worked. ${r.errors > r.timeouts ? 'Mostly errors: check the model and key.' : 'Mostly timeouts: try a faster model.'}${tested}`, acts: [pick, testBtn(p)] });
+    }
     else g.good.push({ ...row, score: r?.score ?? 0, why: r ? `${pctOf(r.rate)} of ${r.calls.toLocaleString()} calls worked${r.avgMs != null ? ` · ${niceMs(r.avgMs)} typical reply` : ''}${r.avgMs > 20000 ? '. Slow: a smaller model would be quicker' : ''}` : 'Working. No calls recorded yet.', acts: [] });
   }
   for (const e of S.engines) {
@@ -3476,6 +3618,145 @@ function showConnHelp() {
   retryBtn.focus();
 }
 
+// ───────── drafts ─────────
+// Text you are typing is copied to this browser as you type. The page is rebuilt whenever the runner pushes news
+// (and when the connection drops), which would otherwise empty the box; this puts it back, and it survives a reload.
+const DRAFTS_KEY = 'ab-drafts';
+const DRAFT_MAX_AGE = 7 * 86400000;
+const DRAFT_SKIP = /token|cookie|secret|password|key/i; // never copy anything that looks like a credential
+const draftStore = {
+  read() { try { return JSON.parse(localStorage.getItem(DRAFTS_KEY) || '{}'); } catch { return {}; } },
+  write(all) { try { Object.keys(all).length ? localStorage.setItem(DRAFTS_KEY, JSON.stringify(all)) : localStorage.removeItem(DRAFTS_KEY); } catch { /* storage full or blocked */ } },
+};
+const draftName = (el) => el.id || el.name || el.getAttribute('aria-label') || el.placeholder || el.tagName;
+/** A key that names the same box again after the page is rebuilt: where it is, what it is called, and which of its kind. */
+function draftKey(el) {
+  if (!el || !(el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && el.type === 'text')) || el.readOnly || el.closest('.cmd-q, dialog, [data-nodraft]')) return null;
+  const root = el.closest('#cmd') || el.closest('#view');
+  if (!root) return null;
+  const name = draftName(el);
+  if (DRAFT_SKIP.test(`${name} ${el.placeholder || ''}`)) return null;
+  const scope = root.id === 'cmd' ? 'cmd' : view.name === 'project' ? `project:${view.project || ''}` : view.name;
+  const same = [...root.querySelectorAll(el.tagName)].filter((x) => draftName(x) === name);
+  return `${scope}|${name}|${same.indexOf(el)}`;
+}
+function saveDraft(el) {
+  const k = draftKey(el);
+  if (!k) return;
+  const all = draftStore.read();
+  if (el.value.trim()) all[k] = { v: el.value, t: Date.now() };
+  else delete all[k];
+  draftStore.write(all);
+}
+/** Call after you clear a box on purpose (sent, queued), so the old text does not come back. */
+function forgetDraft(el) {
+  const k = draftKey(el);
+  if (!k) return;
+  const all = draftStore.read();
+  if (k in all) (delete all[k], draftStore.write(all));
+}
+/** Put saved text back into any matching box in `root` that is empty. */
+function restoreDrafts(root) {
+  if (!root) return;
+  const all = draftStore.read();
+  if (!Object.keys(all).length) return;
+  for (const el of root.querySelectorAll('textarea, input[type=text]')) {
+    const d = all[draftKey(el)];
+    if (d && !el.value) { el.value = d.v; el.dispatchEvent(new Event('input', { bubbles: true })); }
+  }
+}
+/** Every non-empty saved draft, newest first, for the lost-connection screen. */
+function savedDrafts() {
+  const all = draftStore.read();
+  const old = Object.keys(all).filter((k) => !(Date.now() - all[k].t < DRAFT_MAX_AGE));
+  if (old.length) (old.forEach((k) => delete all[k]), draftStore.write(all));
+  return Object.entries(all).filter(([, d]) => d.v?.trim()).sort((a, b) => b[1].t - a[1].t).map(([k, d]) => ({ label: k.split('|')[1], text: d.v }));
+}
+document.addEventListener('input', (e) => saveDraft(e.target));
+
+// ───────── lost connection ─────────
+// A full-screen, blurred notice instead of a thin banner: nothing on the page is live, so nothing should look usable.
+// It is a modal dialog, so it also sits above any other open dialog and keeps the keyboard out of the page behind it.
+const LOST_GRACE_MS = 3000; // a blip shorter than this never shows it
+let lostEl = null; // { d, status, since } while shown
+let lostTimer = null;
+let lostGrace = null;
+let lostNext = RETRY_EVERY;
+let lostBusy = false;
+let lostHidden = null; // the outage (its start time) the user chose to hide this screen for
+
+function syncLost() {
+  clearTimeout(lostGrace);
+  const since = lostAt ?? pageStart;
+  if (live || !S) return closeLost();
+  if (lostHidden === since) return closeLost(true);
+  const wait = LOST_GRACE_MS - (Date.now() - since);
+  if (wait > 0 && !lostEl) return void (lostGrace = setTimeout(syncLost, wait));
+  if (!lostEl) openLost(since);
+}
+function closeLost(quiet) {
+  clearInterval(lostTimer);
+  lostTimer = null;
+  if (!lostEl) return;
+  const { d } = lostEl;
+  lostEl = null;
+  d.close();
+  d.remove();
+  if (!quiet && live) toast('Reconnected. Everything is live again.');
+}
+async function retryLost() {
+  if (lostBusy || !lostEl) return;
+  lostBusy = true;
+  paintLost();
+  const t = await retryConnection(); // on success this re-renders, which closes the screen
+  lostBusy = false;
+  lostNext = RETRY_EVERY;
+  paintLost();
+  return t;
+}
+function paintLost() {
+  if (!lostEl) return;
+  const last = connTries[0];
+  const hst = hosted || !!S?.hosted;
+  fill(lostEl.status,
+    h('div', null, lostBusy ? [spinner(12, 'Trying'), ` Trying to reach ${hst ? 'the hosted copy' : 'the runner'}…`] : ['Retrying automatically in ', h('b', null, `${lostNext}s`), '…']),
+    last && !last.ok ? h('div', { class: 'muted sm' }, `Last try ${new Date(last.at).toLocaleTimeString()}: ${last.msg}.`) : null);
+  lostEl.retry.disabled = lostBusy;
+}
+function openLost(since) {
+  const hst = hosted || !!S?.hosted;
+  const target = hst ? 'the hosted copy' : 'the runner';
+  const d = h('dialog', { class: 'lost', 'aria-label': `Lost connection to ${target}` });
+  d.addEventListener('cancel', (e) => e.preventDefault()); // Escape must not dismiss it
+  const status = h('div', { class: 'lost-status', role: 'status', 'aria-live': 'polite' });
+  const retry = h('button', { class: 'btn primary', type: 'button', title: 'Try to reach it right now', onclick: () => { retryLost().then((t) => t && !t.ok && toast(`Still no connection: ${t.msg}`, true)); } }, 'Retry now');
+  const drafts = savedDrafts();
+  d.append(h('div', { class: 'lost-card' },
+    h('div', { class: 'lost-h' }, h('span', { class: 'lost-ico', 'aria-hidden': 'true' }, '⚡'), h('h2', null, lastOkAt ? `Lost connection to ${target}` : `Cannot reach ${target}`)),
+    h('p', { class: 'muted' }, lastOkAt ? ['The last update came ', when(lastOkAt), '. '] : ['Nothing has connected since this page opened ', when(since), '. '], hst ? 'This copy updates again once autobots is back on that computer.' : 'The page will catch up by itself when it is back.'),
+    status,
+    h('div', { class: 'lost-acts' }, retry,
+      h('button', { class: 'btn', type: 'button', onclick: showConnHelp, title: 'Possible causes, the restart command, and the tries so far' }, 'ⓘ Why? How to fix'),
+      h('button', { class: 'btn', type: 'button', title: 'Reload the whole page. Text you were typing is kept.', onclick: () => location.reload() }, 'Reload page')),
+    h('div', { class: 'lost-keep' },
+      h('div', null, h('b', null, '✓ Nothing you typed is lost. '), 'Text in boxes is kept on this device and comes back after a reload or restart.'),
+      drafts.length ? h('div', { class: 'lost-drafts' }, drafts.slice(0, 4).map((x) => h('div', { class: 'lost-draft' }, h('span', { class: 'lost-dl muted sm' }, x.label), h('span', { class: 'lost-dt' }, x.text.length > 120 ? x.text.slice(0, 120) + '…' : x.text), copyBtn(() => x.text)))) : null),
+    h('button', { class: 'lost-hide', type: 'button', onclick: () => { lostHidden = since; closeLost(true); } }, 'Hide this and look at the page anyway')));
+  document.body.append(d);
+  lostEl = { d, status, retry };
+  lostNext = RETRY_EVERY;
+  d.showModal();
+  paintLost();
+  retry.focus();
+  clearInterval(lostTimer);
+  lostTimer = setInterval(() => {
+    if (!lostEl) return;
+    if (live) return syncLost();
+    if (!lostBusy && --lostNext <= 0) return void retryLost();
+    paintLost();
+  }, 1000);
+}
+
 // ───────── shell ─────────
 const view ={ name: 'home' };
 const TABS = [['home', 'Overview'], ['team', 'Agents'], ['tasks', 'Tasks'], ['projects', 'Projects'], ['branches', 'Branches'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['stats', 'Stats'], ['computers', 'Computers'], ['activity', 'Activity'], ['settings', 'Settings']];
@@ -3560,6 +3841,7 @@ function buildCmd() {
   const qbox = h('div', { class: 'cmd-q', hidden: true });
   const chipsEl = h('div', { class: 'chips' });
   const fit = () => ((ta.style.height = 'auto'), (ta.style.height = Math.min(180, ta.scrollHeight) + 'px'));
+  const clear = () => ((ta.value = ''), forgetDraft(ta)); // sent on purpose: the saved copy must not come back
   const all = () => CMD.repo === CMD_ALL;
   let pending = null; // questions the AI asked: { repo, text, qs }
 
@@ -3609,7 +3891,7 @@ function buildCmd() {
       try {
         const r = await api('/api/intake', { repo: pending.repo, text: pending.text, answers, skip });
         pending = null;
-        ta.value = '';
+        clear();
         fit();
         paint();
         queued(r);
@@ -3637,16 +3919,16 @@ function buildCmd() {
       if (all()) {
         await api('/api/goals', { text });
         toast('Planning across your repos…');
-        ta.value = '';
+        clear();
       } else if (CMD.mode === 'ask') {
-        ta.value = '';
+        clear();
         askToggle(true);
         askSend(`About the "${CMD.repo}" project: ${text}`);
       } else {
         btn.textContent = `Reading ${CMD.repo}…`;
         const r = await api('/api/intake', { repo: CMD.repo, text });
         if (r.questions) pending = { repo: CMD.repo, text, qs: r.questions };
-        else (ta.value = ''), queued(r);
+        else (clear(), queued(r));
       }
       fit();
     } catch (x) {
@@ -3692,6 +3974,7 @@ function render(force) {
   lastSig = sig;
   $('#cmd').hidden = (view.name !== 'home' && view.name !== 'project') || !!S.hosted; // the hosted copy cannot plan goals
   CMD.paint?.();
+  restoreDrafts($('#cmd')); // the command box keeps its text across a reload
   // header
   const open = S.tasks.filter(isOpen).length;
   const blocked = S.tasks.filter((t) => t.status === 'blocked').length;
@@ -3720,9 +4003,9 @@ function render(force) {
   pill.tabIndex = 0;
   pill.title = !live ? 'Connection lost: click for causes and how to fix' : running ? 'Show the running tasks' : S.computer.paused && live ? 'Work is paused. Press Resume in the header to continue.' : 'Show recent activity';
   const b = [];
+  syncLost(); // while disconnected this is the full-screen notice; the thin banner is only for the other states
   if (!live) {
-    const since = lostAt ?? pageStart;
-    b.push(h('div', { class: 'bn' }, lastOkAt ? 'Lost connection to the runner ' : 'Cannot reach the runner (no connection since this page opened ', when(since), lastOkAt ? '. ' : '). ', 'Retrying automatically… ', h('button', { class: 'btn sm', type: 'button', title: 'Try to reach the runner now', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; b.textContent = 'Trying…'; const t = await retryConnection(); if (!t.ok) { b.disabled = false; relabel(b, 'Retry now'); toast(`Still no connection: ${t.msg}`, true); } else toast('Reconnected'); } }, 'Retry now'), ' ', h('button', { class: 'btn sm', type: 'button', onclick: showConnHelp, title: 'Possible causes, the restart command, and automatic retries' }, 'ⓘ Why? How to fix')));
+    if (lostHidden === (lostAt ?? pageStart)) b.push(h('div', { class: 'bn' }, lastOkAt ? 'Lost connection to the runner ' : 'Cannot reach the runner ', when(lostAt ?? pageStart), '. Retrying automatically… ', h('button', { class: 'btn sm', type: 'button', onclick: () => { lostHidden = null; syncLost(); } }, 'Show full screen notice')));
   }
   else if (S.hosted) b.push(h('div', { class: `bn${stalled ? ' warn' : ''}` }, 'Read-only copy of ', h('b', null, S.computer.name), ', updated ', when(S.pushedAt), '. ', stalled ? 'Autobots may be off or not publishing. ' : '', 'Make changes from the dashboard on the computer itself.'));
   else if (stalled) b.push(h('div', { class: 'bn' }, 'The runner loop has not ticked for over 30 s. It may be stuck: check the terminal running autobots.'));
@@ -3732,10 +4015,18 @@ function render(force) {
   if (!changed || dragging) return; // a drag in progress re-renders when it ends
   const root = $('#view');
   const y = scrollY;
+  // Rebuilding the view empties every text box in it. Remember what was being typed and where the cursor was.
+  const ae = document.activeElement;
+  const typing = root.contains(ae) && draftKey(ae) ? { key: draftKey(ae), from: ae.selectionStart, to: ae.selectionEnd } : null;
   // Keep keyboard focus on the same control across a rebuild, so ↑ ↓ on a project keep working.
   const fe = document.activeElement?.closest?.('.proj-row') && document.activeElement;
   const keep = fe && { name: fe.closest('.proj-row').dataset.name, title: fe.classList.contains('grip') ? null : fe.title };
   root.replaceChildren(VIEWS[view.name]());
+  restoreDrafts(root);
+  if (typing) {
+    const el = [...root.querySelectorAll('textarea, input[type=text]')].find((x) => draftKey(x) === typing.key);
+    if (el) { el.focus({ preventScroll: true }); try { el.setSelectionRange(typing.from, typing.to); } catch { /* not selectable */ } }
+  }
   scrollTo(0, y);
   if (keep) {
     const btn = keep.title && $(`.proj-row[data-name="${CSS.escape(keep.name)}"] [title="${CSS.escape(keep.title)}"]`);
