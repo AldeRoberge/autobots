@@ -996,6 +996,7 @@ const ENGINES = {
   lmlink: { icon: '🔗', name: 'LM Link', what: 'built-in agent on the 4090’s model, through Bionic and LM Link' },
   bionic: { icon: '🖥️', name: 'Bionic', what: 'built-in agent on this computer’s own model' },
   api: { icon: '🌐', name: 'Autobots agent', what: 'built-in agent on the model providers below' },
+  outside: { icon: '🤝', name: 'Fixed outside autobots', what: 'a fix from a copied prompt, found by its Autobots-Task line' },
 };
 const engineInfo = (id) => ENGINES[id] || { icon: '🛠️', name: id ? id[0].toUpperCase() + id.slice(1) : '?', what: 'custom command' };
 const engineName = (id) => engineInfo(id).name;
@@ -2611,6 +2612,9 @@ function fixPrompt(t) {
     if (last.detail) lines.push('', clip(last.detail));
   }
   lines.push('', 'Make the smallest change that fixes it, run the repository checks, and confirm the result before finishing.');
+  // The marker is how autobots learns the task is done, whichever AI or computer does the fix: it watches GitHub and git for it.
+  lines.push('', 'When you commit, end the commit message with this line, and put the same line in the pull request description if you open one, so autobots can tell this task is done:', 'Autobots-Task: ' + t.id);
+  if (!S.hosted) lines.push('', 'Optional, once it is committed and if you can reach ' + location.origin + ' from where you run, also report it (put the commit sha in place of <sha>):', 'curl -X POST -H "x-autobots: 1" "' + location.origin + '/api/tasks/' + t.id + '/done?commit=<sha>"', 'If that fails, skip it: the line in the commit is enough.');
   return lines.join('\n');
 }
 async function copyFixPrompt(t, btn) {
