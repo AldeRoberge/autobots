@@ -1,6 +1,6 @@
 # Running autobots in Docker
 
-🇬🇧 English · [🇫🇷 Français](docker.fr.md)
+🇬🇧 English · [🇫🇷 Français](docker.fr.md) · [All docs](README.md)
 
 autobots can run in a container on Windows, macOS and Linux. The image holds Node, git, the GitHub CLI and the `claude` and `codex` engines. Your repos are mounted from your computer, and everything autobots writes (state, logs, worktrees, sign-ins) lives in Docker volumes.
 

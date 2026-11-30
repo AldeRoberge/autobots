@@ -11,7 +11,7 @@ function busyBar() {
   clearTimeout(busyTimer);
   busyTimer = setTimeout(() => $('#busy')?.classList.toggle('on', inflight > 0), 150);
 }
-// Set when the page is the read-only copy on alderoberge.com/autobots (the Worker marks its API answers).
+// Set when the page is the hosted read-only copy (docs/hosting.md) (the Worker marks its API answers).
 export let hosted = false;
 /** Mark the page as the read-only hosted copy. */
 export function setHosted() { hosted = true; }

@@ -112,7 +112,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
   const summary = (): Summary => buildSummary({ name: cfg.name, tickAt: r.lastTickAt, startedAt: r.startedAt, paused: store.state.paused, tasks: store.state.tasks, repos: r.repos, machine: r.machine.get(), scouts: r.council.live() }, now());
   const view = makeView(r, summary, peers);
 
-  // ── the read-only copy at alderoberge.com/autobots (off unless publish.url and publish.token are set) ──
+  // ── the hosted read-only copy (docs/hosting.md) (off unless publish.url and publish.token are set) ──
   const publisher = startPublisher(cfg.publish, view, (msg) => r.log.add(msg.includes('could not') ? 'warn' : 'info', msg));
   if (publisher) r.log.add('info', `publishing a read-only copy to ${cfg.publish.url}`);
   const changed = () => {

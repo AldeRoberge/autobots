@@ -1,6 +1,6 @@
 # Faire tourner autobots dans Docker
 
-[🇬🇧 English](docker.md) · 🇫🇷 Français
+[🇬🇧 English](docker.md) · 🇫🇷 Français · [Toute la documentation](fr/README.md)
 
 autobots peut tourner dans un conteneur sous Windows, macOS et Linux. L'image contient Node, git, la CLI GitHub et les moteurs `claude` et `codex`. Vos dépôts sont montés depuis votre ordinateur, et tout ce qu'autobots écrit (état, journaux, worktrees, connexions) reste dans des volumes Docker.
 

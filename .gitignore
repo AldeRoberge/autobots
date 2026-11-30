@@ -9,6 +9,8 @@ data/
 worker/dist/
 worker/.dev.vars
 worker/wrangler.local.toml
+.DS_Store
+Thumbs.db
 
 # Optional bind-mounted data folder for the Docker setup (docs/docker.md)
 docker-data/
