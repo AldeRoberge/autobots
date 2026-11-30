@@ -62,7 +62,7 @@ export interface CommitDrafts {
   provider: string;
 }
 
-/** One commit message per project, each written from that project's own changes. Throws when nothing changed anywhere or every draft fails. */
+/** One commit message per project, each written from that project's own changes. Throws only when every project that has changes fails to draft. */
 export async function draftCommitMessages(reg: Registry, repos: Repo[], signal: AbortSignal): Promise<CommitDrafts> {
   const out: CommitDrafts = { messages: {}, clean: [], failed: {}, provider: '' };
   let next = 0;
@@ -87,9 +87,8 @@ export async function draftCommitMessages(reg: Registry, repos: Repo[], signal: 
     }
   };
   await Promise.all(Array.from({ length: Math.min(DRAFT_PARALLEL, repos.length) }, work));
-  const changed = repos.length - out.clean.length;
-  if (!changed) throw new Error('nothing has changed in the selected projects');
-  if (!Object.keys(out.messages).length) throw new Error(Object.values(out.failed)[0] ?? 'no message came back');
+  // Clean projects are an answer, not an error (the dialog asks about one project at a time); only a total failure throws.
+  if (Object.keys(out.failed).length && !Object.keys(out.messages).length) throw new Error(Object.values(out.failed)[0]!);
   return out;
 }
 

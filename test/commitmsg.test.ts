@@ -69,6 +69,23 @@ describe('draftCommitMessages', () => {
     }
   });
 
+  it('reports a clean project as clean, without asking a model or failing', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ab-cm-'));
+    try {
+      git(dir, 'init', '-b', 'main');
+      writeFileSync(join(dir, 'a.txt'), 'one\n');
+      git(dir, 'add', '.');
+      git(dir, 'commit', '-m', 'init');
+      const { reg, seen } = fakeRegistry('x');
+      const out = await draftCommitMessages(reg, [{ name: 'p', path: dir } as Repo], AbortSignal.timeout(5000));
+      assert.deepEqual(out.clean, ['p']);
+      assert.deepEqual(out.messages, {});
+      assert.equal(seen.length, 0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps going when one project cannot be drafted', async () => {
     const dirs = ['a', 'b'].map(() => mkdtempSync(join(tmpdir(), 'ab-cm-')));
     try {

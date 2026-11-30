@@ -651,7 +651,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const missing = names.filter((_, i) => !picked[i]);
         if (missing.length) throw new HttpError(404, 'no_project', `no project named "${missing[0]}"`);
         try {
-          return json(res, 200, await draftCommitMessages(r.registry, picked as Repo[], AbortSignal.timeout(120_000)));
+          return json(res, 200, await draftCommitMessages(r.registry, picked as Repo[], AbortSignal.timeout(60_000)));
         } catch (e) {
           throw new HttpError(502, 'draft_failed', `could not write the messages: ${oneLine(String((e as Error).message), 200)}`);
         }
