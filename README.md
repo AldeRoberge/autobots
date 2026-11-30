@@ -274,11 +274,11 @@ Search from a terminal with `node src/cli.ts search "retry backoff" [--repo <nam
 
 ## Engines
 
-An engine runs a task in a worktree. Order is `engines.order` (default `claude`, `codex`, `api`), overridable per repo with `repos.<name>.engines`. The first engine that is installed, not paused and has a key or tool runs the task.
+An engine runs a task in a worktree. Order is `engines.order` (default `claude`, `codex`, `antigravity`, `lmlink`, `bionic`, `api`), overridable per repo with `repos.<name>.engines`. The first engine that is installed, not paused and has a key or tool runs the task.
 
 - **`claude`**: runs `claude -p --permission-mode acceptEdits` with the prompt on stdin. A generated settings file (`<home>/claude-settings.json`) also lets it run the repo's own checks (`npm run`/`test`, `pytest`, `go test`, `cargo test`, `dotnet test`, read-only `git status/diff/log/show`). It can never `git add`, commit or push: autobots does that. If an engine's report says it created a file that is not in the change, the attempt fails as `verify-failed` ("the engine said it created X, but that file is not in the change") and is retried.
 - **`codex`**: runs `codex exec --sandbox workspace-write -` with the prompt on stdin.
-- **`antigravity`**: runs Google's Antigravity CLI, `agy --sandbox --dangerously-skip-permissions --print-timeout <timeout> -p <prompt>`. It is not in the default order: install `agy`, run it once to sign in, then add `"antigravity"` to `engines.order` (for example `["claude", "codex", "antigravity", "api"]`) or to `repos.<name>.engines`. Unlike `claude`, it has no command allowlist: every permission prompt is approved, inside `agy`'s terminal sandbox. autobots does not hand it MCP servers. Prompts over 30,000 characters have their middle cut, because it takes the prompt as an argument.
+- **`antigravity`**: runs Google's Antigravity CLI, `agy --sandbox --dangerously-skip-permissions --print-timeout <timeout> -p <prompt>`. It is in the default order, after `codex`, and is skipped until `agy` is installed (`scripts/install-harnesses.ps1 -Only antigravity` installs it from Google) and signed in (run `agy` once; it opens a browser). Remove it from `engines.order`, or leave it out of `repos.<name>.engines`, to keep it from running tasks. Unlike `claude`, it has no command allowlist: every permission prompt is approved, inside `agy`'s terminal sandbox. autobots does not hand it MCP servers. Prompts over 30,000 characters have their middle cut, because it takes the prompt as an argument.
 - **`api`**: the built-in agent over the provider registry. It has tools `list_dir`, `read_file`, `write_file`, `replace_in_file`, `run` (an allowlist of project commands, no pipes or chaining) and `finish`. Paths cannot leave the worktree, `.git` is off limits, and it stops after 60 steps.
 - **custom**: any command. Add it under `engines.custom`; it is appended to the order automatically.
 
@@ -372,7 +372,7 @@ Optional. Every field has a default; bad values fall back to the default. `data/
 | `mcpServers` | `{}` | extra MCP servers for `claude` and `codex`: `{ "name": { "command", "args", "env"? } }` |
 | `disabledProviders` | `[]` | provider ids to leave alone |
 | `publish` | `{ "url": "", "token": "", "minGapSeconds": 120 }` (or env `AUTOBOTS_PUBLISH_URL`, `AUTOBOTS_PUBLISH_TOKEN`) | push a read-only copy of the dashboard to the hosted Worker; see [Hosted copy](#hosted-copy-alderobergecomautobots) |
-| `engines` | `{ "order": ["claude","codex","bionic","api"], "custom": {} }` | engine order and custom engines; `bionic` runs only on the local model, `api` fails over across all providers |
+| `engines` | `{ "order": ["claude","codex","antigravity","lmlink","bionic","api"], "custom": {} }` | engine order and custom engines; `bionic` runs only on the local model, `api` fails over across all providers |
 | `scout.repoHours` | `6` | minimum hours between scout passes on one repo |
 | `scout.gapMin` | `10` | minimum minutes between any two scout passes |
 | `scout.maxPerDay` | `30` | scout tasks per rolling 24 hours; a safety cap: `0` stops new scout tasks, values above `500` are clamped |

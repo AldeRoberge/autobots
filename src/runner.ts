@@ -8,6 +8,7 @@ import { CodeIndex } from './codeindex.ts';
 import type { Config } from './config.ts';
 import { discoverRepos, readTaskFiles } from './discover.ts';
 import { buildEngines, type Engine } from './engines.ts';
+import { installable } from './installer.ts';
 import { gitRaw } from './git.ts';
 import { fixPrompt, runDeploy } from './deploy.ts';
 import { mergeDelivered, pendingDelivery } from './merge.ts';
@@ -519,7 +520,7 @@ export class Runner {
 
   /**
    * How much an engine may still spend: its accounts' usage windows and the monthly caps in limits.json.
-   * Only engines that cost money are capped (claude, codex, and any engine named in a cap); free engines are always "ok".
+   * Only engines that cost money are capped (claude, codex, antigravity, and any engine named in a cap); free engines are always "ok".
    */
   quota(engine: string): Quota {
     const accounts = this.accounts?.list() ?? [];
@@ -545,6 +546,8 @@ export class Runner {
       return {
         name: e.name,
         ready: !why && !held && !out,
+        /** The CLI is missing and autobots can install it for the user (no admin rights): the dashboard shows "Install now". */
+        installable: !!why && installable(e.command),
         reason: why ?? (held ? `paused: ${held.reason}` : out ? `paused: ${out.reason}` : null),
         holdUntil: held?.until ?? out?.until ?? null,
         fails: this.store.state.engineFails[e.name] ?? 0,

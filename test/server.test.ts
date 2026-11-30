@@ -209,10 +209,16 @@ describe('autobots server', () => {
 
     it('says why a project without a remote cannot pull', async () => {
       const r = await post(h.url, '/api/repos/git', { op: 'pull', repos: ['demo'] });
-      assert.equal(r.status, 200);
-      const j = (await r.json()) as Json;
-      assert.equal(j.results[0].ok, false);
-      assert.equal(j.results[0].detail, 'no remote');
+      assert.equal(r.status, 202);
+      assert.equal(((await r.json()) as Json).job.rows[0].name, 'demo');
+      let job: Json = null;
+      for (let i = 0; i < 100 && !job?.endedAt; i++) {
+        await new Promise((ok) => setTimeout(ok, 50));
+        job = ((await (await fetch(h.url + '/api/repos/git/job')).json()) as Json).job;
+      }
+      assert.ok(job.endedAt, 'the job finishes');
+      assert.equal(job.rows[0].state, 'failed');
+      assert.equal(job.rows[0].step, 'no remote');
     });
   });
 
@@ -577,6 +583,25 @@ describe('POST /api/ask (Ask AI)', () => {
       const events = (await res.text()).split('\n\n').filter(Boolean).map((f) => JSON.parse(f.replace(/^data: /, '')) as { type: string; message?: string });
       assert.deepEqual(events.map((e) => e.type), ['error', 'done']);
       assert.match(events[0]!.message!, /provider/);
+    } finally {
+      await teardown(h);
+    }
+  });
+});
+
+describe('POST /api/engines/install (Install now)', () => {
+  it('refuses unknown engines and engines it cannot install, and shows installable on the state', async () => {
+    const fake = { command: 'node', args: ['-e', ''] };
+    const h = await harness({ engines: { order: ['mine'], custom: { mine: fake } } });
+    try {
+      assert.equal((await post(h.url, '/api/engines/install', { engine: 'nope' })).status, 404);
+      // A ready engine (node is on PATH) and a custom command autobots does not know how to install: both refused.
+      assert.equal((await post(h.url, '/api/engines/install', { engine: 'mine' })).status, 409);
+      assert.equal((await post(h.url, '/api/engines/install', { engine: 'api' })).status, 409);
+      assert.equal((await post(h.url, '/api/engines/install', { engine: 'mine' }, { 'content-type': 'application/json' })).status, 403);
+      const s = await getState(h.url);
+      assert.equal(s.engines.find((e: Json) => e.name === 'mine').installable, false);
+      assert.deepEqual(s.installs, {});
     } finally {
       await teardown(h);
     }

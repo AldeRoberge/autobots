@@ -96,7 +96,9 @@ export interface CodeNote {
   text: string;
 }
 
-const SKIP_FILE = /(^|\/)(node_modules|dist|build|vendor|\.git|tests?|__tests__|fixtures?|testdata)\/|\.(test|spec)\.[a-z]+$|_test\.(go|py)$|\.(lock|min\.js|map|svg|png|jpg|md)$|package-lock\.json$|(^|\/)CHANGELOG/i;
+// Folders that hold other people's code (a Unity Assets/Plugins asset, vendored libs, dependency caches) or build output:
+// a TODO there is not the project's own.
+const SKIP_FILE = /(^|\/)(node_modules|dist|build|vendor|\.git|tests?|__tests__|fixtures?|testdata|plugins?|third[ _-]?party|externals?|extern|deps|dependencies|bower_components|site-packages|\.?venv|pods|carthage|obj|bin|target|library|temp|\.vs|\.gradle)\/|\.(test|spec)\.[a-z]+$|_test\.(go|py)$|\.(lock|min\.js|map|svg|png|jpg|md)$|package-lock\.json$|(^|\/)CHANGELOG/i;
 
 /** True when the line has a comment starting with TODO/FIXME/HACK/XXX outside any quoted string. */
 export function isNoteComment(line: string): boolean {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { antigravityArgs } from '../src/engines.ts';
+import { LOGIN_NEEDED, antigravityArgs } from '../src/engines.ts';
 import { classify } from '../src/providers/client.ts';
 
 test('antigravity gets the prompt as the value of -p and the run timeout', () => {
@@ -18,4 +18,10 @@ test('an unavailable model is a server error, so another model is tried; other 4
   const body = JSON.stringify({ error: { code: 'model_unavailable', message: "Model 'gpt-oss-120b' is currently unavailable." } });
   assert.equal(classify(400, body), 'server');
   assert.equal(classify(400, '{"error":{"message":"invalid tool schema"}}'), 'bad_request');
+});
+
+test('a CLI asking to sign in is recognised, but an agent talking about logins is not', () => {
+  assert.ok(LOGIN_NEEDED.test('Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=1.apps.googleusercontent.com'));
+  assert.ok(LOGIN_NEEDED.test('see https://accounts.google.com/o/oauth2/auth?client_id=abc'));
+  assert.ok(!LOGIN_NEEDED.test('I added a login page. Please log in to continue. Authentication is required for /admin.'));
 });

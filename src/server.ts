@@ -5,14 +5,16 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { join, normalize, sep } from 'node:path';
 import { askAssistant, type ChatTurn } from './assistant.ts';
 import { ask, codeHitsFor, codeTools, type AskEvent, type AskTurn } from './ask.ts';
-import { createGoal } from './brain.ts';
+import { createGoal, intakeTask, type IntakeAnswer } from './brain.ts';
 import { PROJECT_ROOT } from './config.ts';
-import { projectDetail, projectOp, projectStatus, type GitOp } from './projectstatus.ts';
+import { gitJobBusy, gitJobView, moveOrigin, projectDetail, projectOp, projectStatus, startGitJob, type GitOp } from './projectstatus.ts';
 import type { MachineStats } from './machine.ts';
 import type { Runner } from './runner.ts';
 import { STATS_CAP, summarizeStats } from './store.ts';
 import { estimateSpend } from './usage.ts';
 import { buildStats } from './stats.ts';
+import { buildHistory } from './providerhistory.ts';
+import { installBusy, installView, startInstall } from './installer.ts';
 import { branchesView } from './branches.ts';
 import { buildSpendReport, parseLimits, readLimits, writeLimits } from './spend.ts';
 import { stageAverages } from './progress.ts';
@@ -206,8 +208,12 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       manualOrder: !!store.state.repoOrder?.length,
       repos: r.repos.map((x) => ({ ranked: !!store.state.repoOrder?.includes(x.name), name: x.name, defaultBranch: x.defaultBranch, deliver: r.deliverFor(x), github: x.github, hasOrigin: x.hasOrigin, remote: x.remote, preview: !!cfg.repos[x.name]?.preview, deploy: !!x.deploy, open: store.state.tasks.filter((t) => t.repo === x.name && ['inbox', 'queued', 'running'].includes(t.status)).length, switches: r.projectSwitches(x.name), locked: lockedSwitches(x) })),
       engines: r.engineStatus(),
+      /** "Install now" jobs of this session, by engine name. */
+      installs: installView(),
       /** The Statistics tab: quality over 7-day windows, tokens per day, engines ranked. */
       charts: buildStats(store.state.tasks, store.state.providerStats, t0),
+      /** The Providers tab overview: per-provider reliability, speed and volume by day, last 30 days. */
+      providerHistory: buildHistory(store.state.providerDaily, t0),
       /** Subscription accounts behind the engines (Claude, Codex, Cursor, manual entries) and the monthly spend caps. */
       accounts: r.accounts?.list() ?? [],
       spend: buildSpendReport(r.accounts?.list() ?? [], readLimits(cfg.home), t0),
@@ -380,6 +386,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const v = await branchesView(repo, store.state.tasks, r.log.ring, limit);
         return json(res, 200, url.searchParams.get('since') === v.sig ? { sig: v.sig, same: true } : v);
       }
+      if (path === '/api/repos/git/job') return json(res, 200, { job: gitJobView(), now: now() });
       if (path === '/api/repos/status') {
         const list = await Promise.all(r.repos.map((x) => projectStatus(x)));
         return json(res, 200, { at: now(), repos: list });
@@ -432,6 +439,19 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const t = r.add({ repo: String(b.repo ?? ''), prompt: String(b.prompt ?? ''), priority: ([1, 2, 3].includes(prio) ? prio : 2) as 1 | 2 | 3, ...(b.engine ? { engine: String(b.engine) } : {}) });
         void r.tick();
         return json(res, 201, { id: t?.id });
+      }
+      if (path === '/api/intake') {
+        const repo = String(b.repo ?? '');
+        if (!r.repos.some((x) => x.name === repo)) throw new HttpError(404, 'not_found', `no project named "${repo}"`);
+        const answers = (Array.isArray(b.answers) ? b.answers : []).filter((x): x is IntakeAnswer => !!x && typeof x.q === 'string' && typeof x.a === 'string');
+        let out;
+        try {
+          out = await intakeTask(r, { repo, text: String(b.text ?? ''), answers, skip: b.skip === true }, AbortSignal.timeout(60_000));
+        } catch (e) {
+          throw new HttpError(400, 'bad_request', oneLine(String((e as Error).message), 200));
+        }
+        if ('id' in out) void r.tick();
+        return json(res, 'id' in out ? 201 : 200, out);
       }
       if (path === '/api/goals') {
         const g = createGoal(r, String(b.text ?? ''));
@@ -594,9 +614,27 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const picked = names.map((n) => r.repos.find((x) => x.name === n));
         const missing = names.filter((_, i) => !picked[i]);
         if (missing.length) throw new HttpError(404, 'no_project', `no project named "${missing[0]}"`);
-        const results: Awaited<ReturnType<typeof projectOp>>[] = [];
-        for (const repo of picked as Repo[]) results.push(await projectOp(repo, op, message));
-        return json(res, 200, { op, results });
+        if (gitJobBusy()) throw new HttpError(409, 'busy', 'a bulk operation is already running, wait for it to finish');
+        // Runs in the background: the table polls /api/repos/git/job to show each project's step, progress and time left.
+        return json(res, 202, { op, job: startGitJob(picked as Repo[], op, message) });
+      }
+      if (path === '/api/repos/origin') {
+        // Follow a repository that was moved to an organization or renamed: origin is pointed at its new address.
+        const repo = r.repos.find((x) => x.name === String(b.repo ?? ''));
+        if (!repo) throw new HttpError(404, 'no_project', `no project named "${String(b.repo ?? '')}"`);
+        if (gitJobBusy()) throw new HttpError(409, 'busy', 'a bulk operation is already running, wait for it to finish');
+        try {
+          const moved = await moveOrigin(repo);
+          r.log.add('info', `${repo.name}: origin now ${moved.to} (was ${moved.from})`);
+          await r.refresh();
+          // Optionally bring this clone's unpushed commits along: a plain push of the current branch, never forced.
+          // The move is already done if it fails (for example when the new repository is archived).
+          const pushed = b.push === true ? await projectOp(r.repos.find((x) => x.name === repo.name) ?? repo, 'push').catch((e) => ({ name: repo.name, ok: false, detail: (e as Error).message })) : null;
+          push();
+          return json(res, 200, { ...moved, ...(pushed ? { push: { ok: pushed.ok, detail: pushed.detail } } : {}) });
+        } catch (e) {
+          throw new HttpError(409, 'move_failed', (e as Error).message);
+        }
       }
       if (path === '/api/repos/switch') {
         const name = String(b.repo ?? '');
@@ -607,6 +645,23 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const switches = r.setProjectSwitch(name, key, b.on);
         push();
         return json(res, 200, { repo: name, switches });
+      }
+      if (path === '/api/engines/install') {
+        const name = String(b.engine ?? '');
+        const engine = r.engines.get(name);
+        if (!engine) throw new HttpError(404, 'no_engine', `no engine named "${name}"`);
+        if (!r.engineStatus().find((e) => e.name === name)?.installable) throw new HttpError(409, 'not_installable', process.platform === 'win32' ? `${name} is already installed, or autobots does not know how to install it` : 'Install now only works on Windows; install the tool yourself');
+        if (installBusy()) throw new HttpError(409, 'busy', 'another install is already running, wait for it to finish');
+        const job = startInstall(name, engine.command, (j) => {
+          if (j.state !== 'running') {
+            r.log.add(j.state === 'done' ? 'info' : 'warn', j.state === 'done' ? `${j.label} installed` : `${j.label} install failed: ${j.message}`);
+            // The engine is ready now: let waiting tasks start.
+            if (j.state === 'done') void r.tick();
+          }
+          push();
+        });
+        push();
+        return json(res, 202, { job });
       }
       if (path === '/api/orchestrate') {
         const { decisions, suggested } = await r.orchestrate();
