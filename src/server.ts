@@ -4,6 +4,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join, normalize, sep } from 'node:path';
 import { askAssistant, type ChatTurn } from './assistant.ts';
+import { ask, codeHitsFor, codeTools, type AskEvent, type AskTurn } from './ask.ts';
 import { createGoal } from './brain.ts';
 import { PROJECT_ROOT } from './config.ts';
 import { projectDetail, projectOp, projectStatus, type GitOp } from './projectstatus.ts';
@@ -508,6 +509,33 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
           const msg = String((e as Error).message);
           throw new HttpError(/^say what/.test(msg) ? 400 : 502, 'assistant_failed', /^say what/.test(msg) ? msg : `the assistant could not answer: ${oneLine(msg, 200)}`);
         }
+      }
+      if (path === '/api/ask') {
+        const turns = (Array.isArray(b.messages) ? b.messages : []).filter((x): x is AskTurn => !!x && (x.role === 'user' || x.role === 'assistant') && typeof x.content === 'string');
+        if (turns.at(-1)?.role !== 'user' || !turns.at(-1)!.content.trim()) throw new HttpError(400, 'bad_question', 'say what you want to ask');
+        const mode = b.mode === 'fast' ? 'fast' : 'smart';
+        const fanout = Math.min(5, Math.max(1, Number(b.fanout) || 3));
+        const pg = b.page && typeof b.page === 'object' ? (b.page as Record<string, unknown>) : {};
+        const page = Object.fromEntries((['view', 'project', 'task'] as const).filter((k) => typeof pg[k] === 'string' && pg[k]).map((k) => [k, oneLine(String(pg[k]), 120)]));
+        // Server-sent events over this POST: the page shows each answer the moment it lands.
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+        const ac = new AbortController();
+        res.on('close', () => ac.abort());
+        const emit = (e: AskEvent) => {
+          if (!res.writableEnded) res.write(`data: ${JSON.stringify(e)}\n\n`);
+        };
+        try {
+          await ask(
+            { registry: r.registry, runner: r, tools: codeTools(r), snapshot: view(), tasks: store.state.tasks, computer: cfg.name, codeHits: codeHitsFor(r) },
+            turns,
+            { mode, fanout, page, signal: AbortSignal.any([ac.signal, AbortSignal.timeout(150_000)]) },
+            emit,
+          );
+        } catch (e) {
+          emit({ type: 'error', message: oneLine(String((e as Error)?.message ?? e), 200) });
+          emit({ type: 'done', ms: 0 });
+        }
+        return res.end();
       }
       m = /^\/api\/tasks\/([^/]+)\/apply$/.exec(path);
       if (m) {

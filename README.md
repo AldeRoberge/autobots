@@ -67,6 +67,17 @@ A goal is one request for all repos. `POST /api/goals` (or `node src/cli.ts goal
 
 The API accepts the request. The bundled `ui/index.html` does not yet include a chat box, so for now use the CLI or the API.
 
+## Ask AI
+
+Press **✦ Ask AI** in the header (or the `A` key) to ask plain-English questions about your code, projects, tasks and computers. The panel docks on the right and the page makes room for it, so nothing is covered. Chats are kept in this browser (History); the hosted copy does not offer it.
+
+- **What it knows.** Each question is sent with what autobots knows that relates to it: code index hits for the question, the most relevant tasks (plus running and blocked ones), every computer and its agents, projects and their switches, providers, engines, recent goals, ideas and activity, and the view you are on.
+- **Tools.** The model can search and read code (`search_code`, `find_files`, `read_repo_file`), list tasks and read one with its log (`list_tasks`, `get_task`), calculate exactly (`calculate`, no `eval`), search the web (`web_search`: Brave when `BRAVE_API_KEY` is set, DuckDuckGo otherwise) and read public pages (`read_web_page`, never this computer or its local network), and point at things on your screen (`highlight_ui`: opens a view, project or task and outlines the text it names).
+- **Several models at once.** The question goes to the first three usable providers in priority order. **Smart** (default) shows the first answer as soon as it lands, waits up to 15 s for the others, then has the fastest model merge them; every model's own answer stays one click away. **Fast** stops at the first answer.
+- `POST /api/ask` with `{ "messages": [...], "mode": "smart" | "fast", "fanout": 1-5, "page": { "view": "..." } }` answers with server-sent events (`plan`, `step`, `answer`, `fail`, `merging`, `merged`, `error`, `done`).
+
+The task panel has its own **Ask AI about this task** section, in the panel's flow above the request. It explains a blocked task as soon as you open it, asks three providers at once and uses the first answer, shows how long it has been thinking with a Stop button, and gives up with a clear message after 75 s.
+
 ## Agents and orchestrators
 
 Each computer running autobots is an **orchestrator**: its runner hands tasks to **agents** (a coding engine working on one task, in that task's own worktree and `autobots/<taskId>` branch) and, while a scouting pass runs, to scout agents. Every orchestrator reports up to you in its `/api/summary`: each agent's project, engine, branch, the default branch it lands on, the stage it is in and how long it has run, plus what is blocked on you and what finished in the last 24 hours. Computers you add on the **Computers** tab share that summary, so one dashboard (and the hosted copy at alderoberge.com/autobots, which only the publishing computer pushes) shows the whole team.
