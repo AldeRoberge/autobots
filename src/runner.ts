@@ -537,6 +537,8 @@ export class Runner {
   /** What each engine can do right now, for the UI. */
   engineStatus() {
     const hold = this.store.state.engineHold;
+    // An engine no order names never gets a task, however ready it is (antigravity is off until you add it).
+    const used = new Set([...this.cfg.engines.order, ...Object.keys(this.cfg.engines.custom), ...this.repos.flatMap((r) => r.engines ?? [])]);
     return [...this.engines.values()].map((e) => {
       const why = e.unavailable();
       const h = hold[e.name];
@@ -552,6 +554,7 @@ export class Runner {
         holdUntil: held?.until ?? out?.until ?? null,
         fails: this.store.state.engineFails[e.name] ?? 0,
         quota: q,
+        inOrder: used.has(e.name),
       };
     });
   }

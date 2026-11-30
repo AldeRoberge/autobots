@@ -141,6 +141,14 @@ export function antigravityArgs(prompt: string, timeoutMs: number): string[] {
   return ['--sandbox', '--dangerously-skip-permissions', '--print-timeout', `${Math.ceil(timeoutMs / 1000)}s`, '-p', p];
 }
 
+/**
+ * A short failed run whose output says the CLI is signed out. A fallback for when the pre-run probe could not tell and no login page
+ * was seen: only a short failed run counts, so a long run whose output merely mentions authentication is not mistaken for it.
+ */
+export function signedOutRun(ok: boolean, out: string): boolean {
+  return !ok && out.length < 4000 && /authentication required|not (signed|logged) in|please (sign|log) in/i.test(out);
+}
+
 /** `argv` as a function gets the run, for tools that take the prompt as an argument (`stdin: false`). */
 function cliEngine(name: string, command: string, argv: string[] | ((ctx: RunCtx) => string[]), stdin = true, extraDirs: string[] = [], authProbe?: string[]): Engine {
   // `extraDirs` are where the tool's own installer puts it, so a runner started before it was added to PATH still finds it.
@@ -181,6 +189,11 @@ function cliEngine(name: string, command: string, argv: string[] | ((ctx: RunCtx
       const r = await run(exe, args, { cwd: ctx.cwd, input: stdin ? ctx.prompt : '', timeoutMs: ctx.timeoutMs, signal: AbortSignal.any([ctx.signal, stop.signal]), onData });
       if (login && !ctx.signal.aborted) return { ok: false, out: r.out, loginNeeded: true, limitUntil: Date.now() + LOGIN_HOLD_MS };
       const ok = r.code === 0 && !r.timedOut && !r.aborted;
+      // The probe passed (or could not tell) yet the run failed saying it is signed out: pause the engine like any other signed-out CLI.
+      if (authProbe && !r.timedOut && !r.aborted && signedOutRun(ok, r.out)) {
+        signedInAt = 0;
+        return { ok: false, out: r.out, loginNeeded: true, limitUntil: Date.now() + LOGIN_HOLD_MS };
+      }
       const limited = !ok && LIMIT.test(tail(r.out, 4000));
       return { ok, out: r.out, timedOut: r.timedOut, aborted: r.aborted, ...(limited ? { limitUntil: Date.now() + 30 * 60_000 } : {}) };
     },
