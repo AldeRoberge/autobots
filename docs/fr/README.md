@@ -19,6 +19,8 @@ autobots est un programme que vous laissez tourner. Vous lui dites ce que vous v
 | **[Configuration](../configuration.md)** | Chaque clé de `data/config.json`, les réglages par projet, les variables d'environnement. |
 | **[Engines and providers](../engines-and-providers.md)** | Les outils de code (Claude Code, Codex, Antigravity, l'agent intégré), les fournisseurs de modèles, les clés, les limites et les plafonds de dépenses. |
 | **[Multiple computers and running 24/7](../multiple-computers.md)** | Un tableau de bord pour plusieurs ordinateurs, et lancer autobots au démarrage. |
+| **[Hosting](../hosting.md)** | Publier une copie en lecture seule du tableau de bord sur le web, avec un Worker Cloudflare et une connexion Google. |
+| **[Reference](../reference.md)** | Tout sur une seule longue page : chaque fonction, onglet, interrupteur et route. |
 | **[CLI and HTTP API](../cli-and-api.md)** | Toutes les commandes et toutes les routes. |
 | **[Troubleshooting](../troubleshooting.md)** | Ce que veut dire une erreur et comment la corriger. |
 | **[Development](../development.md)** | Pour contribuer : installation en une commande, organisation du code, tests et CI. |

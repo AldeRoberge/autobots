@@ -48,7 +48,7 @@ Peers are read every 5 seconds through `GET /api/summary`. Their tasks are not c
 
 With `host` set to `0.0.0.0`, open `http://<computer address>:4790` from a phone or another computer on the same network. The first visit asks for the token once and remembers it in a cookie for a year. On a phone, the sections move to a tab bar at the bottom.
 
-> Do not expose the port to the internet. The token is the only lock, and the connection is plain HTTP. To see your dashboards from anywhere, publish a read-only copy instead (see the hosting guide, `docs/hosting.md`), or reach your network through a VPN such as Tailscale or WireGuard.
+> Do not expose the port to the internet. The token is the only lock, and the connection is plain HTTP. To see your dashboards from anywhere, publish a read-only copy instead (see [Hosting](hosting.md)), or reach your network through a VPN such as Tailscale or WireGuard.
 
 ## Running 24/7
 
