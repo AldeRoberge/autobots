@@ -310,6 +310,9 @@ const pageStart = Date.now();
 let lostAt = null; // when the event stream last dropped (null while connected)
 let lastOkAt = 0; // last time a state update arrived
 const openKeys = new Set();
+/** "Needs you to <action>" for a blocked task or report, with the reason under it; older runners send only a note. */
+const askLine = (x) => (x.ask ? `Needs you to ${x.ask.to}` : 'Needs you');
+const askWhy = (x) => x.ask?.why || x.note;
 const STATUS = { inbox: 'Inbox', queued: 'Queued', running: 'Running', delivered: 'Delivered', blocked: 'Blocked', cancelled: 'Cancelled', planning: 'Planning', active: 'In progress', done: 'Done', attention: 'Needs you', failed: 'Failed', skipped: 'Skipped', error: 'Error' };
 const badge = (s) => h('span', { class: `st s-${s}` }, ico(s, s === 'running' || s === 'planning' ? 'spin' : '', 12), STATUS[s] || s);
 const task = (id) => S.tasks.find((t) => t.id === id);
@@ -368,7 +371,7 @@ function taskRow(t, onClick = true) {
   if (t.status === 'running' && a) meta.push(h('span', null, `attempt ${a.n} · `, when(a.startedAt, 'elapsed')));
   else if (t.attempts.length) meta.push(h('span', null, `${t.attempts.length} attempt${t.attempts.length > 1 ? 's' : ''}`));
   const gone = S?.repos && ['inbox', 'queued', 'blocked'].includes(t.status) && !S.repos.some((r) => r.name === t.repo);
-  const line = gone ? 'Project not found on disk or ignored. This task will be cancelled.' : t.status === 'running' ? t.phase : t.note || t.phase || a?.reason;
+  const line = gone ? 'Project not found on disk or ignored. This task will be cancelled.' : t.status === 'running' ? t.phase : t.status === 'blocked' && t.ask ? `${askLine(t)}. ${t.ask.why}` : t.note || t.phase || a?.reason;
   return h(
     'div',
     { class: `row${onClick ? ' click' : ''}`, 'data-task': t.id, onclick: onClick ? () => openTask(t.id) : null },
@@ -402,7 +405,7 @@ function goalCard(g) {
   const items = g.items.map((it) => {
     const t = it.taskId ? task(it.taskId) : null;
     const st = it.state === 'task' ? t?.status || 'queued' : it.state;
-    const text = t ? t.note || t.phase || t.attempts.at(-1)?.reason || it.reason : it.reason;
+    const text = t ? (t.status === 'blocked' && t.ask ? askLine(t) : null) || t.note || t.phase || t.attempts.at(-1)?.reason || it.reason : it.reason;
     return h(
       'li',
       { class: t ? 'click' : '', onclick: t ? () => openTask(t.id) : null },
@@ -2056,13 +2059,13 @@ const REPORT = { delivered: ['delivered', 's-delivered'], merged: ['merged', 's-
 function reportRow(x, c) {
   const local = c?.self || S.hosted ? task(x.id) : null;
   const [icon, cls] = REPORT[x.status] || ['queued', 'muted'];
-  const how = x.status === 'merged' ? 'Merged' : x.how === 'pr' ? 'PR opened' : x.how === 'branch' ? 'Left on a branch' : x.status === 'blocked' ? 'Needs you' : STATUS[x.status] || x.status;
+  const how = x.status === 'merged' ? 'Merged' : x.how === 'pr' ? 'PR opened' : x.how === 'branch' ? 'Left on a branch' : x.status === 'blocked' ? askLine(x) : STATUS[x.status] || x.status;
   return h('div', { class: `report${local ? ' click' : ''}`, onclick: local ? () => openTask(x.id) : null },
     h('span', { class: cls }, ico(icon, '', 14)),
     h('div', { class: 'grow' },
       h('div', { class: 'title sm' }, repoTag(x.repo), ' ', x.title),
       h('div', { class: 'meta' }, h('span', { class: cls }, how), ' · ', when(x.at), x.branch && x.status !== 'merged' ? [' · ', branchChip(x.branch)] : null, x.prUrl ? [' · ', h('a', { href: x.prUrl, target: '_blank', rel: 'noreferrer', onclick: (e) => e.stopPropagation() }, 'pull request')] : null),
-      x.note && x.status === 'blocked' ? h('div', { class: 'meta row-note s-blocked' }, x.note) : null));
+      x.status === 'blocked' && askWhy(x) ? h('div', { class: 'meta row-note' }, askWhy(x)) : null));
 }
 
 /** One line an orchestrator would say to you about its computer. */
@@ -2330,7 +2333,7 @@ function renderDrawer() {
   el.replaceChildren(
     h('div', { class: 'dh' }, h('div', { class: 'dtags' }, taskBadge(t), repoTag(t.repo), h('span', { class: 'label' }, t.source), h('span', { class: 'mono muted' }, t.id), copyBtn(() => t.id), h('span', { class: 'grow' }), h('button', { class: 'btn sm icon', onclick: closeDrawer, 'aria-label': 'Close' }, '✕')), h('div', { class: 'title', style: 'font-size:16px;margin-top:8px' }, t.title), last?.branch || t.status === 'running' ? h('div', { class: 'meta agent-m', style: 'margin-top:6px' }, branchChip(last?.branch || `autobots/${t.id}`), h('span', { class: 'muted' }, '→ ', S.repos?.find((r) => r.name === t.repo)?.defaultBranch || 'main')) : null, h('div', { class: 'dact' }, acts), t.phase && t.status === 'running' ? h('div', { class: 'shimmer' }) : null, t.phase ? h('div', { class: 'meta' }, t.phase) : null),
     h('div', { class: 'db' },
-      t.note ? h('div', { class: (t.status === 'blocked' ? 's-blocked' : 'muted') + ' dnote' }, t.note) : null,
+      t.status === 'blocked' && t.ask ? h('div', { class: 's-blocked dnote' }, h('b', null, askLine(t)), h('div', { class: 'muted' }, t.ask.why)) : t.note ? h('div', { class: (t.status === 'blocked' ? 's-blocked' : 'muted') + ' dnote' }, t.note) : null,
       t.evidence?.length ? [h('h3', null, 'Screenshot'), t.evidence.map((f) => h('a', { href: `evidence/${f}`, target: '_blank' }, h('img', { class: 'shot', src: `evidence/${f}`, alt: 'Result screenshot' })))] : null,
       t.merged ? h('div', { class: 's-delivered' }, `Merged to ${t.merged.branch} · ${t.merged.commit.slice(0, 7)} · `, when(t.merged.at)) : null,
       t.deploy ? deploySection(t.deploy) : null,
