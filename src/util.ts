@@ -7,6 +7,8 @@ import type { ProjectSwitch, State } from './types.ts';
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export const now = () => Date.now();
+/** One day in milliseconds. */
+export const DAY = 86_400_000;
 export const newId = () => randomBytes(4).toString('hex');
 export const hash = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 10);
 export const tail = (s: string, n: number) => (s.length > n ? '…' + s.slice(-n) : s);
