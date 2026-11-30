@@ -49,6 +49,34 @@ The engine's work is staged by explicit path (`git ls-files --modified --deleted
 
 A failed attempt is retried with the failure details in the prompt, up to `maxAttempts`. When the repo's checks are still failing after that, the task gets exactly one recovery attempt before it is blocked: the prompt names the failing check, includes its output, says whether the failure was caused by the change, and asks for the smallest change that makes it pass without deleting, skipping or loosening tests. A manual retry starts a new round with its own recovery attempt. Outcomes: `delivered`, `no-change`, `verify-failed`, `engine-error`, `conflict`, `interrupted`, `cancelled`. Task statuses: `inbox`, `queued`, `running`, `delivered`, `blocked`, `cancelled`.
 
+## Fixes made outside autobots
+
+When a task is blocked, **Copy prompt** in its drawer gives you a prompt to paste into any AI (Claude Code, Codex, a chat window on another computer). That prompt asks the AI to end its commit message, and its pull request description, with:
+
+```
+Autobots-Task: <task id>
+```
+
+Every 5 minutes autobots looks for that line in the repos that have open tasks (blocked, queued, inbox, or cancelled in the last 30 days), wherever it landed:
+
+- **On the default branch** (pushed straight to main, or a pull request merged on GitHub): the fix is in.
+- **In a pull request on GitHub**, open or merged, by its description or title (needs `gh`).
+- **On any other branch**, local or pushed, not merged yet. Its own `autobots/<id>` branches and unpushed commits on your default branch are skipped.
+
+For each fix it finds, it runs the repo's checks on that commit in a throwaway worktree, comparing failures with the commit the fix sits on, exactly like its own attempts. The result is recorded on the task as an attempt by "Fixed outside autobots":
+
+- Checks pass on a merged fix: the task is delivered and marked merged by you (and deployed, if the repo deploys).
+- Checks pass on a pull request or branch: the task is delivered there, and **Merge to main** merges it as usual. Once it is merged anywhere else, the next scan marks it merged without checking again.
+- Checks fail: the task stays where it was with the failure in its note and timeline, so the next **Copy prompt** includes it. This attempt does not use up autobots' own attempts. A newer commit with the marker is checked again.
+
+The AI can also report straight away instead of waiting for the next scan, if it can reach the runner (the copied prompt includes this line when it was copied from the runner's own dashboard):
+
+```sh
+curl -X POST -H "x-autobots: 1" "http://127.0.0.1:4790/api/tasks/<task id>/done?commit=<sha>"
+```
+
+`POST /api/tasks/:id/done` (body or query: `commit`, `note`) looks for the fix now. `commit` is used when no commit carries the marker. It answers 202 at once; the result shows on the task. Set `"outsideFixes": false` in `data/config.json` to turn the scan off.
+
 ## Safety rules
 
 - **Your checkout is never touched.** Work happens in a separate worktree. autobots fetches from `origin`, adds and removes its own `autobots/<id>` branches, and never changes your working tree.

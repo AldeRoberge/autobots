@@ -66,6 +66,11 @@ export interface Config {
   codeIndex: boolean;
   /** Every 30 minutes, cancel vague, duplicate and stale auto-found tasks and suggest tasks from TODO/FIXME notes. */
   orchestrator: boolean;
+  /**
+   * Watch for fixes made outside autobots (a copied prompt pasted into another AI): commits and pull requests that carry
+   * `Autobots-Task: <id>` are checked and close their task. Every 5 minutes, only for repos with open tasks.
+   */
+  outsideFixes: boolean;
   /** Extra MCP servers (name → how to start it) handed to the claude and codex engines. */
   mcpServers: Record<string, McpServerConfig>;
   /** Push a read-only copy of the dashboard to the hosted Worker (alderoberge.com/autobots). Empty url = off. */
@@ -120,6 +125,7 @@ export function defaults(home: string): Config {
     repos: {},
     codeIndex: true,
     orchestrator: true,
+    outsideFixes: true,
     mcpServers: {},
     publish: { url: process.env.AUTOBOTS_PUBLISH_URL ?? '', token: process.env.AUTOBOTS_PUBLISH_TOKEN ?? '', minGapMs: 2 * 60_000 },
   };
@@ -173,6 +179,7 @@ export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT
     repos: m.repos ?? {},
     codeIndex: m.codeIndex ?? base.codeIndex,
     orchestrator: typeof m.orchestrator === 'boolean' ? m.orchestrator : base.orchestrator,
+    outsideFixes: typeof m.outsideFixes === 'boolean' ? m.outsideFixes : base.outsideFixes,
     publish: {
       url: (typeof m.publish?.url === 'string' && m.publish.url ? m.publish.url : base.publish.url).replace(/\/+$/, ''),
       token: typeof m.publish?.token === 'string' && m.publish.token ? m.publish.token : base.publish.token,

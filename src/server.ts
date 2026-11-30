@@ -465,6 +465,20 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         push();
         return json(res, 202, { ok: true });
       }
+      // An AI (or you) fixed the task outside autobots, from a copied prompt. Look for the commit or pull request carrying
+      // "Autobots-Task: <id>" now, run the repo's checks on it and close the task. Answers at once; the result arrives with the state.
+      m = /^\/api\/tasks\/([^/]+)\/done$/.exec(path);
+      if (m) {
+        const t = need(m[1]!);
+        if (t.status === 'running') throw new HttpError(409, 'running', 'autobots is working on this task right now; report it again once that attempt ends');
+        // The commit may come in the body or the query string (?commit=<sha>), which is easier to type in any shell.
+        const given = String(b.commit ?? url.searchParams.get('commit') ?? '').trim();
+        const commit = /^[\w./-]{4,200}$/.test(given) && !given.startsWith('-') ? given : undefined;
+        const note = String(b.note ?? url.searchParams.get('note') ?? '').trim();
+        void r.reportDone(t, { ...(commit ? { commit } : {}), ...(note ? { note } : {}) }).then(() => push());
+        push();
+        return json(res, 202, { ok: true, task: t.id, message: `autobots is looking for the fix of "${t.title}" and will run the repo's checks on it` });
+      }
       m = /^\/api\/ideas\/([^/]+)\/(veto|restore)$/.exec(path);
       if (m) {
         const idea = store.state.ideas.find((i) => i.id === m![1]);

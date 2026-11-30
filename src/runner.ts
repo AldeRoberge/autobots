@@ -12,11 +12,12 @@ import { gitRaw } from './git.ts';
 import { fixPrompt, runDeploy } from './deploy.ts';
 import { mergeDelivered, pendingDelivery } from './merge.ts';
 import { Machine } from './machine.ts';
+import { checkOutsideFix, describeFix, findOutsideFixes, fixFromCommit } from './outside.ts';
 import { findCodeNotes, proposeFromNotes, triage, type Decision } from './orchestrator.ts';
 import { enterPhase, finishSteps, planSteps } from './progress.ts';
 import { Registry } from './providers/registry.ts';
 import type { Log, Store } from './store.ts';
-import type { Deliver, Deploy, DeployConfig, Idea, ProjectSwitch, Repo, Source, Task } from './types.ts';
+import type { Attempt, Deliver, Deploy, DeployConfig, Idea, OutsideFix, ProjectSwitch, Repo, Source, Task } from './types.ts';
 import { PROJECT_SWITCHES, hash, newId, now, oneLine, projectOn, repoRank, sortByOrder } from './util.ts';
 import { unlinkModules } from './verify.ts';
 import { budgetFor, buildSpendReport, nextMonthUtc, readLimits } from './spend.ts';
@@ -39,6 +40,8 @@ export interface NewTask {
 }
 
 const MIN = 60_000;
+/** The engine name on attempts that record a fix made outside autobots (a copied prompt pasted into another AI). */
+export const OUTSIDE = 'outside';
 /** Note on a task cancelled because its repo is no longer found under the roots. */
 export const REPO_DELETED = 'Cancelled: this project is no longer on disk';
 /** Note on a task cancelled because its repo is set to `ignore` in the config. */
@@ -54,6 +57,13 @@ export class Runner {
   readonly deploying = new Map<string, { ac: AbortController; done: Promise<void>; task: string }>();
   /** Tasks being merged by hand right now. */
   readonly merging = new Set<string>();
+  /** Tasks whose outside fix is being checked right now: they are not started meanwhile. */
+  readonly checkingOutside = new Set<string>();
+  /** Outside-fix scans run one at a time, in order. */
+  private outsideChain: Promise<unknown> = Promise.resolve();
+  private readonly outsideAc = new AbortController();
+  /** The first scan waits one interval after start, so a restart does not fetch every repo at once. */
+  lastOutsideAt = now();
   /** Running tasks stopped by a veto that was undone before they finished stopping: queued again once they stop. */
   private readonly requeueOnStop = new Set<string>();
   /** How often deploys poll gh and health URLs (tests shorten it). */
@@ -146,8 +156,10 @@ export class Runner {
     this.indexAc.abort();
     for (const r of this.running.values()) r.ac.abort('shutdown');
     for (const d of this.deploying.values()) d.ac.abort('shutdown');
+    this.outsideAc.abort('shutdown');
     await Promise.all([...this.running.values(), ...this.deploying.values()].map((r) => r.done));
     await this.orchestrating;
+    await this.outsideChain;
     this.store.flush();
     this.index?.close();
     this.index = null;
@@ -617,6 +629,10 @@ export class Runner {
         }
       }
       this.deployTick();
+      if (this.cfg.outsideFixes && now() - this.lastOutsideAt > 5 * MIN) {
+        this.lastOutsideAt = now();
+        void this.scanOutside();
+      }
       if (this.store.state.paused) return;
       // Not while paused: nothing would run the tasks it keeps or suggests, and it reads every repo.
       if (this.cfg.orchestrator && this.lastScanAt && !this.orchestrating && now() - this.lastOrchestrateAt > 30 * MIN) {
@@ -635,6 +651,7 @@ export class Runner {
           this.closeOrphans();
           continue;
         }
+        if (this.checkingOutside.has(t.id)) continue;
         if (!this.projectOn(repo.name, 'run')) {
           if (t.phase !== PROJECT_PAUSED) this.set(t, (x) => (x.phase = PROJECT_PAUSED));
           continue;
@@ -753,6 +770,158 @@ export class Runner {
     if (t.deploy && (t.deploy.state === 'pending' || t.deploy.state === 'running')) throw new Error('this task is already deploying');
     this.set(t, (x) => void (x.deploy = { state: 'pending', commit: x.merged!.commit, queuedAt: now() }));
     void this.tick();
+  }
+
+  // ───────────── fixes made outside autobots ─────────────
+  // A copied prompt asks whichever AI fixes the task to put `Autobots-Task: <id>` in its commit message and pull
+  // request. These find that marker on GitHub and in git, run the repo's checks on the fix, and close the task.
+
+  /** Tasks that a fix made outside autobots could close: open ones, recently cancelled ones, and outside fixes not merged yet. */
+  outsideCandidates(): Task[] {
+    const recent = now() - 30 * 24 * 60 * MIN;
+    return this.store.state.tasks.filter((t) => {
+      if (this.running.has(t.id) || this.merging.has(t.id) || this.checkingOutside.has(t.id)) return false;
+      if (t.status === 'blocked' || t.status === 'queued' || t.status === 'inbox') return true;
+      if (t.status === 'cancelled') return t.updated > recent;
+      return t.status === 'delivered' && !t.merged && t.attempts.at(-1)?.engine === OUTSIDE;
+    });
+  }
+
+  /**
+   * Look for outside fixes, one scan at a time: of every candidate task, or of one task (when it was reported done).
+   * `commit` is a commit the report named, used when no commit or pull request carries the marker.
+   * Resolves with what was found for `only`, or null.
+   */
+  scanOutside(only?: Task, commit?: string): Promise<OutsideFix | null> {
+    const p = this.outsideChain.then(() => this.outsideScan(only, commit)).catch((e) => {
+      this.log.add('warn', `looking for outside fixes failed: ${oneLine(String((e as Error)?.message ?? e), 160)}`);
+      return null;
+    });
+    this.outsideChain = p;
+    return p;
+  }
+
+  private async outsideScan(only?: Task, commit?: string): Promise<OutsideFix | null> {
+    const tasks = only ? [only] : this.outsideCandidates();
+    const byRepo = new Map<string, Task[]>();
+    for (const t of tasks) byRepo.set(t.repo, [...(byRepo.get(t.repo) ?? []), t]);
+    let mine: OutsideFix | null = null;
+    for (const [name, ts] of byRepo) {
+      if (this.stopping) break;
+      const repo = this.repos.find((r) => r.name === name);
+      if (!repo) continue;
+      const since = Math.min(...ts.map((t) => t.created)) - 24 * 60 * MIN;
+      const found = await findOutsideFixes(repo, ts.map((t) => t.id), since);
+      if (only && commit && !found.has(only.id.toLowerCase())) {
+        const f = await fixFromCommit(repo, commit);
+        if (f) found.set(only.id.toLowerCase(), f);
+      }
+      for (const t of ts) {
+        const f = found.get(t.id.toLowerCase());
+        if (!f || this.stopping) continue;
+        if (t === only) mine = f;
+        await this.takeOutsideFix(t, repo, f);
+      }
+    }
+    return mine;
+  }
+
+  /** Check an outside fix and record it on its task: delivered when the checks pass, otherwise noted on the task. */
+  private async takeOutsideFix(t: Task, repo: Repo, f: OutsideFix) {
+    const seen = t.outside;
+    if (seen && seen.commit === f.commit && seen.kind === f.kind) return; // already checked this one
+    if (this.running.has(t.id) || this.merging.has(t.id) || this.checkingOutside.has(t.id)) return;
+    const where = describeFix(f, repo.defaultBranch);
+
+    // A pull request or branch that already passed and has now been merged: the merge is all that is new.
+    if (t.status === 'delivered' && f.kind === 'merged' && seen?.ok) {
+      const how = `fixed outside autobots: ${where}`;
+      this.set(t, (x) => {
+        x.outside = { ...f, at: now(), ok: true };
+        x.note = how;
+        x.merged = { commit: f.commit, at: now(), branch: repo.defaultBranch, by: 'you', how };
+        if (repo.deploy) x.deploy = { state: 'pending', commit: f.commit, queuedAt: now() };
+      });
+      this.log.add('ok', `${how}: ${t.title}`, t.id);
+      return;
+    }
+
+    this.checkingOutside.add(t.id);
+    const startedAt = now();
+    const logFile = join(this.cfg.home, 'runs', `${t.id}-outside.log`);
+    try {
+      this.log.add('info', `found a fix made outside autobots (${where}); running the checks on it: ${t.title}`, t.id);
+      const c = await this.lock(repo.name)(() =>
+        checkOutsideFix({
+          home: this.cfg.home,
+          repo,
+          id: t.id,
+          fix: f,
+          timeoutMs: this.cfg.verifyTimeoutMs,
+          signal: this.outsideAc.signal,
+          phase: (p) => this.set(t, (x) => void (x.phase = p)),
+          log: (s) => appendLog(logFile, s),
+        }),
+      );
+      if (this.stopping) return this.set(t, (x) => void delete x.phase);
+      const ok = c.verified !== false;
+      const v = c.checked;
+      const known = v?.known ?? [];
+      const reason = ok
+        ? `fixed outside autobots: ${where}${c.verified === null ? ' (this repo has no checks to run)' : known.length ? ` (checks pass apart from failures ${repo.defaultBranch} already had: ${known.join('; ')})` : ', and the checks pass'}`
+        : `a fix was made outside autobots (${where}), but ${c.error ? 'its checks could not run' : "the repo's checks fail on it"}`;
+      this.set(t, (x) => {
+        delete x.phase;
+        const a: Attempt = {
+          n: x.attempts.length + 1,
+          engine: OUTSIDE,
+          startedAt,
+          endedAt: now(),
+          outcome: ok ? 'delivered' : 'verify-failed',
+          reason,
+          commit: f.commit,
+          verified: c.verified,
+          ...(f.kind === 'merged' ? { delivered: 'merge' as const } : ok ? { delivered: f.kind === 'pr' ? ('pr' as const) : ('branch' as const) } : {}),
+          ...(f.branch ? { branch: f.branch } : {}),
+          ...(f.prUrl ? { prUrl: f.prUrl } : {}),
+          ...(c.error || v?.failure ? { detail: c.error ?? v!.failure } : {}),
+          ...(v?.failed ? { failedCheck: v.failed } : {}),
+          ...(v?.preexisting != null ? { preexisting: v.preexisting } : {}),
+          ...(known.length ? { known } : {}),
+          ...(v?.flaky.length ? { flaky: v.flaky } : {}),
+        };
+        x.attempts.push(a);
+        x.outside = { ...f, at: now(), ok };
+        x.note = reason;
+        if (ok) {
+          x.status = 'delivered';
+          delete x.retryAt;
+          if (f.kind === 'merged') {
+            x.merged = { commit: f.commit, at: now(), branch: repo.defaultBranch, by: 'you', how: reason };
+            if (repo.deploy) x.deploy = { state: 'pending', commit: f.commit, queuedAt: now() };
+          }
+        } else {
+          if (x.status === 'delivered') x.status = 'blocked';
+          // Someone else's attempt does not use up autobots' own attempts at the task.
+          if (x.status !== 'blocked') x.epoch = x.attempts.length;
+        }
+      });
+      this.log.add(ok ? 'ok' : 'warn', `${reason}: ${t.title}`, t.id);
+    } finally {
+      this.checkingOutside.delete(t.id);
+    }
+  }
+
+  /**
+   * Someone (or the AI that did the work) says a task is done. Look for its fix now instead of at the next scan.
+   * Resolves with what was found, or null when nothing carries the marker yet (the next scans keep looking).
+   */
+  async reportDone(t: Task, o: { commit?: string; note?: string } = {}): Promise<OutsideFix | null> {
+    this.set(t, (x) => void (x.reportedAt = now()));
+    this.log.add('info', `reported done from outside autobots${o.note ? `: ${oneLine(o.note, 120)}` : ''}; looking for the fix`, t.id);
+    const f = await this.scanOutside(t, o.commit);
+    if (!f && !t.outside) this.set(t, (x) => void (x.note = `Reported done from outside autobots, but no commit or pull request with "Autobots-Task: ${t.id}" was found yet. autobots keeps looking every few minutes.`));
+    return f;
   }
 
   /** Start the newest pending deploy of each repo that is not deploying. Older pending deploys are covered by it. */
