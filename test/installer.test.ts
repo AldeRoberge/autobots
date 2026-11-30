@@ -20,10 +20,10 @@ describe('install now: which engines can be installed', () => {
     assert.equal(harnessFor(undefined), null);
   });
 
-  it('is offered only on Windows, for a known tool that is not on PATH', () => {
+  it('is offered on Windows for a known tool that is not on PATH (Linux and macOS: see platform.test.ts)', () => {
     const empty = { PATH: '', PATHEXT: '.EXE;.CMD' };
     assert.equal(installable('agy', 'win32', empty), true);
-    assert.equal(installable('agy', 'linux', empty), false);
+    assert.equal(installable('agy', 'linux', empty), false); // Antigravity's installer is Windows-only here
     assert.equal(installable('some-custom-cli', 'win32', empty), false);
     const dir = mkdtempSync(join(tmpdir(), 'autobots-inst-'));
     try {
@@ -40,12 +40,12 @@ describe('install now: PATH after an install', () => {
     const home = mkdtempSync(join(tmpdir(), 'autobots-inst-'));
     try {
       const env = { USERPROFILE: home, APPDATA: join(home, 'Roaming'), LOCALAPPDATA: join(home, 'Local'), PATH: 'C:\\Windows' };
-      assert.deepEqual(addInstallDirsToPath(env), []); // nothing installed yet
-      const [local, npm, agy] = userBinDirs(env);
+      assert.deepEqual(addInstallDirsToPath(env, 'win32'), []); // nothing installed yet
+      const [local, npm, agy] = userBinDirs(env, 'win32');
       for (const d of [local!, agy!]) mkdirSync(d, { recursive: true });
-      assert.deepEqual(addInstallDirsToPath(env), [local, agy]);
+      assert.deepEqual(addInstallDirsToPath(env, 'win32'), [local, agy]);
       assert.equal(env.PATH, ['C:\\Windows', local, agy].join(delimiter));
-      assert.deepEqual(addInstallDirsToPath(env), []); // a second call changes nothing
+      assert.deepEqual(addInstallDirsToPath(env, 'win32'), []); // a second call changes nothing
       assert.ok(!env.PATH.includes(npm!));
     } finally {
       rmSync(home, { recursive: true, force: true });

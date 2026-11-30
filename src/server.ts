@@ -26,7 +26,7 @@ import { readHistory, trends } from './history.ts';
 import { stageAverages } from './progress.ts';
 import { startPublisher } from './publish.ts';
 import type { Goal, ProjectSwitch, Repo, Task } from './types.ts';
-import { PROJECT_SWITCHES, now, oneLine } from './util.ts';
+import { PROJECT_SWITCHES, expandHome, now, oneLine } from './util.ts';
 
 const UI = join(PROJECT_ROOT, 'ui');
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
@@ -786,7 +786,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const name = String(b.engine ?? '');
         const engine = r.engines.get(name);
         if (!engine) throw new HttpError(404, 'no_engine', `no engine named "${name}"`);
-        if (!r.engineStatus().find((e) => e.name === name)?.installable) throw new HttpError(409, 'not_installable', process.platform === 'win32' ? `${name} is already installed, or autobots does not know how to install it` : 'Install now only works on Windows; install the tool yourself');
+        if (!r.engineStatus().find((e) => e.name === name)?.installable) throw new HttpError(409, 'not_installable', `${name} is already installed, or autobots does not know how to install it on this computer; install the tool yourself`);
         if (installBusy()) throw new HttpError(409, 'busy', 'another install is already running, wait for it to finish');
         const job = startInstall(name, engine.command, (j) => {
           if (j.state !== 'running') {
@@ -911,7 +911,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const mode = String(b.mode ?? 'common');
         if (mode !== 'common' && mode !== 'folder' && mode !== 'drive') throw new HttpError(400, 'bad_mode', 'mode must be "common", "folder" or "drive"');
         try {
-          const job = scans.start(mode, { path: String(b.path ?? ''), roots: cfg.roots, onChange: push });
+          const job = scans.start(mode, { path: expandHome(String(b.path ?? '').trim()), roots: cfg.roots, onChange: push });
           return json(res, 202, { id: job.id });
         } catch (e) {
           throw new HttpError(400, 'bad_path', (e as Error).message);

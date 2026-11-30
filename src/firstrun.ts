@@ -103,8 +103,8 @@ export const ENGINE_GUIDES: EngineGuide[] = [
     command: 'claude',
     install: {
       win32: 'npm install -g @anthropic-ai/claude-code   (or run setup.bat, which needs no admin rights)',
-      darwin: 'npm install -g @anthropic-ai/claude-code   (or: curl -fsSL https://claude.ai/install.sh | bash)',
-      linux: 'npm install -g @anthropic-ai/claude-code   (or: curl -fsSL https://claude.ai/install.sh | bash)',
+      darwin: 'npm install -g @anthropic-ai/claude-code   (or run ./setup.sh, which needs no sudo)',
+      linux: 'npm install -g @anthropic-ai/claude-code   (or run ./setup.sh, which needs no sudo)',
     },
     npm: '@anthropic-ai/claude-code',
     signIn: 'run "claude" once in a terminal and follow the sign-in it opens (a Claude subscription or an Anthropic API key)',
@@ -117,7 +117,7 @@ export const ENGINE_GUIDES: EngineGuide[] = [
     install: {
       win32: 'npm install -g @openai/codex   (or run setup.bat)',
       darwin: 'npm install -g @openai/codex   (or: brew install codex)',
-      linux: 'npm install -g @openai/codex',
+      linux: 'npm install -g @openai/codex   (or run ./setup.sh)',
     },
     npm: '@openai/codex',
     signIn: 'run "codex login" in a terminal (a ChatGPT plan or an OpenAI API key)',
@@ -150,7 +150,7 @@ export function npmInstallAdvice(output: string, pkg: string, platform: Platform
   if (/EACCES|permission denied/i.test(output)) {
     return platform === 'win32'
       ? `npm could not write to its global folder. Run setup.bat instead (it installs into your own folders), or run the terminal as administrator and try: npm install -g ${pkg}`
-      : `npm could not write to its global folder (it belongs to root). Either point npm at a folder you own: npm config set prefix ~/.npm-global, add ~/.npm-global/bin to your PATH, then run npm install -g ${pkg}; or install Node with nvm, which avoids the problem.`;
+      : `npm could not write to its global folder (it belongs to root). Run ./setup.sh instead (it installs into ~/.local without sudo), or point npm at a folder you own: npm config set prefix ~/.npm-global, add ~/.npm-global/bin to your PATH, then run npm install -g ${pkg}; or install Node with nvm, which avoids the problem.`;
   }
   if (/ENOTFOUND|ETIMEDOUT|ECONNRESET|network/i.test(output)) return `npm could not reach the registry. Check your internet connection or proxy, then run: npm install -g ${pkg}`;
   return `The install failed. Run it yourself to see the full message: npm install -g ${pkg}`;

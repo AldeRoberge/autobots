@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { Accounts, signIn } from './accounts.ts';
 import { CodeIndex } from './codeindex.ts';
 import { loadConfig, loadEnv } from './config.ts';
+import { addInstallDirsToPath } from './installer.ts';
 import { localAgents } from './fleet.ts';
 import { toast } from './notify.ts';
 import { describeRepos, describeRuns, describeSpend, describeProviders, describeUsage, describeWhy, type CliState } from './report.ts';
@@ -123,6 +124,8 @@ function serverUp(port: number): Promise<boolean> {
 
 /** Start the runner and its dashboard, and stop both cleanly on Ctrl+C. */
 async function startUp({ cfg, runner }: Booted, o: { open: boolean }) {
+  // Started from a desktop launcher, a service or an old terminal, PATH may miss the folders the engine installers use.
+  addInstallDirsToPath();
   let srv;
   try {
     srv = await startServer(runner);
