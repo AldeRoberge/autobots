@@ -9,3 +9,5 @@ data/
 worker/dist/
 worker/.dev.vars
 worker/wrangler.local.toml
+.DS_Store
+Thumbs.db

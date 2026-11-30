@@ -64,7 +64,7 @@ const ENGINES = {
   claude: { icon: '✳️', name: 'Claude Code', what: 'Anthropic’s CLI on this computer' },
   codex: { icon: '📘', name: 'Codex', what: 'OpenAI’s CLI on this computer' },
   antigravity: { icon: '🪐', name: 'Antigravity', what: 'Google’s CLI on this computer' },
-  lmlink: { icon: '🔗', name: 'LM Link', what: 'built-in agent on the 4090’s model, through Bionic and LM Link' },
+  lmlink: { icon: '🔗', name: 'LM Link', what: 'built-in agent on your linked computer’s model, through Bionic and LM Link' },
   bionic: { icon: '🖥️', name: 'Bionic', what: 'built-in agent on this computer’s own model' },
   api: { icon: '🌐', name: 'Autobots agent', what: 'built-in agent on the model providers below' },
   outside: { icon: '🤝', name: 'Fixed outside autobots', what: 'a fix from a copied prompt, found by its Autobots-Task line' },

@@ -244,7 +244,7 @@ function engineReadyDetail(e) {
   }
   if (e.name === 'lmlink') {
     const b = S.providers.find((p) => p.id === 'lmlink');
-    return b ? h('span', null, 'runs ', h('span', { class: 'mono' }, b.model), ' on the linked 4090, no limits') : null;
+    return b ? h('span', null, 'runs ', h('span', { class: 'mono' }, b.model), ' on your linked computer, no limits') : null;
   }
   if (e.name === 'bionic') {
     const b = S.providers.find((p) => p.id === 'bionic');

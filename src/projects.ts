@@ -1,6 +1,5 @@
 // The facts behind the Projects table: per project, its CI (with the latest error), its last deployment,
-// its open pull requests, its version and when it was last pushed. Brought over from management's
-// projects table. Everything GitHub says is read with `gh api`, the same tool the CI watcher uses.
+// its open pull requests, its version and when it was last pushed.  Everything GitHub says is read with `gh api`, the same tool the CI watcher uses.
 //
 // Two layers:
 // - parse*/…From* turn the JSON GitHub returns into facts. Pure, and they never throw.
@@ -132,7 +131,7 @@ export function parseRuns(raw: unknown): Run[] {
   return out.sort((a, b) => (b.startedAt ?? b.at ?? 0) - (a.startedAt ?? a.at ?? 0));
 }
 
-/** Workflow names that count as a deploy, as in management: deploy, release, publish, production (and Pages). */
+/** Workflow names that count as a deploy: deploy, release, publish, production (and Pages). */
 export const DEPLOY_WORKFLOW = /deploy|release|publish|production|pages/i;
 
 /** Whether a run is a deploy: the repo's configured deploy workflow (name or file), else a deploy-like name. */
