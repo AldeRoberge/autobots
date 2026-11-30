@@ -1,11 +1,17 @@
 import { oneLine, replyText } from '../util.ts';
 import { ProviderError, type ChatMessage, type ErrorKind, type Resolved } from './types.ts';
 
+// How providers say "this conversation does not fit": llama.cpp/LM Studio ("Context size has been exceeded"), OpenAI
+// (context_length_exceeded), Anthropic-style ("prompt is too long"), Groq (413 "Request too large for model").
+const CONTEXT_FULL = /context[\s_-]*(size|length|window)|prompt is too long|request too large|too many tokens|maximum.{0,30}\btokens?\b|exceeds? the (maximum|limit|model)|input.{0,20}too (long|large)/i;
+
 export function classify(status: number, body: string): ErrorKind {
   if (status === 401 || status === 403) return 'auth';
+  if (status === 413) return 'context';
   if (status === 429) return /quota|credit|billing|exceeded your current/i.test(body) ? 'quota' : 'rate_limit';
   if (status === 402) return 'quota';
   if (status === 408) return 'timeout';
+  if ((status === 400 || status === 422) && CONTEXT_FULL.test(body)) return 'context';
   // The model is down, not our request: counts as a server error so the provider's next model is tried and the hold is short.
   if (status >= 400 && /model_unavailable|model\b.{0,80}\b(currently|temporarily) unavailable/i.test(body)) return 'server';
   if (status >= 500) return 'server';

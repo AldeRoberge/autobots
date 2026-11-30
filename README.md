@@ -379,7 +379,9 @@ Optional. Every field has a default; bad values fall back to the default. `data/
 | `name` | this computer's hostname | name shown in every dashboard |
 | `host` | `"127.0.0.1"` | bind address; anything else requires a token |
 | `token` | `""` (or env `AUTOBOTS_TOKEN`) | shared secret for non-loopback access and peers |
-| `peers` | `[]` | other computers: `{ "name", "url", "token"? }` |
+| `peers` | `[]` | other computers: `{ "name", "url", "token"?, "auto"? }` (found ones are added for you) |
+| `discovery` | `true` | announce this computer on the local network and add the ones found there; needs a non-loopback `host` and a token |
+| `ignoredPeers` | `[]` | names of computers you removed, so discovery does not add them again |
 | `codeIndex` | `true` | index all repos and give every engine the code search tools |
 | `mcpServers` | `{}` | extra MCP servers for `claude` and `codex`: `{ "name": { "command", "args", "env"? } }` |
 | `disabledProviders` | `[]` | provider ids to leave alone |
@@ -464,7 +466,8 @@ Each computer runs its own autobots. To see them together:
 
 1. On each computer, use the same token. Set it as an environment variable, `AUTOBOTS_TOKEN`, or as `token` in `data/config.json`.
 2. On the computers you want to reach remotely, set `"host": "0.0.0.0"`. This requires the token, and the server refuses to start without one.
-3. Open the **Computers** tab and type the other computer's address (for example `192.168.1.20`) under "Add a computer". The name is filled in from that computer, the port defaults to 4790, and the shared token is used unless you say it differs. Use "Remove" on a card to drop one. The list is saved to `peers` in `data/config.json`, which you can still edit by hand: `{ "name", "url", "token"? }`.
+3. That is all: within about 10 seconds each computer shows up in the other's **Computers** tab by itself. Every autobots that listens beyond loopback sends a small UDP broadcast (port 4791, every 5 seconds) and adds any computer that answers a challenge proving it knows the same token (`GET /api/hello?nonce=…` returns an HMAC of the nonce; the token itself is never sent to a computer that has not proved it). A computer on the network with a different token is listed under "Add a computer" with an "Add it with its token" link; one that answers but cannot be reached over HTTP is reported as a likely firewall block (allow the dashboard port, and UDP 4791). If a found computer changes address (DHCP), the entry follows it. "Remove" on a card forgets a computer for good (`ignoredPeers`); it is not added again by itself. Set `"discovery": false` to turn the announcements off.
+4. If discovery cannot work (another subnet, a VPN, a network that blocks broadcasts), type the other computer's address (for example `192.168.1.20`) under "Add a computer". The name is filled in from that computer, the port defaults to 4790, and the shared token is used unless you say it differs. The list is saved to `peers` in `data/config.json`, which you can still edit by hand: `{ "name", "url", "token"?, "auto"? }`.
 
 Peers are polled every 5 seconds through `GET /api/summary`, using the peer's token as a bearer token (set `token` on the peer entry if it differs). Their summaries appear in the dashboard. Their tasks are not copied.
 

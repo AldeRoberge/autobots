@@ -2236,7 +2236,96 @@ function povAxes(m, ticks, fmt) {
     [0, Math.floor((days.length - 1) / 2), days.length - 1].map((i) => sv('text', { x: POV_L + (iw * (i + 0.5)) / days.length, y: POV_H - 6, 'text-anchor': i === 0 ? 'start' : i === days.length - 1 ? 'end' : 'middle', class: 'ch-ax' }, povLabel(m, i))),
   ];
 }
-const povLegend = (series) => h('div', { class: 'ch-legend' }, series.map((s) => h('span', null, h('i', { style: `background:${s.color}` }), s.name)));
+const povLegend = (series) => h('div', { class: 'ch-legend' }, series.map((s) => h('span', { class: 'pov-lg', 'data-s': s.id, tabindex: '0', role: 'button', 'aria-pressed': 'false' }, h('i', { style: `background:${s.color}` }), s.name)));
+
+/**
+ * Linked hover. Anything that carries data-s="<provider id>" (legend chip, line, bar segment, ring arc, key row, table row)
+ * lights that provider up everywhere on the Overview and dims the rest. A click pins it, so touch screens and keyboards work too.
+ * Charts that cannot carry data-s per mark (the line chart picks the nearest line) set `_pick(event)` on a `.pov-z` zone instead.
+ */
+const POV_FOCUS = { pin: null };
+const povNow = () => document.querySelector('.pov-root')?.dataset.focus || '';
+function povFocus(id, root = document.querySelector('.pov-root')) {
+  if (!root) return;
+  const f = id || POV_FOCUS.pin || '';
+  root.classList.toggle('pov-focus', !!f);
+  root.dataset.focus = f;
+  for (const el of root.querySelectorAll('[data-s]')) {
+    el.classList.toggle('on', el.dataset.s === f);
+    if (el.hasAttribute('tabindex')) el.setAttribute('aria-pressed', String(!!POV_FOCUS.pin && el.dataset.s === POV_FOCUS.pin));
+  }
+  for (const d of root.querySelectorAll('.pov-donut')) d._center?.(f);
+}
+/** One floating tip for every chart: a heading and rows of swatch, name, value, detail. The row of the focused provider is bold. */
+function povTipBox(head, rows) {
+  const f = povNow();
+  return h('div', null,
+    head ? h('div', { class: 'pt-h' }, head) : null,
+    rows.map((r) => h('div', { class: `pt-r${r.id && r.id === f ? ' on' : ''}` }, h('i', { style: `background:${r.color}` }), h('span', { class: 'nm' }, r.name), h('b', null, r.value), r.d ? h('span', { class: 'd' }, r.d) : null)));
+}
+const povShare = (v, total) => { const p = (100 * v) / total; return p > 0 && p < 1 ? '<1%' : `${Math.round(p)}%`; };
+const POV_PTR = { x: null, y: null, move: null };
+/** The dashboard redraws as new calls arrive, which swaps the chart under a resting pointer without any pointer event. Look again at what is under it. */
+function povResync() {
+  const { x, y, move } = POV_PTR;
+  if (x == null || !move) return;
+  const el = document.elementFromPoint(x, y);
+  povFocus(el?.closest?.('.pov-root [data-s]')?.dataset.s);
+  move({ target: el || document.body, clientX: x, clientY: y });
+}
+let povWired = false;
+function povWire() {
+  if (povWired) return;
+  povWired = true;
+  const dataS = (e) => e.target.closest?.('.pov-root [data-s]');
+  const zone = (e) => e.target.closest?.('.pov-root .pov-z');
+  const tip = h('div', { class: 'pov-tip', role: 'tooltip', hidden: true });
+  document.body.append(tip);
+  let lastZone = null, lastKey = '';
+  const hideTip = () => { tip.hidden = true; lastZone = null; };
+  const move = (e) => {
+    POV_PTR.x = e.clientX; POV_PTR.y = e.clientY;
+    const z = zone(e);
+    if (z?._pick) { // the nearest mark decides what lights up
+      const id = z._pick(e);
+      if (id !== z._last) { z._last = id; povFocus(id); }
+    }
+    const body = z?._tip?.();
+    if (!body) return hideTip();
+    const key = `${povNow()}|${body.textContent}`;
+    if (z !== lastZone || key !== lastKey) { tip.replaceChildren(body); lastZone = z; lastKey = key; }
+    tip.hidden = false;
+    const r = tip.getBoundingClientRect(), pad = 14;
+    let x = e.clientX + pad, y = e.clientY + pad;
+    if (x + r.width > innerWidth - 8) x = e.clientX - r.width - pad;
+    if (y + r.height > innerHeight - 8) y = e.clientY - r.height - pad;
+    tip.style.transform = `translate(${Math.max(8, x)}px, ${Math.max(8, y)}px)`;
+  };
+  POV_PTR.move = move;
+  document.addEventListener('pointermove', move);
+  document.addEventListener('pointerdown', move);
+  document.addEventListener('pointerover', (e) => { const el = dataS(e); if (el) povFocus(el.dataset.s); });
+  document.addEventListener('pointerout', (e) => {
+    const el = dataS(e);
+    if (el && !el.contains(e.relatedTarget)) povFocus(null);
+    const z = zone(e);
+    if (z && !z.contains(e.relatedTarget)) { z._last = undefined; if (z._pick) povFocus(null); if (!e.relatedTarget?.closest?.('.pov-z')) hideTip(); }
+  });
+  document.addEventListener('click', (e) => {
+    const el = dataS(e);
+    if (!el || e.target.closest('a,button')) return;
+    POV_FOCUS.pin = POV_FOCUS.pin === el.dataset.s ? null : el.dataset.s;
+    povFocus(el.dataset.s);
+  });
+  document.addEventListener('focusin', (e) => { const el = dataS(e); if (el?.hasAttribute('tabindex')) povFocus(el.dataset.s); });
+  document.addEventListener('focusout', (e) => { if (dataS(e)?.hasAttribute('tabindex')) povFocus(null); });
+  document.addEventListener('keydown', (e) => {
+    const el = dataS(e);
+    if (el?.hasAttribute('tabindex') && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); el.click(); }
+  });
+  window.addEventListener('scroll', hideTip, true);
+  document.documentElement.addEventListener('pointerleave', () => { POV_PTR.x = null; hideTip(); });
+}
 
 /** Success rate over time: one line per provider, each point covers that day and the 6 before it. */
 function povLine(m) {
@@ -2254,14 +2343,31 @@ function povLine(m) {
     return d;
   };
   // A day with calls between two quiet days draws no line, so mark single points.
-  const lone = (s) => s.perDay.rate7.map((v, i) => (v != null && s.perDay.rate7[i - 1] == null && s.perDay.rate7[i + 1] == null ? sv('circle', { cx: x(i), cy: y(v), r: 3.5, fill: s.color, class: 'pov-dot' }) : null));
-  const tip = (i) => `${povLabel(m, i, true)}\n` + lines.filter((s) => s.perDay.rate7[i] != null).map((s) => `${s.name}: ${pctOf(s.perDay.rate7[i])} (${s.perDay.n[i]} call${s.perDay.n[i] === 1 ? '' : 's'} in that ${stepName(m.stepMs)})`).join('\n');
+  const lone = (s) => s.perDay.rate7.map((v, i) => (v != null && s.perDay.rate7[i - 1] == null && s.perDay.rate7[i + 1] == null ? sv('circle', { cx: x(i), cy: y(v), r: 3.5, fill: s.color, class: 'pov-dot', 'data-s': s.id }) : null));
+  const cw = iw / m.days.length;
+  // One column per step: hovering it shows a guide line, a dot on every line, and a tip. The line nearest the pointer lights up everywhere.
+  const col = (i) => {
+    const here = lines.filter((s) => s.perDay.rate7[i] != null);
+    const g = sv('g', { class: 'pov-col pov-z' },
+      sv('rect', { x: x(i) - cw / 2, y: POV_T, width: cw, height: ih, class: 'ch-hit' }),
+      sv('line', { x1: x(i), x2: x(i), y1: POV_T, y2: POV_T + ih, class: 'pov-x pov-guide' }),
+      here.map((s) => sv('circle', { cx: x(i), cy: y(s.perDay.rate7[i]), r: 4, fill: s.color, class: 'pov-dot pov-x', 'data-s': s.id })));
+    g._tip = () => povTipBox(povLabel(m, i, true), [...here].sort((a, b) => b.perDay.rate7[i] - a.perDay.rate7[i]).map((s) => ({ id: s.id, color: s.color, name: s.name, value: pctOf(s.perDay.rate7[i]), d: `${s.perDay.n[i]} call${s.perDay.n[i] === 1 ? '' : 's'}` })));
+    g._pick = (e) => {
+      const r = g.ownerSVGElement.getBoundingClientRect();
+      const vy = ((e.clientY - r.top) / r.height) * POV_H;
+      let best = null, near = 48;
+      for (const s of here) { const d = Math.abs(y(s.perDay.rate7[i]) - vy); if (d < near) { near = d; best = s.id; } }
+      return best;
+    };
+    return g;
+  };
   return sv('svg', { viewBox: `0 0 ${POV_W} ${POV_H}`, class: 'chart', role: 'img', 'aria-label': `Share of calls that worked per provider, trailing ${povTrail(m)}` },
     povAxes(m, [[0, 0], [0.5, 0.5], [1, 1]], (v) => `${v * 100}%`),
-    lines.map((s) => sv('path', { d: path(s), class: 'pov-line', stroke: s.color })),
+    lines.map((s) => sv('path', { d: path(s), class: 'pov-line', stroke: s.color, 'data-s': s.id })),
     lines.map(lone),
-    lines.map((s) => { const i = s.perDay.rate7.findLastIndex((v) => v != null); return sv('circle', { cx: x(i), cy: y(s.perDay.rate7[i]), r: 4, fill: s.color, class: 'pov-dot' }); }),
-    m.days.map((_, i) => sv('rect', { x: x(i) - iw / m.days.length / 2, y: POV_T, width: iw / m.days.length, height: ih, class: 'ch-hit' }, sv('title', null, tip(i)))));
+    lines.map((s) => { const i = s.perDay.rate7.findLastIndex((v) => v != null); return sv('circle', { cx: x(i), cy: y(s.perDay.rate7[i]), r: 4, fill: s.color, class: 'pov-dot', 'data-s': s.id }); }),
+    m.days.map((_, i) => col(i)));
 }
 
 /** Calls per day, stacked by provider. */
@@ -2284,12 +2390,14 @@ function povBars(m) {
         if (!n) return null;
         const hh = (ih * n) / top;
         y0 -= hh;
-        if (k !== last) return sv('rect', { x: x(i), y: y0, width: bw, height: hh, fill: s.color, class: 'pov-bar' });
+        if (k !== last) return sv('rect', { x: x(i), y: y0, width: bw, height: hh, fill: s.color, class: 'pov-bar', 'data-s': s.id });
         const r = Math.min(3, bw / 2, hh);
-        return sv('path', { class: 'pov-bar', fill: s.color, d: `M${x(i)},${y0 + hh}V${y0 + r}Q${x(i)},${y0} ${x(i) + r},${y0}H${x(i) + bw - r}Q${x(i) + bw},${y0} ${x(i) + bw},${y0 + r}V${y0 + hh}Z` });
+        return sv('path', { class: 'pov-bar', fill: s.color, 'data-s': s.id, d: `M${x(i)},${y0 + hh}V${y0 + r}Q${x(i)},${y0} ${x(i) + r},${y0}H${x(i) + bw - r}Q${x(i) + bw},${y0} ${x(i) + bw},${y0 + r}V${y0 + hh}Z` });
       });
-      const tip = `${povLabel(m, i, true)}: ${sums[i].toLocaleString()} call${sums[i] === 1 ? '' : 's'}\n` + m.series.filter((s) => s.perDay.n[i]).map((s) => `${s.name}: ${s.perDay.n[i].toLocaleString()}`).join('\n');
-      return sv('g', null, segs, sv('rect', { x: x(i) - 2, y: POV_T, width: bw + 4, height: ih, class: 'ch-hit' }, sv('title', null, tip)));
+      // The hover column sits under the bars, so a bar segment lights its provider and the empty space above still shows the tip.
+      const g = sv('g', { class: 'pov-col pov-z' }, sv('rect', { x: x(i) - 2, y: POV_T, width: bw + 4, height: ih, class: 'ch-hit' }), segs);
+      g._tip = () => povTipBox(`${povLabel(m, i, true)} · ${sums[i].toLocaleString()} call${sums[i] === 1 ? '' : 's'}`, [...m.series].reverse().filter((s) => s.perDay.n[i]).map((s) => ({ id: s.id, color: s.color, name: s.name, value: s.perDay.n[i].toLocaleString(), d: povShare(s.perDay.n[i], sums[i]) })));
+      return g;
     }));
 }
 
@@ -2303,16 +2411,24 @@ function povDonut(m) {
   const rings = rows.map(({ s, v }) => {
     const len = (C * v) / total;
     const gap = rows.length > 1 ? Math.min(2, len / 2) : 0;
-    const c = sv('circle', { cx: 75, cy: 75, r: R, stroke: s.color, 'stroke-width': SW, fill: 'none', 'stroke-dasharray': `${Math.max(0, len - gap)} ${C}`, 'stroke-dashoffset': -off }, sv('title', null, `${s.name}: ${fmt(v)} ${label.toLowerCase()} (${Math.round((100 * v) / total)}%)`));
+    const c = sv('circle', { cx: 75, cy: 75, r: R, stroke: s.color, 'stroke-width': SW, fill: 'none', 'stroke-dasharray': `${Math.max(0, len - gap)} ${C}`, 'stroke-dashoffset': -off, class: 'pov-arc pov-z', 'data-s': s.id });
+    c._tip = () => povTipBox(null, [{ id: s.id, color: s.color, name: s.name, value: povShare(v, total), d: `${fmt(v)} ${label.toLowerCase()}` }]);
     off += len;
     return c;
   });
-  return h('div', { class: 'pov-donut' },
+  // The middle shows the total, or the share of whichever provider is lit up.
+  const big = sv('text', { x: 75, y: 76, 'text-anchor': 'middle', class: 'pov-big' }, total ? fmt(total) : '–');
+  const cap = sv('text', { x: 75, y: 92, 'text-anchor': 'middle', class: 'pov-cap' }, label.toLowerCase());
+  const el = h('div', { class: 'pov-donut' },
     sv('svg', { viewBox: '0 0 150 150', role: 'img', 'aria-label': `Share of ${label.toLowerCase()} by provider` },
-      sv('g', { class: 'pov-ring' }, rings),
-      sv('text', { x: 75, y: 76, 'text-anchor': 'middle', class: 'pov-big' }, total ? fmt(total) : '–'),
-      sv('text', { x: 75, y: 92, 'text-anchor': 'middle', class: 'pov-cap' }, label.toLowerCase())),
-    h('div', { class: 'pov-key' }, rows.length ? rows.map(({ s, v }) => h('div', { title: `${s.name}: ${fmt(v)} ${label.toLowerCase()}` }, h('span', { class: 'sw', style: `background:${s.color}` }), h('span', { class: 'nm' }, s.name), h('span', { class: 'v' }, `${Math.round((100 * v) / total)}%`))) : h('div', { class: 'muted' }, POV.metric === 'failed' ? 'Nothing has failed in this window.' : 'Nothing recorded.')));
+      sv('g', { class: 'pov-ring' }, rings), big, cap),
+    h('div', { class: 'pov-key' }, rows.length ? rows.map(({ s, v }) => h('div', { class: 'pov-kr', 'data-s': s.id, tabindex: '0', role: 'button', 'aria-pressed': 'false', title: `${s.name}: ${fmt(v)} ${label.toLowerCase()}` }, h('span', { class: 'sw', style: `background:${s.color}` }), h('span', { class: 'nm' }, s.name), h('span', { class: 'v' }, povShare(v, total)))) : h('div', { class: 'muted' }, POV.metric === 'failed' ? 'Nothing has failed in this window.' : 'Nothing recorded.')));
+  el._center = (id) => {
+    const r = rows.find((x) => x.s.id === id);
+    big.textContent = r ? povShare(r.v, total) : total ? fmt(total) : '–';
+    cap.textContent = r ? `${fmt(r.v)} ${label.toLowerCase()}` : label.toLowerCase();
+  };
+  return el;
 }
 
 /** A leaderboard as a table. `cols` names the four columns: [who, value, detail] after the rank. */
@@ -2322,7 +2438,7 @@ function povBoard(title, sub, rows, empty, cols) {
     rows.length
       ? h('table', { class: 'tbl board' },
         h('thead', null, h('tr', null, h('th', { class: 'rk' }, '#'), h('th', null, cols[0]), h('th', { class: 'val' }, cols[1]), h('th', { class: 'val' }, cols[2]))),
-        h('tbody', null, rows.map((r, i) => h('tr', { title: r.tip || null },
+        h('tbody', null, rows.map((r, i) => h('tr', { title: r.tip || null, 'data-s': r.id || null },
           h('td', { class: 'rk' }, String(i + 1)),
           h('td', { class: 'nm' }, h('span', { class: 'sw', style: `background:${r.color || 'var(--s-other)'}` }), r.name),
           h('td', { class: 'val' }, r.value),
@@ -2341,7 +2457,9 @@ function providersOverview() {
   const timed = real.filter((r) => r.avgMs != null && r.ok >= 3).sort((a, b) => a.avgMs - b.avgMs);
   const engines = (S.charts?.engines || []).slice(0, 6);
   const toggle = h('div', { class: 'ch-tabs', role: 'tablist', 'aria-label': 'Share of' }, Object.entries(POV_METRICS).map(([k, [lab]]) => h('button', { type: 'button', class: 'chip', role: 'tab', 'aria-selected': String(POV.metric === k), onclick: () => { POV.metric = k; render(true); } }, lab)));
-  return h('div', null, head,
+  povWire();
+  if (POV_FOCUS.pin && !m.series.some((s) => s.id === POV_FOCUS.pin)) POV_FOCUS.pin = null;
+  const root = h('div', { class: 'pov-root' }, head,
     h('div', { class: 'pov-kpis' },
       kpi('calls', t.calls.toLocaleString()),
       kpi('worked', pctOf(t.rate), rateCls),
@@ -2354,13 +2472,16 @@ function providersOverview() {
       h('div', { class: 'pov-card' }, h('h3', null, 'Who does the work', h('span', { class: 'muted' }, 'share of the last 30 days')), toggle, povDonut(m))),
     h('div', { class: 'pov-boards' },
       povBoard('Most reliable', 'ranked by the low end of a 95% interval',
-        top(real).map((r) => ({ name: m.nameOf(r.id), color: m.colorOf(r.id), value: pctOf(r.rate), detail: `${r.ok.toLocaleString()} of ${r.calls.toLocaleString()}`, tip: `Score ${pctOf(r.score)}` })), 'No calls yet.', ['Provider', 'Worked', 'Calls']),
+        top(real).map((r) => ({ id: r.id, name: m.nameOf(r.id), color: m.colorOf(r.id), value: pctOf(r.rate), detail: `${r.ok.toLocaleString()} of ${r.calls.toLocaleString()}`, tip: `Score ${pctOf(r.score)}` })), 'No calls yet.', ['Provider', 'Worked', 'Calls']),
       povBoard('Fastest', 'typical reply, 3+ working calls',
-        top(timed).map((r) => ({ name: m.nameOf(r.id), color: m.colorOf(r.id), value: niceMs(r.avgMs), detail: r.ok.toLocaleString() })), 'Needs a provider with 3 working calls.', ['Provider', 'Typical reply', 'Working calls']),
+        top(timed).map((r) => ({ id: r.id, name: m.nameOf(r.id), color: m.colorOf(r.id), value: niceMs(r.avgMs), detail: r.ok.toLocaleString() })), 'Needs a provider with 3 working calls.', ['Provider', 'Typical reply', 'Working calls']),
       povBoard('Busiest', 'calls sent',
-        top([...real].sort((a, b) => b.calls - a.calls)).map((r) => ({ name: m.nameOf(r.id), color: m.colorOf(r.id), value: r.calls.toLocaleString(), detail: compact(r.tokens) })), 'No calls yet.', ['Provider', 'Calls sent', 'Tokens']),
+        top([...real].sort((a, b) => b.calls - a.calls)).map((r) => ({ id: r.id, name: m.nameOf(r.id), color: m.colorOf(r.id), value: r.calls.toLocaleString(), detail: compact(r.tokens) })), 'No calls yet.', ['Provider', 'Calls sent', 'Tokens']),
       povBoard('Engines', 'attempts delivered, same ranking as Stats',
         engines.map((e) => ({ name: cap(e.engine), color: null, value: pctOf(e.rate), detail: `${e.delivered} of ${e.runs}`, tip: `Score ${pctOf(e.score)}` })), 'No engine has finished an attempt yet.', ['Engine', 'Delivered', 'Attempts'])));
+  povFocus(null, root); // a pinned provider stays lit across a redraw
+  requestAnimationFrame(povResync); // and so does whatever the pointer is resting on
+  return root;
 }
 
 const FIX_HINT = {
@@ -3467,10 +3588,10 @@ function projectView() {
   const done = tasks.filter((t) => t.status === 'delivered').sort(byNew);
   const ideas = (S.ideas || []).filter((i) => i.repo === name && !i.vetoed);
   const go = (hash, filter) => () => { view.repo = name; view.filter = filter || view.filter; view.q = ''; location.hash = hash; };
-  const item = (icon, cls, label, n, onclick) => h('button', { type: 'button', class: 'li', onclick }, h('span', { class: `li-i ${cls}` }, ico(icon, '', 16)), h('span', { class: 'grow' }, label), h('span', { class: 'muted' }, n), ico('chev', 'muted'));
+  // GitHub-style underline tabs: the orange one is this page; the others open the matching list for this project.
+  const utab = (icon, label, n, onclick, attn) => h('button', { type: 'button', class: 'utab', 'aria-current': onclick ? null : 'page', onclick }, ico(icon, '', 16), label, n || n === 0 ? h('span', { class: `cnt${attn && n ? ' attn' : ''}` }, n) : null);
   const paused = r && !switchOn(r, 'run');
   return h('div', { class: 'proj-page' },
-    h('a', { class: 'back', href: '#projects' }, '‹ Projects'),
     h('div', { class: 'pp-h' },
       h('span', { class: 'av pc', 'aria-hidden': 'true' }, ico('repo', '', 20)),
       h('div', { class: 'grow' }, h('h1', null, name), h('div', { class: 'meta' }, r ? (r.remote || (r.hasOrigin ? 'origin' : 'local only')) : 'not found on disk'))),
@@ -3479,12 +3600,12 @@ function projectView() {
       h('span', { class: 'label' }, !r.hasOrigin ? 'local branch' : { merge: 'merges when checks pass', pr: 'opens pull requests', branch: 'keeps a branch' }[r.deliver] || r.deliver),
       paused ? h('span', { class: 'label paused' }, 'Paused') : null,
       r.deploy ? h('span', { class: 'label' }, 'deploys') : null) : null,
-    h('div', { class: 'box lis' },
-      item('running', 's-running', 'Agents working', ag.length, () => document.getElementById('pp-agents')?.scrollIntoView({ behavior: 'smooth' })),
-      item('blocked', 's-blocked', 'Needs you', blocked.length, go('#tasks', 'blocked')),
-      item('queued', '', 'Open tasks', open.length + tasks.filter((t) => t.status === 'running').length, go('#tasks', 'open')),
-      item('idea', 's-attn', 'Ideas', ideas.length, go('#ideas')),
-      item('delivered', 's-delivered', 'Delivered', done.length, go('#tasks', 'done'))),
+    h('nav', { class: 'utabs', 'aria-label': 'Project sections' },
+      utab('repo', 'Overview', ag.length || null, null),
+      utab('queued', 'Open tasks', open.length + tasks.filter((t) => t.status === 'running').length, go('#tasks', 'open')),
+      utab('blocked', 'Needs you', blocked.length, go('#tasks', 'blocked'), true),
+      utab('idea', 'Ideas', ideas.length, go('#ideas')),
+      utab('delivered', 'Delivered', done.length, go('#tasks', 'done'))),
     S.hosted ? null : h('button', { class: 'btn primary wide', type: 'button', onclick: () => newTask(name) }, 'New task for ', name),
     h('h2', { id: 'pp-agents' }, ico('running', ag.length ? 'spin s-running' : ''), 'Agents working', h('span', { class: 'cnt' }, ag.length)),
     ag.length ? h('div', { class: 'box agents' }, ag.map((a) => agentRow(a, { showComputer: true, showRepo: false }))) : h('div', { class: 'box' }, h('div', { class: 'empty' }, 'No agent is working here right now.')),
@@ -3551,8 +3672,26 @@ function parseUrl() {
   if (n === 'project') return rest[0] ? { name: n, project: decodeURIComponent(rest[0]), id: rest[1] ? decodeURIComponent(rest.slice(1).join('/')) : null } : { name: 'projects', id: null };
   return { name: VIEWS[n] ? n : 'home', id: rest.length ? decodeURIComponent(rest.join('/')) : null };
 }
+/** The breadcrumb trail in the header, like GitHub's "owner / repo": autobots / Projects / <project> / <task>. The last crumb is the page you are on. */
+function paintCrumbs() {
+  const nav = $('#crumbs');
+  if (!nav) return;
+  const trail = [];
+  const label = TABS.find((t) => t[0] === view.name)?.[1];
+  if (view.name === 'project') {
+    trail.push(['Projects', '#projects'], [view.project || '', `#project/${encodeURIComponent(view.project || '')}`]);
+  } else if (view.name !== 'home' && label) trail.push([label, `#${view.name}`]);
+  const t = drawerId && S && task(drawerId);
+  if (t) trail.push([t.title || t.id, null]);
+  const all = [['autobots', '#home'], ...trail];
+  nav.replaceChildren(h('ol', null, all.map(([text, href], i) => {
+    const last = i === all.length - 1;
+    return h('li', null, last || !href ? h('span', { 'aria-current': last ? 'page' : null, title: text }, text) : h('a', { href, title: text }, text));
+  })));
+}
 function closeDrawer() {
   drawerId = null;
+  paintCrumbs();
   setUrl(view.name, null);
   closeChat();
   clearInterval(logTimer);
@@ -3562,6 +3701,7 @@ function closeDrawer() {
 }
 function openTask(id) {
   drawerId = id;
+  paintCrumbs();
   setUrl(view.name, id);
   logEl = makeConsole();
   // Fold state starts fresh for each task: the output is open only while the task is running.
@@ -4496,6 +4636,7 @@ function render(force) {
     k === 'providers' ? h('div', { class: 'nav-sep', role: 'separator' }) : null,
     h('a', { href: `#${k}`, 'aria-current': navCur === k ? 'page' : null }, tabIcon(k), label, counts[k] || counts[k] === 0 ? h('span', { class: `cnt${k === 'home' && blocked ? ' attn' : ''}` }, counts[k]) : null),
   ]).filter(Boolean));
+  paintCrumbs();
   sizeHeader();
   const pause = $('#pause');
   relabel(pause, S.computer.paused ? 'Resume' : 'Pause');
@@ -4554,6 +4695,7 @@ function route() {
   if (project) view.project = project;
   if (name === 'project' && project) CMD.set?.(project);
   document.title = `${name === 'project' ? project : TABS.find((t) => t[0] === view.name)[1]} · Autobots`;
+  paintCrumbs();
   render(true);
   if (!S) return; // boot calls route again once the state has loaded
   if (id && id !== drawerId && task(id)) openTask(id);

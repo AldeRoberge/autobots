@@ -288,6 +288,9 @@ export class Registry {
   /** One completion with failover down the priority list. Only throws ProviderError('unknown'|last error) when all fail. */
   async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}, prefer?: number, only?: string): Promise<{ message: ChatMessage; provider: string }> {
     let last: ProviderError | undefined;
+    // A provider that said "too big" is not broken, and the providers tried after it may fail for unrelated reasons (no credit, rate limit).
+    // Report the size problem, so the caller shrinks the conversation instead of treating the whole list as down.
+    let tooBig: ProviderError | undefined;
     let order = only ? this.usable().filter((p) => p.id === only) : this.usable();
     // `prefer` rotates the start so different agents are served by different models when several are available.
     if (prefer !== undefined && order.length > 1) {
@@ -336,12 +339,18 @@ export class Registry {
         const err = e instanceof ProviderError ? e : new ProviderError('unknown', p.id, String((e as Error)?.message ?? e));
         if (err.kind === 'aborted') throw err;
         this.onStat?.(p.id, { t: t0, outcome: err.kind === 'timeout' ? 'timeout' : 'error', latencyMs: Date.now() - t0 });
+        if (err.kind === 'context') {
+          // Not a provider fault: no failure count, no hold. Another provider may have a bigger window.
+          tooBig = err;
+          onNote(`${p.id}: conversation too big for it (~${estimateCallTokens(messages, tools, { role: 'assistant' }).tokensIn} tokens sent); trying next`);
+          continue;
+        }
         this.fail(p.id, err);
         onNote(`${p.id}: ${err.kind} — ${oneLine(err.message, 100)}; trying next`);
         last = err;
       }
     }
-    throw last ?? new ProviderError('unknown', 'none', this.unavailable() ?? 'no provider');
+    throw tooBig ?? last ?? new ProviderError('unknown', 'none', this.unavailable() ?? 'no provider');
   }
 
   /** Liveness-check one provider (or all). Measured results land in health. */
