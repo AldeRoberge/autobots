@@ -4,6 +4,7 @@ import type { Runner } from './runner.ts';
 import type { ChatMessage } from './providers/types.ts';
 import type { Task } from './types.ts';
 import { oneLine, tail } from './util.ts';
+import { raceChat } from './ask.ts';
 
 /** What the assistant may propose. The user clicks to apply one; nothing runs on the model's say-so. */
 export type ActionKind = 'retry' | 'retry_with_prompt' | 'retry_with_engine' | 'approve' | 'cancel' | 'probe_provider' | 'resume_runner';
@@ -121,7 +122,8 @@ export async function askAssistant(r: Runner, t: Task, turns: ChatTurn[], signal
   const history = turns.slice(-12).map((m) => ({ role: m.role, content: tail(m.content, 4000) }));
   if (!history.length || history.at(-1)!.role !== 'user') throw new Error('say what you want to ask');
   const messages: ChatMessage[] = [{ role: 'system', content: `${SYSTEM}\n\n${taskContext(r, t)}` }, ...history];
-  const { message, provider } = await r.ops.run({ kind: 'assistant', title: 'Answer a question about a task', project: t.repo, task: t.id, step: 'asking a model', root: true }, () => r.registry.chat(messages, [], signal));
+  // Several providers at once, first good answer wins: one slow or dead model must not leave the panel on "Thinking…".
+  const { message, provider } = await r.ops.run({ kind: 'assistant', title: 'Answer a question about a task', project: t.repo, task: t.id, step: 'asking models', root: true }, () => raceChat(r.registry, messages, 3, signal));
   const { reply, actions } = parse(message.content ?? '');
   return { reply: reply || 'No answer came back. Try again.', actions: validActions(r, t, actions), provider };
 }

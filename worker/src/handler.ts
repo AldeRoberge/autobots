@@ -1,5 +1,5 @@
-// The hosted, read-only copy of the autobots dashboard at https://alderoberge.com/autobots.
-// Same design as alderoberge/management (apps/worker): the local runner pushes a snapshot of /api/state with a bearer
+// The hosted, read-only copy of the autobots dashboard at https://<your-domain>/autobots (docs/hosting.md).
+// The local runner pushes a snapshot of /api/state with a bearer
 // token, the Worker keeps the last one in KV, and only Google accounts in ALLOWED_EMAILS can read it. The UI files in
 // ../ui are served as Worker static assets, behind the same sign-in. Nothing here can change the runner: every write
 // route answers 403, so the hosted page is for looking only.
@@ -29,14 +29,19 @@ export interface Env extends AuthEnv {
   INGEST_TOKEN?: string;
 }
 
-/** Public path prefix: the Worker route is alderoberge.com/autobots, like /management, /home, /storage and /chess. */
+/** Public path prefix: the Worker's routes are <your-domain>/autobots and <your-domain>/autobots/*. */
 export const BASE = "/autobots";
-const STATE_KEY = "state";
+/** One stored state per computer ("state:<name>"), and the list of names under COMPUTERS_KEY. */
+const STATE_PREFIX = "state:";
+const COMPUTERS_KEY = "computers";
+const MAX_COMPUTERS = 20;
+/** A computer that has not pushed for this long is shown offline (it pushes at least every 5 minutes). */
+export const ONLINE_MS = 15 * 60_000;
 /** KV allows 25 MiB per value; the runner's state is far smaller. */
 export const MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024;
 const MIN_INGEST_TOKEN = 32;
 const NOTHING_PUSHED = "No snapshot has been pushed yet. Start autobots on your computer with publishing turned on.";
-const READ_ONLY = "This is the read-only copy on alderoberge.com. Make changes from the dashboard on your computer.";
+const READ_ONLY = "This is the hosted read-only copy. Make changes from the dashboard on your computer.";
 
 export const SECURITY_HEADERS: Record<string, string> = {
   "X-Content-Type-Options": "nosniff",
@@ -89,7 +94,7 @@ const json = (body: unknown, status = 200, extra: Record<string, string> = {}): 
 /** Errors in the shape the UI's api() helper reads: { error: { code, message } }. */
 const apiError = (status: number, code: string, message: string): Response => json({ error: { code, message } }, status, { "X-Autobots-Hosted": "1" });
 
-// ---- rate limits (per isolate, like management: a platform eviction resets them) -------------------
+// ---- rate limits (per isolate: a platform eviction resets them) -------------------
 const LIMITS: Record<string, number> = { auth: 20, ingest: 30 };
 const hits = new Map<string, { n: number; at: number }>();
 function overRateLimit(req: Request, bucket: string, nowMs = Date.now()): boolean {
@@ -155,6 +160,62 @@ export function isState(v: unknown): v is Record<string, unknown> {
   return typeof s.now === "number" && !!s.computer && typeof s.computer === "object" && Array.isArray(s.tasks) && Array.isArray(s.repos);
 }
 
+type State = Record<string, unknown> & { computer: Record<string, unknown>; tasks: Record<string, unknown>[]; repos: Record<string, unknown>[]; pushedAt: number; activity?: { t: number }[]; ideas?: unknown[]; goals?: unknown[]; computers?: Record<string, unknown>[] };
+
+/** The computer's display name from a pushed state, limited to a safe key. */
+export function computerName(s: Record<string, unknown>): string {
+  const n = (s.computer as Record<string, unknown> | undefined)?.name;
+  return typeof n === "string" ? n.trim().slice(0, 64) : "";
+}
+
+async function computerNames(env: Env): Promise<string[]> {
+  try {
+    const v = JSON.parse((await env.SNAPSHOT.get(COMPUTERS_KEY)) ?? "[]") as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * One dashboard over every computer that publishes: all their tasks (each marked with its computer), all their
+ * projects, and one card per computer with what it is running. Settings-like parts (providers, engines, ideas,
+ * goals) come from the computer that pushed last.
+ */
+export function mergeStates(states: State[], nowMs: number): Record<string, unknown> {
+  const sorted = [...states].sort((a, b) => b.pushedAt - a.pushedAt);
+  const latest = sorted[0]!;
+  const names = (s: State) => computerName(s);
+  const tasks = sorted.flatMap((s) => s.tasks.map((t) => ({ ...t, computer: names(s) })));
+  const repos = new Map<string, Record<string, unknown>>();
+  for (const s of sorted) {
+    for (const r of s.repos) {
+      const key = String(r.name);
+      const prev = repos.get(key);
+      repos.set(key, prev ? { ...prev, open: Number(prev.open ?? 0) + Number(r.open ?? 0) } : { ...r });
+    }
+  }
+  const computers = sorted.map((s) => {
+    const online = nowMs - s.pushedAt < ONLINE_MS;
+    // The pushing computer's own summary is the first entry of its computers list.
+    const self = (s.computers ?? []).find((c) => c.self) ?? {};
+    return { name: names(s), self: false, online, seenAt: s.pushedAt, data: (self as Record<string, unknown>).data ?? s.computer, ...(online ? {} : { error: "not publishing" }) };
+  });
+  const activity = sorted.flatMap((s) => (s.activity ?? []).map((a) => ({ ...a, msg: sorted.length > 1 ? `[${names(s)}] ${(a as { msg?: string }).msg ?? ""}` : (a as { msg?: string }).msg }))).sort((a, b) => a.t - b.t).slice(-200);
+  // Newest values win, but a part only an older push has (say, a computer on an older version) is kept.
+  const base = Object.assign({}, ...[...sorted].reverse()) as State;
+  return {
+    ...base,
+    hosted: true,
+    pushedAt: latest.pushedAt,
+    computer: { ...latest.computer, name: sorted.length > 1 ? `${sorted.length} computers` : latest.computer.name, running: sorted.flatMap((s) => (Array.isArray(s.computer.running) ? (s.computer.running as unknown[]) : [])) },
+    tasks,
+    repos: [...repos.values()],
+    computers,
+    activity,
+  };
+}
+
 async function ingestAllowed(req: Request, env: Env): Promise<boolean> {
   const token = bearer(req);
   if (!token || token.length > 512) return false;
@@ -200,8 +261,15 @@ async function route(req: Request, env: Env, f: Fetch): Promise<Response> {
       return new Response("bad json", { status: 400 });
     }
     if (!isState(parsed)) return new Response("bad snapshot", { status: 400 });
-    // The Worker stamps the push time itself, so the page can say how old the copy is.
-    await env.SNAPSHOT.put(STATE_KEY, JSON.stringify({ ...parsed, hosted: true, pushedAt: Date.now() }));
+    const name = computerName(parsed);
+    if (!name) return new Response("bad snapshot: computer.name", { status: 400 });
+    const names = await computerNames(env);
+    if (!names.includes(name)) {
+      if (names.length >= MAX_COMPUTERS) return new Response("too many computers", { status: 409 });
+      await env.SNAPSHOT.put(COMPUTERS_KEY, JSON.stringify([...names, name]));
+    }
+    // The Worker stamps the push time itself, so the page can say how old each computer's copy is.
+    await env.SNAPSHOT.put(STATE_PREFIX + name, JSON.stringify({ ...parsed, pushedAt: Date.now() }));
     return json({ ok: true });
   }
 
@@ -259,9 +327,19 @@ async function route(req: Request, env: Env, f: Fetch): Promise<Response> {
   }
 
   if (path === "/api/state") {
-    const raw = await env.SNAPSHOT.get(STATE_KEY);
-    if (!raw) return apiError(503, "no_snapshot", NOTHING_PUSHED);
-    return new Response(raw, { headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Autobots-Hosted": "1" } });
+    const states: State[] = [];
+    for (const name of await computerNames(env)) {
+      const raw = await env.SNAPSHOT.get(STATE_PREFIX + name);
+      if (raw) {
+        try {
+          states.push(JSON.parse(raw) as State);
+        } catch {
+          /* a broken entry is skipped; the next push replaces it */
+        }
+      }
+    }
+    if (!states.length) return apiError(503, "no_snapshot", NOTHING_PUSHED);
+    return new Response(JSON.stringify(mergeStates(states, Date.now())), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Autobots-Hosted": "1" } });
   }
   if (path.startsWith("/api/") || path.startsWith("/evidence/")) return apiError(404, "not_hosted", "Not available on the hosted copy. Open the dashboard on your computer for logs and live details.");
 

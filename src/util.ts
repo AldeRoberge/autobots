@@ -1,11 +1,14 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { statSync } from 'node:fs';
+import { appendFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import type { ProjectSwitch, State } from './types.ts';
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export const now = () => Date.now();
+/** One day in milliseconds. */
+export const DAY = 86_400_000;
 export const newId = () => randomBytes(4).toString('hex');
 export const hash = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 10);
 export const tail = (s: string, n: number) => (s.length > n ? '…' + s.slice(-n) : s);
@@ -14,8 +17,28 @@ export const oneLine = (s: string, n = 120) => {
   return t.length > n ? t.slice(0, n - 1) + '…' : t;
 };
 
-/** Resolve an executable on PATH (honours PATHEXT on Windows). */
-export function which(cmd: string, env: NodeJS.ProcessEnv = process.env): string | null {
+/** `~` and `~/x` (or `~\\x`) as the home folder, the way a shell reads them; other paths are returned as they are. */
+export function expandHome(p: string, home: string = homedir()): string {
+  return p === '~' ? home : /^~[\\/]/.test(p) ? join(home, p.slice(2)) : p;
+}
+
+/** True when `p` is an existing directory; false for files, missing paths and unreadable ones. */
+export function isDir(p: string): boolean {
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** The UTC calendar day of an epoch-ms time, as `YYYY-MM-DD`. */
+export const dayKey = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+/**
+ * The full path of `cmd` on `env.PATH`, or null. On Windows (`platform` win32) each `PATHEXT` extension is tried.
+ * `platform` is a parameter so callers that reason about another platform (and tests) get consistent answers.
+ */
+export function which(cmd: string, env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string | null {
   if (cmd.includes('/') || cmd.includes('\\')) {
     try {
       return statSync(cmd).isFile() ? cmd : null;
@@ -23,7 +46,7 @@ export function which(cmd: string, env: NodeJS.ProcessEnv = process.env): string
       return null;
     }
   }
-  const win = process.platform === 'win32';
+  const win = platform === 'win32';
   const exts = win ? (env.PATHEXT ?? '.EXE;.CMD;.BAT').split(';') : [''];
   for (const dir of (env.PATH ?? '').split(delimiter)) {
     if (!dir) continue;
@@ -166,9 +189,21 @@ export function sortByOrder<T extends { name: string }>(items: readonly T[], ord
 }
 
 /** Every per-project switch, in the order the Projects tab shows them. */
-export const PROJECT_SWITCHES: readonly ProjectSwitch[] = ['ideas', 'goals', 'files', 'ci', 'run'];
+export const PROJECT_SWITCHES: readonly ProjectSwitch[] = ['ideas', 'goals', 'files', 'ci', 'run', 'merge'];
 
-/** Whether `name` has switch `key` on. Everything is on until it is turned off. */
-export function projectOn(state: Pick<State, 'projects'>, name: string, key: ProjectSwitch): boolean {
-  return state.projects?.[name]?.[key] !== false;
+/**
+ * Whether `name` has switch `key` on. A switch nobody flipped takes its default: on, except "merge",
+ * whose default comes from the config file's `deliver` (see Runner.projectOn).
+ */
+export function projectOn(state: Pick<State, 'projects'>, name: string, key: ProjectSwitch, dflt = true): boolean {
+  return state.projects?.[name]?.[key] ?? dflt;
+}
+
+/** Append to a log file, best effort: a log that cannot be written never fails the work it records. */
+export function appendLog(file: string, s: string) {
+  try {
+    appendFileSync(file, s);
+  } catch {
+    /* logs are best effort */
+  }
 }

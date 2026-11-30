@@ -2,13 +2,9 @@ name = "autobots-dashboard"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
 
-# The read-only autobots dashboard at https://alderoberge.com/autobots, deployed the same way as management
-# (see docs/hosting.md). Only /autobots on alderoberge.com goes to this Worker; the rest of the domain stays on
-# Firebase Hosting, like /management, /home, /storage and /chess.
-routes = [
-  { pattern = "alderoberge.com/autobots", zone_name = "alderoberge.com" },
-  { pattern = "alderoberge.com/autobots/*", zone_name = "alderoberge.com" },
-]
+# The optional read-only autobots dashboard, served at https://<your-domain>/autobots (see docs/hosting.md).
+# No routes are committed: scripts/deploy-worker.ps1 adds them from AUTOBOTS_SITE_URL to wrangler.local.toml
+# (gitignored), so only /autobots on your domain goes to this Worker and the rest of the domain is untouched.
 
 # The dashboard files. The Worker runs first on every request, so the files are only served after sign-in.
 [assets]

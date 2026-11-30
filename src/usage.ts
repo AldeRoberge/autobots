@@ -1,5 +1,6 @@
 import type { ChatMessage } from './providers/types.ts';
 import type { ProviderStat } from './types.ts';
+import { DAY } from './util.ts';
 
 /**
  * Usage estimates for providers that do not report it.
@@ -81,7 +82,6 @@ export interface SpendEstimate {
 }
 
 const MIN = 60_000;
-const DAY = 86_400_000;
 
 /**
  * Best guess at how much of a provider's allowance is left, for providers whose responses carry no

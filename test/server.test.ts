@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { request, type IncomingHttpHeaders } from 'node:http';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { loadConfig, type Config } from '../src/config.ts';
 import { Registry } from '../src/providers/registry.ts';
 import { builtin } from '../src/providers/builtin.ts';
 import { Runner } from '../src/runner.ts';
+import { proofFor } from '../src/lan.ts';
 import { startServer } from '../src/server.ts';
 import { Log, Store } from '../src/store.ts';
 
@@ -180,6 +181,45 @@ describe('autobots server', () => {
       const r = await fetch(h.url + '/api/providers/groq/models');
       assert.equal(r.status, 502);
       assert.equal(((await r.json()) as Json).error.code, 'models_unavailable');
+    });
+  });
+
+  describe('project status table', () => {
+    it('reports branch and local state for each project', async () => {
+      const r = await fetch(h.url + '/api/repos/status');
+      assert.equal(r.status, 200);
+      const s = (await r.json()) as Json;
+      const demo = s.repos.find((x: Json) => x.name === 'demo');
+      assert.ok(demo, 'demo is listed');
+      assert.equal(typeof demo.branch, 'string');
+      assert.equal(typeof demo.changed, 'number');
+    });
+
+    it('refuses a bad operation, an empty list and an unknown project', async () => {
+      assert.equal((await post(h.url, '/api/repos/git', { op: 'reset', repos: ['demo'] })).status, 400);
+      assert.equal((await post(h.url, '/api/repos/git', { op: 'pull', repos: [] })).status, 400);
+      assert.equal((await post(h.url, '/api/repos/git', { op: 'pull', repos: ['nope'] })).status, 404);
+    });
+
+    it('needs a message to commit, and lists details for a project', async () => {
+      assert.equal((await post(h.url, '/api/repos/git', { op: 'commit', repos: ['demo'] })).status, 400);
+      const d = (await (await fetch(h.url + '/api/repos/detail?name=demo')).json()) as Json;
+      assert.ok(Array.isArray(d.files) && Array.isArray(d.recent));
+      assert.equal((await fetch(h.url + '/api/repos/detail?name=nope')).status, 404);
+    });
+
+    it('says why a project without a remote cannot pull', async () => {
+      const r = await post(h.url, '/api/repos/git', { op: 'pull', repos: ['demo'] });
+      assert.equal(r.status, 202);
+      assert.equal(((await r.json()) as Json).job.rows[0].name, 'demo');
+      let job: Json = null;
+      for (let i = 0; i < 100 && !job?.endedAt; i++) {
+        await new Promise((ok) => setTimeout(ok, 50));
+        job = ((await (await fetch(h.url + '/api/repos/git/job')).json()) as Json).job;
+      }
+      assert.ok(job.endedAt, 'the job finishes');
+      assert.equal(job.rows[0].state, 'failed');
+      assert.equal(job.rows[0].step, 'no remote');
     });
   });
 
@@ -409,9 +449,17 @@ describe('token auth', () => {
     assert.equal(r.status, 200);
   });
 
-  it('accepts the ab_token cookie', async () => {
+  it('still accepts the old raw-token ab_token cookie, and swaps it for a session cookie', async () => {
     const r = await raw(h.port, '/api/state', { headers: { cookie: 'ab_token=secret-token' } });
     assert.equal(r.status, 200);
+    const set = ([] as string[]).concat(r.headers['set-cookie'] ?? []);
+    assert.ok(set.some((c) => /^ab_session=[\w-]+\.[\w-]+\.[\w-]+;/.test(c)), 'a session cookie is set');
+    assert.ok(set.some((c) => /^ab_token=;.*Max-Age=0/.test(c)), 'the raw-token cookie is cleared');
+  });
+
+  it('answers 401 to a wrong ab_token cookie', async () => {
+    const r = await raw(h.port, '/api/state', { headers: { cookie: 'ab_token=nope' } });
+    assert.equal(r.status, 401);
   });
 
   it('login rejects a wrong token with 401', async () => {
@@ -431,10 +479,27 @@ describe('token auth', () => {
       body: JSON.stringify({ token: 'secret-token' }),
     });
     assert.equal(r.status, 200);
-    const cookie = String(r.headers['set-cookie'] ?? '');
-    assert.match(cookie, /^ab_token=secret-token/);
-    assert.match(cookie, /Max-Age=31536000/);
-    assert.match(cookie, /HttpOnly/);
+    const set = ([] as string[]).concat(r.headers['set-cookie'] ?? []);
+    const session = set.find((c) => c.startsWith('ab_session='));
+    assert.ok(session, 'a session cookie is set');
+    assert.match(session, /Max-Age=31536000/);
+    assert.match(session, /HttpOnly/);
+    assert.match(session, /SameSite=Strict/);
+    assert.ok(!set.join('\n').includes('secret-token'), 'the token itself never goes into a cookie');
+  });
+
+  it('the session cookie from login signs in, and a tampered one does not', async () => {
+    const login = await raw(h.port, '/api/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'secret-token' }),
+    });
+    const pair = ([] as string[]).concat(login.headers['set-cookie'] ?? []).find((c) => c.startsWith('ab_session='))!.split(';')[0]!;
+    const ok = await raw(h.port, '/api/state', { headers: { cookie: `other=1; ${pair}` } });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers['set-cookie'], undefined, 'a session cookie is not re-issued');
+    const bad = await raw(h.port, '/api/state', { headers: { cookie: pair.slice(0, -2) + (pair.endsWith('AA') ? 'BB' : 'AA') } });
+    assert.equal(bad.status, 401);
   });
 });
 
@@ -491,6 +556,133 @@ describe('peers', () => {
     } finally {
       await teardown(a);
       await teardown(b);
+    }
+  });
+});
+
+describe('finding computers', () => {
+  it('proves it knows the token without needing one, and gives nothing to a bad request', async () => {
+    const h = await harness({ token: 'secret-token', name: 'bee' });
+    try {
+      const nonce = 'ab'.repeat(8);
+      const ok: Json = await (await fetch(`${h.url}/api/hello?nonce=${nonce}`)).json();
+      assert.equal(ok.name, 'bee');
+      assert.equal(ok.proof, proofFor('secret-token', nonce));
+      assert.ok(!JSON.stringify(ok).includes('secret-token'));
+      assert.equal((await fetch(`${h.url}/api/hello?nonce=nothex!`)).status, 404);
+      assert.equal((await fetch(`${h.url}/api/hello`)).status, 404);
+    } finally {
+      await teardown(h);
+    }
+  });
+  const stateOf = async (h: Harness): Promise<Json> => (await fetch(h.url + '/api/state', { headers: { authorization: `Bearer ${h.cfg.token}` } })).json();
+  it('adds a computer that announces itself with the same token, and only that one', { skip: !Object.values(networkInterfaces()).some((l) => l?.some((a) => a.family === 'IPv4' && !a.internal)) && 'no network interface' }, async () => {
+    const a = await harness({ token: 'shared', name: 'ay', host: '0.0.0.0' });
+    const b = await harness({ token: 'shared', name: 'bee', host: '0.0.0.0' });
+    const c = await harness({ token: 'other', name: 'sea', host: '0.0.0.0' });
+    try {
+      let comps: Json[] = [];
+      const end = Date.now() + 15_000;
+      while (Date.now() < end) {
+        comps = (await stateOf(a)).computers;
+        if (comps.some((x) => x.name === 'bee' && x.online)) break;
+        await sleep(300);
+      }
+      const bee = comps.find((x) => x.name === 'bee');
+      assert.ok(bee?.online, 'bee is found without anyone typing an address');
+      assert.equal(comps.filter((x) => x.name === 'bee').length, 1, 'found once, not once per network adapter');
+      assert.ok(!comps.some((x) => x.name === 'sea'), 'a computer with another token is not added');
+      const st: Json = await stateOf(a);
+      assert.ok(st.nearby.some((n: Json) => n.name === 'sea' && n.why === 'token'), 'it is offered with its token instead');
+    } finally {
+      await teardown(a);
+      await teardown(b);
+      await teardown(c);
+    }
+  });
+  it('says why it is not looking when only this computer can reach it', async () => {
+    const h = await harness();
+    try {
+      const s: Json = await getState(h.url);
+      assert.equal(s.finding.on, false);
+      assert.match(s.finding.why, /loopback|token/);
+      assert.deepEqual(s.nearby, []);
+    } finally {
+      await teardown(h);
+    }
+  });
+});
+
+describe('orchestrator summary', () => {
+  it('reports each agent with its project, engine, branch and stage, plus what needs you and what finished', async () => {
+    const h = await harness();
+    try {
+      const t0 = Date.now();
+      const base = { key: '', prompt: 'p', priority: 2 as const, source: 'manual' as const, blockedCount: 0, created: t0, updated: t0 };
+      h.runner.store.mutate((s) => {
+        s.tasks.push(
+          { ...base, id: 'run1', key: 'k1', repo: 'demo', title: 'Working', status: 'running', phase: 'engine is editing', attempts: [{ n: 1, engine: 'claude', startedAt: t0, steps: [{ key: 'worktree', label: 'Worktree', state: 'done' }, { key: 'engine:claude', label: 'Run engine', state: 'running' }, { key: 'verify', label: 'Repo checks', state: 'pending' }] }] },
+          { ...base, id: 'blk1', key: 'k2', repo: 'demo', title: 'Stuck', status: 'blocked', note: 'checks failed', attempts: [] },
+          { ...base, id: 'del1', key: 'k3', repo: 'demo', title: 'Done', status: 'delivered', attempts: [{ n: 1, engine: 'claude', startedAt: t0, outcome: 'delivered', delivered: 'pr', branch: 'autobots/del1', prUrl: 'https://example.invalid/pr/1' }] },
+        );
+      });
+      const sum: Json = await (await fetch(h.url + '/api/summary')).json();
+      const a = sum.running.find((x: Json) => x.id === 'run1');
+      assert.equal(a.repo, 'demo');
+      assert.equal(a.engine, 'claude');
+      assert.equal(a.branch, 'autobots/run1');
+      assert.equal(a.base, 'main');
+      assert.equal(a.step, 'Run engine');
+      assert.deepEqual([a.done, a.steps], [1, 3]);
+      assert.deepEqual(sum.needsYou.map((x: Json) => x.id), ['blk1']);
+      assert.equal(sum.needsYou[0].note, 'checks failed');
+      assert.equal(sum.needsYou[0].ask.to, 'look at the failing checks');
+      const d = sum.reports.find((x: Json) => x.id === 'del1');
+      assert.equal(d.how, 'pr');
+      assert.equal(d.branch, 'autobots/del1');
+      // The same report reaches every dashboard (and the hosted copy) through `computers`.
+      const self = (await getState(h.url)).computers.find((c: Json) => c.self);
+      assert.equal(self.data.running[0].branch, 'autobots/run1');
+    } finally {
+      await teardown(h);
+    }
+  });
+});
+
+describe('POST /api/ask (Ask AI)', () => {
+  it('refuses an empty question and streams a clear error when no provider can answer', async () => {
+    // Every provider off, so nothing is called for real even where keys are set.
+    const h = await harness({ disabledProviders: builtin.map((b) => b.id) });
+    try {
+      const bad = await post(h.url, '/api/ask', { messages: [{ role: 'user', content: '  ' }] });
+      assert.equal(bad.status, 400);
+      const res = await post(h.url, '/api/ask', { messages: [{ role: 'user', content: 'what is running?' }], mode: 'smart' });
+      assert.equal(res.status, 200);
+      assert.match(res.headers.get('content-type') ?? '', /text\/event-stream/);
+      const events = (await res.text()).split('\n\n').filter(Boolean).map((f) => JSON.parse(f.replace(/^data: /, '')) as { type: string; message?: string });
+      assert.deepEqual(events.map((e) => e.type), ['error', 'done']);
+      assert.match(events[0]!.message!, /provider/);
+    } finally {
+      await teardown(h);
+    }
+  });
+});
+
+describe('POST /api/engines/install (Install now)', () => {
+  it('refuses unknown engines and engines it cannot install, and shows installable on the state', async () => {
+    const fake = { command: 'node', args: ['-e', ''] };
+    const h = await harness({ engines: { order: ['mine'], custom: { mine: fake } } });
+    try {
+      assert.equal((await post(h.url, '/api/engines/install', { engine: 'nope' })).status, 404);
+      // A ready engine (node is on PATH) and a custom command autobots does not know how to install: both refused.
+      assert.equal((await post(h.url, '/api/engines/install', { engine: 'mine' })).status, 409);
+      assert.equal((await post(h.url, '/api/engines/install', { engine: 'api' })).status, 409);
+      assert.equal((await post(h.url, '/api/engines/install', { engine: 'mine' }, { 'content-type': 'application/json' })).status, 403);
+      const s = await getState(h.url);
+      assert.equal(s.engines.find((e: Json) => e.name === 'mine').installable, false);
+      assert.deepEqual(s.installs, {});
+    } finally {
+      await teardown(h);
     }
   });
 });

@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it, test } from 'node:test';
-import { REPLIES_DIR, askJson, createGoal } from '../src/brain.ts';
+import { REPLIES_DIR, askJson, createGoal, intakeTask } from '../src/brain.ts';
 import { Ops } from '../src/ops.ts';
 import { ReplyError, extractJson, extractList, extractObject } from '../src/reply.ts';
 import type { Runner } from '../src/runner.ts';
@@ -200,5 +200,54 @@ describe('askJson', () => {
     for (let i = 0; i < 200 && goal.status === 'planning'; i++) await new Promise((res) => setTimeout(res, 10));
     assert.equal(goal.items[0]!.state, 'skipped');
     assert.equal(added.length, 0);
+  });
+});
+
+describe('intakeTask: one project, with questions back', () => {
+  const homes: string[] = [];
+  after(() => homes.forEach((h) => rmSync(h, { recursive: true, force: true })));
+  const sig = () => AbortSignal.timeout(5000);
+
+  it('asks the owner when the model says the request is unclear', async () => {
+    const { r, home, added } = fakeRunner(['{"ready":false,"questions":["Which page?","Dark or light?","a","b"]}']);
+    homes.push(home);
+    const out = await intakeTask(r, { repo: 'VVD', text: 'Make it nicer' }, sig());
+    assert.deepEqual(out, { questions: ['Which page?', 'Dark or light?', 'a'] });
+    assert.equal(added.length, 0, 'nothing is queued until the questions are answered');
+  });
+
+  it('queues the task once the questions are answered, and never asks twice', async () => {
+    const { r, home, added, asked } = fakeRunner(['{"ready":false,"questions":["Still unsure?"],"title":"Polish the home page","prompt":"Restyle index.html"}']);
+    homes.push(home);
+    const out = await intakeTask(r, { repo: 'VVD', text: 'Make it nicer', answers: [{ q: 'Which page?', a: 'the home page' }] }, sig());
+    assert.deepEqual(out, { id: 'task1', title: undefined, asked: true });
+    assert.match(added[0]!.prompt, /^Polish the home page\n\nRestyle index\.html/);
+    assert.match(asked[0]!.user, /Q: Which page\?\nA: the home page/);
+  });
+
+  it('queues a clear request straight away', async () => {
+    const { r, home, added } = fakeRunner(['{"ready":true,"title":"Add a LICENSE","prompt":"Create LICENSE (MIT)."}']);
+    homes.push(home);
+    const out = await intakeTask(r, { repo: 'VVD', text: 'add a license' }, sig());
+    assert.ok('id' in out && !out.asked);
+    assert.match(added[0]!.prompt, /^Add a LICENSE\n\nCreate LICENSE/);
+  });
+
+  it('"skip" queues exactly what was written without asking a model', async () => {
+    const { r, home, added, asked } = fakeRunner([]);
+    homes.push(home);
+    await intakeTask(r, { repo: 'VVD', text: 'Fix the footer\nit overlaps', skip: true }, sig());
+    assert.equal(asked.length, 0);
+    assert.equal(added[0]!.prompt, 'Fix the footer\n\nFix the footer\nit overlaps');
+  });
+
+  it('queues as written when the model cannot be read, and for an unknown project it refuses', async () => {
+    const { r, home, added, logs } = fakeRunner(['nonsense', 'still nonsense']);
+    homes.push(home);
+    const out = await intakeTask(r, { repo: 'VVD', text: 'Fix the footer' }, sig());
+    assert.ok('id' in out);
+    assert.match(added[0]!.prompt, /Fix the footer/);
+    assert.ok(logs.some((l) => /queued it as written/.test(l)));
+    await assert.rejects(intakeTask(r, { repo: 'nope', text: 'x' }, sig()), /unknown project/);
   });
 });

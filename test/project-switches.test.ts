@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -11,6 +11,7 @@ import { builtin } from '../src/providers/builtin.ts';
 import { Registry } from '../src/providers/registry.ts';
 import { PROJECT_PAUSED, Runner } from '../src/runner.ts';
 import { startServer } from '../src/server.ts';
+import { removeTemp, settle } from './teardown.ts';
 import { Log, Store } from '../src/store.ts';
 import type { Idea, Repo, State } from '../src/types.ts';
 import { projectOn } from '../src/util.ts';
@@ -79,16 +80,34 @@ describe('per-project switches', () => {
   });
   after(async () => {
     await close();
-    runner.store.flush();
-    rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await settle(runner);
+    removeTemp(base);
   });
 
   it('starts with every switch on, and stores nothing for them', async () => {
     await runner.refresh();
     const s = await state();
-    for (const r of s.repos) assert.deepEqual(r.switches, { ideas: true, goals: true, files: true, ci: true, run: true }, r.name);
+    for (const r of s.repos) assert.deepEqual(r.switches, { ideas: true, goals: true, files: true, ci: true, run: true, merge: true }, r.name);
     runner.store.flush();
     assert.equal(onDisk().projects, undefined);
+  });
+
+  it('gives each project its table cells, and checks them again on request', async () => {
+    await runner.refresh();
+    let s = await state();
+    const alpha = s.repos.find((r: Json) => r.name === 'alpha');
+    // A local repo: nothing to read from GitHub, so it says so instead of "unknown".
+    assert.deepEqual([alpha.view.status.label, alpha.view.ci.label, alpha.view.deploy.label, alpha.view.prs.label], ['local', 'no CI', 'none', '—']);
+    assert.deepEqual(s.facts, { at: null, busy: false });
+    const post = () => fetch(url + '/api/repos/facts', { method: 'POST', headers: { 'x-autobots': '1', 'content-type': 'application/json' }, body: '{}' });
+    const first = await post();
+    assert.equal(first.status, 202);
+    while (runner.facts.busy) await new Promise((r) => setTimeout(r, 20));
+    s = await state();
+    assert.equal(typeof s.facts.at, 'number');
+    assert.ok(s.repos.every((r: Json) => typeof r.view.fetchedAt === 'number'));
+    const again = await post();
+    assert.equal(again.status, 429, 'a second check right after the first is refused');
   });
 
   it('turns a switch off and on, storing only what is off', async () => {
@@ -112,8 +131,8 @@ describe('per-project switches', () => {
     runner.store.flush();
     const again = await boot(base, root);
     await again.refresh();
-    assert.deepEqual(again.projectSwitches('gamma'), { ideas: true, goals: false, files: true, ci: false, run: true });
-    assert.deepEqual(again.projectSwitches('alpha'), { ideas: true, goals: true, files: true, ci: true, run: true });
+    assert.deepEqual(again.projectSwitches('gamma'), { ideas: true, goals: false, files: true, ci: false, run: true, merge: true });
+    assert.deepEqual(again.projectSwitches('alpha'), { ideas: true, goals: true, files: true, ci: true, run: true, merge: true });
     await flip({ repo: 'gamma', key: 'goals', on: true });
     await flip({ repo: 'gamma', key: 'ci', on: true });
   });

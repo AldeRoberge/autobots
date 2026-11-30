@@ -10,7 +10,7 @@ import { newId, now, oneLine } from './util.ts';
  * is nested under it and inherits its project.
  */
 
-export type OpKind = 'runner' | 'task' | 'scout' | 'plan' | 'ci' | 'provider' | 'probe' | 'scan' | 'index' | 'merge' | 'deploy' | 'assistant';
+export type OpKind = 'runner' | 'task' | 'scout' | 'plan' | 'ci' | 'provider' | 'probe' | 'scan' | 'index' | 'merge' | 'deploy' | 'assistant' | 'facts' | 'orchestrate';
 export type OpOutcome = 'ok' | 'failed' | 'cancelled';
 
 export interface Op {

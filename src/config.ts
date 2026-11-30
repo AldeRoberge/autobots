@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Deliver, DeployConfig } from './types.ts';
+import { expandHome } from './util.ts';
 
 export interface CustomEngine {
   command: string;
@@ -57,20 +58,35 @@ export interface Config {
   /** One shared secret (env AUTOBOTS_TOKEN). The browser stores it once; there is no sign-in flow. */
   token: string;
   /** Other computers running autobots; their state is merged into this dashboard. */
-  peers: { name: string; url: string; token?: string }[];
+  peers: { name: string; url: string; token?: string; /** true when it was found on the network rather than typed in */ auto?: boolean }[];
+  /** Computers you removed from the list: they are not added again when they are found on the network. */
+  ignoredPeers: string[];
+  /** Announce this computer on the local network and add the ones found there (needs a non-loopback host and a token). */
+  discovery: boolean;
   /** Provider plugin ids to leave alone. */
   disabledProviders: string[];
   engines: { order: string[]; custom: Record<string, CustomEngine> };
   repos: Record<string, RepoConfig>;
   /** Local code search for every engine: an index of all repos, served to CLI engines as an MCP server. */
   codeIndex: boolean;
+  /** Every 30 minutes, cancel vague, duplicate and stale auto-found tasks and suggest tasks from TODO/FIXME notes. */
+  orchestrator: boolean;
+  /**
+   * Watch for fixes made outside autobots (a copied prompt pasted into another AI): commits and pull requests that carry
+   * `Autobots-Task: <id>` are checked and close their task. Every 5 minutes, only for repos with open tasks.
+   */
+  outsideFixes: boolean;
   /** Extra MCP servers (name → how to start it) handed to the claude and codex engines. */
   mcpServers: Record<string, McpServerConfig>;
-  /** Push a read-only copy of the dashboard to the hosted Worker (alderoberge.com/autobots). Empty url = off. */
+  /** Push a read-only copy of the dashboard to the hosted Worker (docs/hosting.md). Empty url = off. */
   publish: PublishConfig;
+  /** First-run setup: set once the user finishes (or skips) the Setup wizard. `at` is an ISO date, '' while not done. */
+  onboarding: { done: boolean; at: string };
+  /** true when config.json has a `roots` list the user (or the Setup wizard) chose, false when roots are the built-in default. */
+  rootsChosen: boolean;
 }
 export interface PublishConfig {
-  /** The Worker's base URL, e.g. https://alderoberge.com/autobots. Env AUTOBOTS_PUBLISH_URL. */
+  /** The Worker's base URL, e.g. https://example.com/autobots. Env AUTOBOTS_PUBLISH_URL. */
   url: string;
   /** The Worker's INGEST_TOKEN. Env AUTOBOTS_PUBLISH_TOKEN. */
   token: string;
@@ -92,10 +108,19 @@ type Partialish = Partial<Omit<Config, 'engines'>> & {
   scout?: Partial<ScoutConfig>;
 };
 
+/**
+ * Project folders from env AUTOBOTS_ROOTS (separated like PATH: `:` on Linux and macOS, `;` on Windows), or null when unset.
+ * Used by the Docker image, where the repos are mounted at a fixed place. `roots` in config.json still wins.
+ */
+export function envRoots(env: NodeJS.ProcessEnv = process.env): string[] | null {
+  const list = (env.AUTOBOTS_ROOTS ?? '').split(delimiter).map((r) => r.trim()).filter(Boolean);
+  return list.length ? list.map((r) => resolve(r)) : null;
+}
+
 export function defaults(home: string): Config {
   return {
     home,
-    roots: [dirname(PROJECT_ROOT)],
+    roots: envRoots() ?? [dirname(PROJECT_ROOT)],
     deliver: 'merge',
     concurrency: 8,
     perRepo: 4,
@@ -109,17 +134,45 @@ export function defaults(home: string): Config {
     ci: true,
     port: 4790,
     scout: { repoHours: 6, gapMin: 10, maxPerDay: 30, autoQueue: true },
-    name: hostname(),
+    name: process.env.AUTOBOTS_NAME || hostname(),
     host: '127.0.0.1',
     token: process.env.AUTOBOTS_TOKEN ?? '',
     peers: [],
+    ignoredPeers: [],
+    discovery: true,
     disabledProviders: [],
-    engines: { order: ['claude', 'codex', 'lmlink', 'bionic', 'api'], custom: {} },
+    engines: { order: ['claude', 'codex', 'antigravity', 'lmlink', 'bionic', 'api'], custom: {} },
     repos: {},
     codeIndex: true,
+    orchestrator: true,
+    outsideFixes: true,
     mcpServers: {},
     publish: { url: process.env.AUTOBOTS_PUBLISH_URL ?? '', token: process.env.AUTOBOTS_PUBLISH_TOKEN ?? '', minGapMs: 2 * 60_000 },
+    onboarding: { done: false, at: '' },
+    rootsChosen: false,
   };
+}
+
+/**
+ * Merge `patch` into `<home>/config.json` (top-level keys only), keeping everything else the user wrote.
+ * Written through a temp file and a rename, so a crash never leaves half a file. Throws when the existing file is not valid JSON.
+ */
+export function saveConfigKeys(home: string, patch: Record<string, unknown>): void {
+  mkdirSync(home, { recursive: true });
+  const f = join(home, 'config.json');
+  let file: Record<string, unknown> = {};
+  if (existsSync(f)) {
+    try {
+      const v: unknown = JSON.parse(readFileSync(f, 'utf8'));
+      if (v === null || typeof v !== 'object' || Array.isArray(v)) throw new Error('not an object');
+      file = v as Record<string, unknown>;
+    } catch {
+      throw new Error('config.json is not valid JSON, so the change could not be saved; fix or delete the file');
+    }
+  }
+  const tmp = `${f}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ ...file, ...patch }, null, 2) + '\n');
+  renameSync(tmp, f);
 }
 
 /** Load `<home>/config.json` over the defaults. Bad values fall back to defaults. */
@@ -139,7 +192,7 @@ export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT
   const num = (v: unknown, d: number, min = 1) => (typeof v === 'number' && v >= min ? v : d);
   return {
     ...base,
-    roots: Array.isArray(m.roots) && m.roots.length ? m.roots.map((r) => resolve(r)) : base.roots,
+    roots: Array.isArray(m.roots) && m.roots.length ? m.roots.map((r) => resolve(expandHome(String(r)))) : base.roots,
     deliver: m.deliver && ['merge', 'pr', 'branch'].includes(m.deliver) ? m.deliver : base.deliver,
     concurrency: Math.min(num(m.concurrency, base.concurrency), 64),
     perRepo: Math.min(num(m.perRepo, base.perRepo), 16),
@@ -159,9 +212,12 @@ export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT
       autoQueue: typeof m.scout?.autoQueue === 'boolean' ? m.scout.autoQueue : base.scout.autoQueue,
     },
     name: m.name || base.name,
-    host: m.host || base.host,
+    // env AUTOBOTS_HOST wins over the file: a container must listen on 0.0.0.0 even when it reuses a data folder written by a desktop install.
+    host: process.env.AUTOBOTS_HOST || m.host || base.host,
     token: m.token || base.token,
     peers: Array.isArray(m.peers) ? m.peers.filter((p) => p && p.url && p.name) : [],
+    ignoredPeers: Array.isArray(m.ignoredPeers) ? m.ignoredPeers.filter((x): x is string => typeof x === 'string') : [],
+    discovery: typeof m.discovery === 'boolean' ? m.discovery : base.discovery,
     disabledProviders: Array.isArray(m.disabledProviders) ? m.disabledProviders : [],
     engines: {
       order: m.engines?.order ?? base.engines.order,
@@ -169,6 +225,8 @@ export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT
     },
     repos: m.repos ?? {},
     codeIndex: m.codeIndex ?? base.codeIndex,
+    orchestrator: typeof m.orchestrator === 'boolean' ? m.orchestrator : base.orchestrator,
+    outsideFixes: typeof m.outsideFixes === 'boolean' ? m.outsideFixes : base.outsideFixes,
     publish: {
       url: (typeof m.publish?.url === 'string' && m.publish.url ? m.publish.url : base.publish.url).replace(/\/+$/, ''),
       token: typeof m.publish?.token === 'string' && m.publish.token ? m.publish.token : base.publish.token,
@@ -178,6 +236,8 @@ export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT
     mcpServers: Object.fromEntries(
       Object.entries(m.mcpServers ?? {}).filter(([n, s]) => /^[\w-]+$/.test(n) && s && typeof s.command === 'string' && Array.isArray(s.args ?? [])).map(([n, s]) => [n, { ...s, args: s.args ?? [] }]),
     ),
+    onboarding: { done: m.onboarding?.done === true, at: typeof m.onboarding?.at === 'string' ? m.onboarding.at : '' },
+    rootsChosen: (Array.isArray(m.roots) && m.roots.length > 0) || envRoots() !== null,
   };
 }
 

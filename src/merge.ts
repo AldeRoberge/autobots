@@ -1,8 +1,9 @@
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { git, gitRaw } from './git.ts';
+import type { RunnerHost } from './runner.ts';
 import type { Repo, Task } from './types.ts';
-import { run, tail, which } from './util.ts';
+import { appendLog, now, run, tail, which } from './util.ts';
 import { detectChecks, install, linkModules, unlinkModules, usesNode, verifyChange } from './verify.ts';
 
 export interface MergeCtx {
@@ -102,5 +103,50 @@ export async function mergeDelivered(c: MergeCtx): Promise<MergeResult> {
     } catch {
       /* next boot clears wt/ */
     }
+  }
+}
+
+/** Merge a task delivered to a branch or pull request, then deploy it if the repo deploys. Resolves when done. */
+export async function mergeTask(h: Pick<RunnerHost, 'cfg' | 'log' | 'repo' | 'mergeable' | 'merging' | 'lock' | 'set' | 'tick' | 'ops'>, t: Task): Promise<{ ok: boolean; reason: string }> {
+  const repo = h.repo(t.repo);
+  if (!repo) return { ok: false, reason: `${t.repo} is no longer on disk` };
+  if (!h.mergeable(t)) return { ok: false, reason: 'this task has nothing waiting to be merged' };
+  h.merging.add(t.id);
+  const ac = new AbortController();
+  const logFile = join(h.cfg.home, 'runs', `${t.id}-merge.log`);
+  const op = h.ops.start({ kind: 'merge', title: `Merge "${t.title}"`, project: repo.name, task: t.id, step: `waiting for other work on ${repo.name}`, detail: `into ${repo.defaultBranch}`, root: true });
+  let ok = false;
+  let why = '';
+  try {
+    h.log.add('info', `merging "${t.title}" into ${repo.defaultBranch}`, t.id);
+    const r = await h.lock(repo.name)(() =>
+      mergeDelivered({
+        home: h.cfg.home,
+        repo,
+        task: t,
+        verifyTimeoutMs: h.cfg.verifyTimeoutMs,
+        signal: ac.signal,
+        phase: (p) => {
+          op.step(p);
+          h.set(t, (x) => void (x.phase = p));
+        },
+        log: (s) => appendLog(logFile, s),
+      }),
+    );
+    ok = r.ok;
+    why = r.ok ? r.how : r.reason;
+    h.set(t, (x) => {
+      delete x.phase;
+      if (!r.ok) return void (x.note = `Merge failed: ${r.reason}`);
+      x.note = r.how;
+      x.merged = { commit: r.commit, at: now(), branch: repo.defaultBranch, by: 'you', how: r.how };
+      if (repo.deploy) x.deploy = { state: 'pending', commit: r.commit, queuedAt: now() };
+    });
+    h.log.add(r.ok ? 'ok' : 'warn', r.ok ? `${r.how}: ${t.title}` : `could not merge "${t.title}": ${r.reason}`, t.id);
+    h.tick();
+    return r.ok ? { ok: true, reason: r.how } : r;
+  } finally {
+    op.end(ok ? 'ok' : 'failed', why || undefined);
+    h.merging.delete(t.id);
   }
 }
