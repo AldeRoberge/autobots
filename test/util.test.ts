@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { hash, newId, now, oneLine, sleep, tail, which } from '../src/util.ts';
+import { dayKey, hash, isDir, newId, now, oneLine, sleep, tail, which } from '../src/util.ts';
 
 test('sleep resolves after roughly the requested delay', async () => {
   const start = Date.now();
@@ -77,4 +77,34 @@ test('remoteSlug reads owner/repo from origin URLs', async () => {
   assert.equal(remoteSlug('git@github.com:AldeRoberge/autobots.git'), 'AldeRoberge/autobots');
   assert.equal(remoteSlug('https://gitlab.com/a/b/'), 'a/b');
   assert.equal(remoteSlug(''), '');
+});
+
+test('isDir is true only for an existing directory', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'autobots-isdir-'));
+  try {
+    const file = join(dir, 'f.txt');
+    writeFileSync(file, 'x');
+    assert.equal(isDir(dir), true);
+    assert.equal(isDir(file), false);
+    assert.equal(isDir(join(dir, 'missing')), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('dayKey names the UTC day of a timestamp', () => {
+  assert.equal(dayKey(Date.UTC(2026, 0, 2, 23, 59)), '2026-01-02');
+  assert.equal(dayKey(Date.UTC(2026, 0, 3, 0, 0)), '2026-01-03');
+});
+
+test('which tries PATHEXT only for the platform it is asked about, whatever the host', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'autobots-which-'));
+  try {
+    writeFileSync(join(dir, 'tool.EXE'), '');
+    const env = { PATH: dir, PATHEXT: '.EXE;.CMD' };
+    assert.equal(which('tool', env, 'win32'), join(dir, 'tool.EXE'));
+    assert.equal(which('tool', env, 'linux'), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
