@@ -92,6 +92,15 @@ export function parseSystemctl(out: string): RunnerService[] {
   });
 }
 
+/** macOS: `launchctl list` (PID, status, label per line); the runner's svc.sh installs `actions.runner.<scope>.<name>`. */
+export function parseLaunchctl(out: string): RunnerService[] {
+  return out.split('\n').flatMap((line) => {
+    const [pid, , label] = line.trim().split(/\s+/);
+    if (!label || !/^actions\.runner\./i.test(label)) return [];
+    return [{ name: label, repo: repoFromServiceName(label), running: /^\d+$/.test(pid ?? '') }];
+  });
+}
+
 /** Collects one reading. Keeps the CPU times of the last call so usage is measured over the time between calls. */
 export class Machine {
   private last?: { idle: number; total: number };
@@ -161,11 +170,13 @@ export class Machine {
         ? this.exec('powershell', ['-NoProfile', '-Command', "@(Get-Service -Name 'actions.runner.*' -ErrorAction SilentlyContinue | Select-Object Name,@{n='Status';e={[string]$_.Status}}) | ConvertTo-Json -Compress"])
         : process.platform === 'linux'
           ? this.exec('systemctl', ['list-units', '--type=service', '--all', '--no-legend', '--plain', 'actions.runner.*'])
-          : Promise.resolve({ ok: false, out: '' }),
+          : process.platform === 'darwin'
+            ? this.exec('launchctl', ['list'])
+            : Promise.resolve({ ok: false, out: '' }),
     ]);
     return {
       gpus: gpu.ok ? parseNvidiaSmi(gpu.out).slice(0, 8) : [],
-      runners: (process.platform === 'win32' ? parseWindowsServices(services.out) : parseSystemctl(services.out)).slice(0, 20),
+      runners: (process.platform === 'win32' ? parseWindowsServices(services.out) : process.platform === 'darwin' ? parseLaunchctl(services.out) : parseSystemctl(services.out)).slice(0, 20),
     };
   }
 }

@@ -131,7 +131,7 @@ export async function onboard(r: Runner, opt: { interactive: boolean; serverRunn
   await keysStep(r, say);
   say('\n3/3  Subscriptions and engines');
   say('To track a Claude or ChatGPT subscription:   autobots signin claude   |   autobots signin codex');
-  say('To install the coding engines (Windows):     setup.bat   (or "Install now" on the dashboard\'s Providers tab)');
+  say(`To install the coding engines:              ${process.platform === 'win32' ? 'setup.bat' : './setup.sh'}   (or "Install now" on the dashboard's Providers tab)`);
   say('');
   printChecklist(onboardingStatus(r), say);
   markDone(r);

@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import type { ProjectSwitch, State } from './types.ts';
 
@@ -14,8 +15,13 @@ export const oneLine = (s: string, n = 120) => {
   return t.length > n ? t.slice(0, n - 1) + '…' : t;
 };
 
-/** Resolve an executable on PATH (honours PATHEXT on Windows). */
-export function which(cmd: string, env: NodeJS.ProcessEnv = process.env): string | null {
+/** `~` and `~/x` (or `~\\x`) as the home folder, the way a shell reads them; other paths are returned as they are. */
+export function expandHome(p: string, home: string = homedir()): string {
+  return p === '~' ? home : /^~[\\/]/.test(p) ? join(home, p.slice(2)) : p;
+}
+
+/** Resolve an executable on PATH (honours PATHEXT on Windows). `platform` is for tests. */
+export function which(cmd: string, env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string | null {
   if (cmd.includes('/') || cmd.includes('\\')) {
     try {
       return statSync(cmd).isFile() ? cmd : null;
@@ -23,7 +29,7 @@ export function which(cmd: string, env: NodeJS.ProcessEnv = process.env): string
       return null;
     }
   }
-  const win = process.platform === 'win32';
+  const win = platform === 'win32';
   const exts = win ? (env.PATHEXT ?? '.EXE;.CMD;.BAT').split(';') : [''];
   for (const dir of (env.PATH ?? '').split(delimiter)) {
     if (!dir) continue;

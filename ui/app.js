@@ -1923,7 +1923,7 @@ function installBtn(e) {
 /** What the install is doing or did, inside the engine row. */
 function installPanel(e) {
   const job = S.installs?.[e.name];
-  if (!job) return e.installable && !S.hosted ? h('div', { class: 'meta' }, 'Not installed. “Install now” puts it in your own user folders and adds it to PATH, so it needs no admin rights.') : null;
+  if (!job) return e.installable && !S.hosted ? h('div', { class: 'meta' }, 'Not installed. “Install now” puts it in your own user folders, so it needs no admin rights.') : null;
   const cls = job.state === 'failed' ? 's-failed' : job.state === 'done' ? 's-ok' : 's-active';
   return h('div', { class: 'perr', 'data-install': job.state },
     h('div', { class: 'meta', style: 'display:block' },
@@ -3972,7 +3972,10 @@ function restartCommands(l) {
     ];
   }
   const d = l?.dir ? `"${l.dir}"` : '~/autobots';
-  return [{ label: 'Terminal', cmd: `cd ${d} && npm run up`, how: 'Paste it into a terminal and press Enter.' }];
+  return [
+    { label: 'Terminal', cmd: `cd ${d} && ./run.sh`, how: 'Paste it into a terminal and press Enter. It stops any older copy, starts autobots and opens this page.' },
+    { label: 'npm', cmd: `cd ${d} && npm run up`, how: 'Starts the runner only, in the foreground.' },
+  ];
 }
 /** Replaces an element's children; like h(), skips null and flattens arrays. */
 const fill = (el, ...kids) => (el.replaceChildren(), add(el, kids));
@@ -4446,7 +4449,7 @@ function suFolders(ob) {
   const current = h('div', { class: 'stack' }, roots.map((d) => h('div', { class: 'row', style: 'align-items:center;border:0;padding:0' },
     h('span', { class: 'mono grow', style: 'overflow-wrap:anywhere' }, d),
     h('button', { class: 'btn sm', type: 'button', disabled: roots.length < 2 || null, title: roots.length < 2 ? 'Keep at least one folder' : 'Stop looking for projects here', onclick: () => suSaveRoots(roots.filter((x) => x !== d), 'Folder removed') }, 'Remove'))));
-  const path = h('input', { type: 'text', placeholder: 'C:\\Users\\you\\code', 'aria-label': 'Folder path', value: SU.path, style: 'flex:1;min-width:180px', oninput: (e) => { SU.path = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') suScan('folder', SU.path); } });
+  const path = h('input', { type: 'text', placeholder: (launchInfo()?.os ?? (/Windows/i.test(navigator.userAgent) ? 'win32' : '')) === 'win32' ? 'C:\\Users\\you\\code' : '~/code', 'aria-label': 'Folder path', value: SU.path, style: 'flex:1;min-width:180px', oninput: (e) => { SU.path = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') suScan('folder', SU.path); } });
   const scanning = sc?.state === 'running';
   const sug = sc?.suggestions || [];
   const pickedList = [...SU.picked];
@@ -4481,7 +4484,7 @@ function suEngines() {
   return [
     h('div', { class: 'meta' }, 'Engines are the tools that write the code. One ready engine is enough to start. Install one, then sign in to it in a terminal (Claude Code: run claude; Codex: run codex login; Antigravity: run agy once).'),
     S.engines.map((e) => h('div', { class: 'row', style: 'align-items:center;border:0;padding:0' }, engineHead(e))),
-    claude && !claude.ready && !claude.installable ? h('div', { class: 'meta' }, 'Not installed? Run setup.bat (Windows) or npm i -g @anthropic-ai/claude-code, then reload this page.') : null,
+    claude && !claude.ready && !claude.installable ? h('div', { class: 'meta' }, 'Not installed? Run setup.bat (Windows) or ./setup.sh (Linux, macOS), then reload this page.') : null,
     h('div', { class: 'meta' }, 'Subscription accounts (optional): link Claude or ChatGPT so the dashboard shows how much of the plan is used, and can pause an engine at a spend cap.'),
     h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center' },
       h('button', { class: 'btn', type: 'button', onclick: () => addAccount('claude') }, 'Sign in to Claude'),
