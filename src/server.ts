@@ -1,4 +1,5 @@
 import { createReadStream, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { askFor, type Ask } from './needs.ts';
 import { timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join, normalize, sep } from 'node:path';
@@ -72,6 +73,8 @@ interface ReportItem {
   status: string;
   at: number;
   note?: string;
+  /** For a blocked task: what you need to do about it, and why. */
+  ask?: Ask;
   branch?: string;
   how?: string;
   prUrl?: string;
@@ -125,6 +128,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
   const reportOf = (t: Task): ReportItem => {
     const a = [...t.attempts].reverse().find((x) => x.outcome === 'delivered') ?? t.attempts.at(-1);
     const note = t.note || a?.reason;
+    const ask = askFor(t);
     return {
       id: t.id,
       title: t.title,
@@ -132,6 +136,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       status: t.merged ? 'merged' : t.status,
       at: t.updated,
       ...(note ? { note: oneLine(note, 140) } : {}),
+      ...(ask ? { ask: { to: oneLine(ask.to, 120), why: oneLine(ask.why, 280) } } : {}),
       ...(a?.branch ? { branch: a.branch } : {}),
       ...(a?.delivered ? { how: a.delivered } : {}),
       ...(a?.prUrl ? { prUrl: a.prUrl } : {}),
@@ -182,7 +187,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       const d = Math.floor((t0 - t.updated) / DAY);
       if (d >= 0 && d < 14) days[13 - d]!++;
     }
-    const trim = (t: Task) => ({ ...t, prompt: t.prompt.slice(0, 2500), attempts: t.attempts.map((a) => ({ ...a, detail: a.detail?.slice(0, 900) })) });
+    const trim = (t: Task) => ({ ...t, ...(t.status === 'blocked' ? { ask: askFor(t) } : {}), prompt: t.prompt.slice(0, 2500), attempts: t.attempts.map((a) => ({ ...a, detail: a.detail?.slice(0, 900) })) });
     return {
       now: t0,
       computer: { ...summary(), waiting: r.queueStatus(), scouting: store.state.scouting, concurrency: cfg.concurrency, ci: r.ciGh, scanAt: r.lastScanAt, home: undefined },

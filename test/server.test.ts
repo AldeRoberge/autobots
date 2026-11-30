@@ -551,6 +551,7 @@ describe('orchestrator summary', () => {
       assert.deepEqual([a.done, a.steps], [1, 3]);
       assert.deepEqual(sum.needsYou.map((x: Json) => x.id), ['blk1']);
       assert.equal(sum.needsYou[0].note, 'checks failed');
+      assert.equal(sum.needsYou[0].ask.to, 'look at the failing checks');
       const d = sum.reports.find((x: Json) => x.id === 'del1');
       assert.equal(d.how, 'pr');
       assert.equal(d.branch, 'autobots/del1');
