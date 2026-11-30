@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "description": "A 24/7 runner that turns tasks into verified, delivered code changes across all your repos.",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/AldeRoberge/autobots.git" },
   "engines": {
     "node": ">=22.18"
   },
@@ -21,8 +23,10 @@
     "preonboard": "node scripts/check-node.mjs",
     "signin": "node src/cli.ts signin",
     "test": "node --test \"test/*.test.ts\"",
-    "typecheck": "tsc -p .",
-    "check": "npm run typecheck && npm test"
+    "typecheck": "tsc -p . && tsc -p tsconfig.ui.json",
+    "lint": "node scripts/lint.mjs",
+    "check": "npm run lint && npm run typecheck && npm test",
+    "setup": "node scripts/setup.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

@@ -30,11 +30,11 @@ export const builtin: ProviderPlugin[] = [
     limits: 'none (your hardware)',
   },
   {
-    // The 4090's model, reached through Bionic. LM Link joins the computers and Bionic's local API answers for
-    // all of them, so this is the same server as `bionic`, pinned to the model that runs on the 4090 instead of
+    // A model on another of your computers (e.g. a GPU box), reached through Bionic. LM Link joins the computers and
+    // Bionic's local API answers for all of them, so this is the same server as `bionic`, pinned to that model instead of
     // whatever happens to be loaded here. Uses BIONIC_BASE_URL too, so one setting moves both.
     id: 'lmlink',
-    name: 'LM Link (4090, via Bionic)',
+    name: 'LM Link (via Bionic)',
     vars: [],
     keyless: true,
     baseUrl: 'http://localhost:1235/v1',
@@ -42,7 +42,7 @@ export const builtin: ProviderPlugin[] = [
     modelVar: 'LMLINK_MODEL',
     model: 'qwen/qwen3.8-27b',
     priority: 8,
-    limits: 'none (your 4090)',
+    limits: 'none (your linked computer)',
   },
   {
     id: 'groq',

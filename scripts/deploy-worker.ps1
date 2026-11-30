@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
-  Deploy the read-only autobots dashboard to https://alderoberge.com/autobots (Cloudflare Worker in worker\),
-  the same way management's dashboard is deployed to /management. Runs on its own from run.bat; you never need to
-  run it by hand.
+  Deploy the optional read-only autobots dashboard (Cloudflare Worker in worker\) to your own domain, at the URL in
+  AUTOBOTS_SITE_URL (environment or .env), e.g. https://example.com/autobots. Once set up, run.bat redeploys it on
+  its own when worker\ or ui\ change. See docs/hosting.md.
 
 .DESCRIPTION
   Every step is skipped when already done, and nothing in the repo is changed except by a fast-forward pull:
@@ -11,20 +11,21 @@
        commits (diverged): it warns, and deploys what is checked out.
     1. installs wrangler in worker\ and checks the Cloudflare login
     2. finds or creates the KV namespace "autobots-snapshot" (looked up by name each time, so no id is committed)
-    3. `wrangler deploy` (route alderoberge.com/autobots), with the namespace id in worker\wrangler.local.toml (gitignored)
+    3. `wrangler deploy` (routes from AUTOBOTS_SITE_URL), with the namespace id and routes in worker\wrangler.local.toml
+       (gitignored)
     4. secrets, only the ones the Worker does not have yet:
          INGEST_TOKEN    generated, and saved as publish.url / publish.token in data\config.json so the runner pushes
          SESSION_SECRET  generated, never shown
          ALLOWED_EMAILS  publish.allowedEmails in data\config.json, else the email of your Cloudflare login
-         GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET   from the newest client_secret*.json in Downloads (the Google OAuth
-                         client management uses works), or -ClientJson
-    5. checks that https://alderoberge.com/autobots/ answers with the sign-in page
+         GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET   from the newest client_secret*.json in Downloads, or -ClientJson
+    5. checks that the site answers with the sign-in page
   It records what it deployed in data\worker-deploy.json, so run.bat redeploys only when worker\ or ui\ changed.
 
   The one thing no script can do: Google only accepts redirect URIs added in its console. If the Google client does
-  not list https://alderoberge.com/autobots/auth/callback yet, this script says so (and, when run by hand, opens the
+  not list <site>/auth/callback yet, this script says so (and, when run by hand, opens the
   console page with the URI on your clipboard).
 
+.PARAMETER SiteUrl     Where to deploy, e.g. https://example.com/autobots. Default: AUTOBOTS_SITE_URL, then publish.url.
 .PARAMETER Guide       Walk through setting up Google sign-in: opens the Google console, puts the redirect URI on the
                        clipboard, waits for the downloaded client JSON and finishes the setup. run.bat offers this.
 .PARAMETER Auto        Never prompt and never fail loudly: for run.bat. Missing pieces are reported and skipped.
@@ -35,6 +36,7 @@
 #>
 [CmdletBinding()]
 param(
+  [string]$SiteUrl = '',
   [switch]$Guide,
   [switch]$Auto,
   [switch]$Rotate,
@@ -55,11 +57,13 @@ $DataDir    = Join-Path $RepoRoot 'data'
 $ConfigPath = Join-Path $DataDir 'config.json'
 $StatePath  = Join-Path $DataDir 'worker-deploy.json'
 $KvTitle    = 'autobots-snapshot'
-$SiteUrl    = 'https://alderoberge.com/autobots'
-$Redirect   = "$SiteUrl/auth/callback"
 $Utf8NoBom  = New-Object System.Text.UTF8Encoding($false)
 
 . (Join-Path $PSScriptRoot 'lib\worker-fingerprint.ps1')
+. (Join-Path $PSScriptRoot 'lib\site-url.ps1')
+if (-not $SiteUrl) { $SiteUrl = Get-AutobotsSiteUrl $RepoRoot }
+$SiteUrl    = $SiteUrl.Trim().TrimEnd('/')
+$Redirect   = "$SiteUrl/auth/callback"
 
 function Ok([string]$t)   { Write-Host '  [ ok ] ' -ForegroundColor Green -NoNewline; Write-Host $t }
 function Warn([string]$t) { Write-Host '  [warn] ' -ForegroundColor Yellow -NoNewline; Write-Host $t }
@@ -182,12 +186,12 @@ function Read-ClientJson([string]$Path) {
 function Invoke-SigninGuide {
   $dl = Join-Path $env:USERPROFILE 'Downloads'
   $lines = @(
-    'alderoberge.com/autobots signs you in with Google. It needs an OAuth client,',
+    "$SiteUrl signs you in with Google. It needs an OAuth client,",
     'and Google only lets you set that up in its console. About 2 minutes:',
     '',
     '  1. Your browser opens Google Cloud, APIs & Services, Credentials.',
-    '  2. Click the OAuth 2.0 client you use for management.',
-    '     (No client? Create credentials > OAuth client ID > Web application.)',
+    '  2. Click your OAuth 2.0 client, or create one:',
+    '     Create credentials > OAuth client ID > Web application.',
     '  3. Under "Authorized redirect URIs" click Add URI and paste (Ctrl+V):',
     "       $Redirect",
     '  4. Click Save. Then click "Download JSON" (on the client page, or the',
@@ -245,7 +249,9 @@ function Invoke-SigninGuide {
 
 $result = @{ ok = $false; notes = @() }
 try {
-  if (-not $Auto) { Write-Host ''; Write-Host '  autobots: deploy the read-only dashboard to alderoberge.com/autobots' -ForegroundColor White }
+  if (-not $Auto) { Write-Host ''; Write-Host "  autobots: deploy the read-only dashboard to $SiteUrl" -ForegroundColor White }
+  if (-not $SiteUrl) { Fail 'No site URL. Set AUTOBOTS_SITE_URL (e.g. https://example.com/autobots) in .env or pass -SiteUrl. See docs/hosting.md.' }
+  $routes = Get-AutobotsRoutes $SiteUrl
   if ($DryRun) { Warn 'DRY RUN: nothing will be created, written or deployed.' }
 
   # ---- 0. latest code -----------------------------------------------------------------------------
@@ -293,6 +299,9 @@ try {
     }
   } else { $kvId = [string]$ns.id; Ok "KV namespace $KvTitle exists" }
   $toml = [IO.File]::ReadAllText($TomlPath).Replace('REPLACE_WITH_KV_NAMESPACE_ID', $kvId)
+  # Top-level keys must come before the first [table], so the routes go right after compatibility_date.
+  $at = $toml.IndexOf("`n", $toml.IndexOf('compatibility_date')) + 1
+  $toml = $toml.Insert($at, $routes)
   [IO.File]::WriteAllText($LocalToml, "# Generated by scripts\deploy-worker.ps1 from wrangler.toml. Do not edit or commit.`n" + $toml, $Utf8NoBom)
 
   # ---- 3. deploy ----------------------------------------------------------------------------------
@@ -345,7 +354,7 @@ try {
       $set['GOOGLE_CLIENT_ID'] = [string]$client.client_id
       $set['GOOGLE_CLIENT_SECRET'] = [string]$client.client_secret
     } elseif (-not $Auto -and -not $Guide) {
-      $id = (Read-Host '  [?]  Google OAuth client ID (the one management uses is fine)').Trim()
+      $id = (Read-Host '  [?]  Google OAuth client ID').Trim()
       $ss = Read-Host '  [?]  Google OAuth client secret (hidden)' -AsSecureString
       $sec = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($ss))
       if ($id -and $sec) { $set['GOOGLE_CLIENT_ID'] = $id; $set['GOOGLE_CLIENT_SECRET'] = $sec }
