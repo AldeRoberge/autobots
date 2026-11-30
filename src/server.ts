@@ -20,6 +20,7 @@ import { installBusy, installView, startInstall } from './installer.ts';
 import { applyRoots, markDone, onboardingStatus, Scans, validateRoots } from './onboarding.ts';
 import { branchesView } from './branches.ts';
 import { buildSpendReport, parseLimits, readLimits, writeLimits } from './spend.ts';
+import { readHistory, trends } from './history.ts';
 import { stageAverages } from './progress.ts';
 import { startPublisher } from './publish.ts';
 import type { Goal, ProjectSwitch, Repo, Task } from './types.ts';
@@ -222,6 +223,8 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       providerHistory: buildHistory(store.state.providerDaily, t0, 30, store.state.providerStats),
       /** Subscription accounts behind the engines (Claude, Codex, Cursor, manual entries) and the monthly spend caps. */
       accounts: r.accounts?.list() ?? [],
+      /** Usage trends from data/history.json. Every one is an estimate. */
+      trends: trends(readHistory(cfg.home)),
       spend: buildSpendReport(r.accounts?.list() ?? [], readLimits(cfg.home), t0),
       providers: r.registry.list().map((p) => ({ ...p, stats: summarizeStats(store.state.providerStats?.[p.id], t0), spendEstimate: estimateSpend(p, store.state.providerStats?.[p.id], t0) })),
       pluginErrors: r.registry.loadErrors,

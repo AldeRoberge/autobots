@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import { Accounts, signIn } from './accounts.ts';
 import { CodeIndex } from './codeindex.ts';
 import { loadConfig, loadEnv } from './config.ts';
+import { localAgents } from './fleet.ts';
+import { toast } from './notify.ts';
+import { describeRepos, describeRuns, describeSpend, describeProviders, describeUsage, describeWhy, type CliState } from './report.ts';
 import { discoverRepos } from './discover.ts';
 import { onboard } from './onboard-cli.ts';
 import { serveMcp } from './mcp.ts';
@@ -46,6 +49,13 @@ Commands:
   cancel <id>            Cancel a task (stops it if it is running)
   retry <id>             Queue a blocked or cancelled task again
   priority <id> <1|2|3>  Set a task's priority: 1 high, 2 normal, 3 low (not for running or finished tasks)
+  why <id>               Every attempt at a task and why it ended that way
+  runs [n]               The latest attempts (default 20)
+  repos                  The projects found, their branch and delivery
+  spend                  This month's spend against the caps
+  usage                  AI account usage, with estimated trends
+  ai                     The model providers and their state
+  agents                 Other AI agents running on this computer
   search "<query>"      Search the local code index (indexes first if needed); --repo <name> limits it to one repo
   signin <claude|codex>  Sign in to a Claude or ChatGPT account in the browser so its usage is tracked (saved in data/tokens.json)
   mcp                    Serve the code search tools over MCP (stdio); the claude and codex engines start this themselves
@@ -89,7 +99,7 @@ async function boot() {
   const registry = new Registry(cfg.home, cfg.disabledProviders);
   registry.onStat = (id, stat) => store.recordStat(id, stat);
   const runner = new Runner(cfg, store, log, registry);
-  runner.accounts = new Accounts({ home: cfg.home, onChange: () => store.emit('change'), openUrl: openBrowser });
+  runner.accounts = new Accounts({ home: cfg.home, onChange: () => store.emit('change'), onAlert: toast, openUrl: openBrowser });
   return { cfg, store, log, registry, runner };
 }
 
@@ -174,6 +184,27 @@ console.log('Dashboard started at http://127.0.0.1:4790');
       await api(`/api/tasks/${encodeURIComponent(id)}/priority`, { priority: Number(p) });
       console.log(`priority of ${id} set to ${p}`);
       break;
+    }
+    case 'repos':
+    case 'runs':
+    case 'spend':
+    case 'ai':
+    case 'usage': {
+      const s = (await api('/api/state')) as unknown as CliState;
+      const lines = cmd === 'repos' ? describeRepos(s) : cmd === 'runs' ? describeRuns(s, Number(rest[0]) || 20) : cmd === 'spend' ? describeSpend(s) : cmd === 'ai' ? describeProviders(s) : describeUsage(s);
+      console.log(lines.join('\n'));
+      break;
+    }
+    case 'why': {
+      const [id] = rest;
+      if (!id) return usageError('why needs a task id.', 'autobots why <id>');
+      console.log(describeWhy((await api('/api/state')) as unknown as CliState, id).join('\n'));
+      break;
+    }
+    case 'agents': {
+      const found = await localAgents();
+      console.log(found.length ? found.map((a) => `${a.name.padEnd(14)} ${a.processes} process${a.processes === 1 ? '' : 'es'}`).join('\n') : 'No other AI agents are running on this computer.');
+      return;
     }
     case 'mcp': {
       // stdout belongs to the protocol: nothing else may print there, so no boot() and no console.log.
