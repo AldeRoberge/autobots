@@ -16,6 +16,7 @@ import { Machine } from './machine.ts';
 import { checkOutsideFix, describeFix, findOutsideFixes, fixFromCommit } from './outside.ts';
 import { findCodeNotes, proposeFromNotes, triage, type Decision } from './orchestrator.ts';
 import { enterPhase, finishSteps, planSteps } from './progress.ts';
+import { FactsCollector } from './projects.ts';
 import { Registry } from './providers/registry.ts';
 import type { Log, Store } from './store.ts';
 import type { Attempt, Deliver, Deploy, DeployConfig, Idea, OutsideFix, ProjectSwitch, Repo, Source, Task } from './types.ts';
@@ -80,6 +81,8 @@ export class Runner {
   startedAt = now();
   ciGh: 'ok' | 'missing' | 'unknown' = 'unknown';
   readonly council = new Council(this);
+  /** What the Projects table shows per project: CI and its latest error, last deployment, open PRs, version. */
+  readonly facts = new FactsCollector();
   private busy = false;
   private timer?: NodeJS.Timeout;
   private locks = new Map<string, Promise<unknown>>();
@@ -627,6 +630,8 @@ export class Runner {
           .catch((e) => this.log.add('warn', `repo scan failed: ${oneLine(String((e as Error)?.message ?? e), 120)}`))
           .finally(() => (this.refreshing = undefined));
       }
+      // Project facts for the Projects table, every 5 minutes (after the first repo scan found the repos).
+      if (this.repos.length && now() - this.facts.lastPassAt > 5 * MIN && !this.facts.busy) void this.facts.refresh(this.repos).catch((e) => this.log.add('warn', `reading project facts failed: ${oneLine(String((e as Error)?.message ?? e))}`));
       if (this.cfg.ci && now() - this.lastCiAt > 5 * MIN) void this.scanCi().catch((e) => this.log.add('warn', `CI scan failed: ${oneLine(String(e.message))}`));
       for (const t of this.store.state.tasks) {
         if (t.status === 'blocked' && t.retryAt && t.retryAt <= now()) {

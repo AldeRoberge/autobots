@@ -63,6 +63,7 @@ const ICONS = {
   done: '<circle cx="8" cy="8" r="6"/><path d="M5.2 8.3l2 2 3.7-4"/>',
   attention: '<path d="M8 2.5l6 10.5H2z"/><path d="M8 7v2.7M8 11.6v.1"/>',
   failed: '<circle cx="8" cy="8" r="6"/><path d="M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6"/>',
+  pr: '<circle cx="4" cy="3.5" r="1.6"/><circle cx="4" cy="12.5" r="1.6"/><circle cx="12" cy="12.5" r="1.6"/><path d="M4 5.1v5.8M12 10.9V6.5c0-1.2-.8-2-2-2H7.5M9 3l-1.6 1.5L9 6"/>',
   veto: '<circle cx="8" cy="8" r="6"/><path d="M3.8 12.2l8.4-8.4"/>',
   undo: '<path d="M5.5 3.5L2.5 6.5l3 3"/><path d="M2.5 6.5h7a3.5 3.5 0 0 1 0 7H7"/>',
   chevron: '<path d="M6 3.5L10.5 8 6 12.5"/>',
@@ -835,7 +836,7 @@ async function setSwitch(name, key, on) {
   }
 }
 
-/** One table cell per switch: a bare toggle, the column header names it. */
+/** One table cell per switch: a toggle. On wide screens the column header names it; on narrow ones its own label does. */
 function switchCells(r, ro) {
   return SWITCHES.map(([k, label, tip]) => {
     const lock = r.locked?.[k];
@@ -846,6 +847,53 @@ function switchCells(r, ro) {
         onclick: () => setSwitch(r.name, k, !on) },
         h('span', { class: 'sw-knob' })));
   });
+}
+
+// What each project looks like from outside: its status, last deployment, CI with the latest error, and
+// open pull requests. The runner reads them from GitHub with gh every 5 minutes and maps them to cells
+// (src/projects.ts), so the page only draws: a badge, one detail line, a link and a tooltip per cell.
+const FACTS = [
+  ['status', 'Status', 'One word for the whole project: failing CI, a failed deploy or an offline site make it red. Hover a badge for every reason'],
+  ['deploy', 'Last deployment', 'The newest deploy: a deploy, release, publish or Pages workflow run on the default branch, a GitHub deployment, or a deploy autobots ran'],
+  ['ci', 'CI', 'The latest run of each workflow on the default branch, deploys aside. When one fails, its error line is shown; click to open the run'],
+  ['prs', 'PRs', 'Open pull requests on GitHub'],
+];
+const TONE_ICON = { ok: 'check', bad: 'blocked', info: 'running', warn: 'attention' };
+
+/** One fact: a badge (a link when there is somewhere to go), then a detail line with how long ago. */
+function factCell(r, key, label, c) {
+  if (!c) return h('div', { class: 'fact', 'data-col': key }, h('span', { class: 'cell-lab' }, label), h('span', { class: 'tb t-muted' }, 'unknown'));
+  const live = c.tone === 'info' && (c.label === 'running' || c.label === 'deploying');
+  const mark = key === 'prs' && c.count ? ico('pr', '', 12) : c.tone === 'muted' ? h('i', { class: 'tb-dot', 'aria-hidden': 'true' }) : ico(TONE_ICON[c.tone] || 'queued', live ? 'spin' : '', 12);
+  const badgeKids = [mark, c.label];
+  const tip = c.tip;
+  const badge = c.url
+    ? h('a', { class: `tb t-${c.tone}`, href: c.url, target: '_blank', rel: 'noopener', title: tip, 'aria-label': `${label} for ${r.name}: ${c.label}. ${c.tip}` }, badgeKids)
+    : h('span', { class: `tb t-${c.tone}`, title: tip, tabindex: '0', 'aria-label': `${label} for ${r.name}: ${c.label}. ${c.tip}` }, badgeKids);
+  const det = c.detail || c.at ? h('div', { class: `f-det${key === 'ci' && c.tone === 'bad' ? ' err' : ''}`, title: c.detail || null }, c.detail ? h('span', { class: 'f-txt' }, c.detail) : null, c.detail && c.at ? h('span', { class: 'f-sep', 'aria-hidden': 'true' }, '·') : null, c.at ? when(c.at) : null) : null;
+  return h('div', { class: 'fact', 'data-col': key }, h('span', { class: 'cell-lab', 'aria-hidden': 'true' }, label), h('div', { class: 'f-top' }, badge), det);
+}
+/** "Checked 3m ago" and a button to check every project again now. */
+function factsBar(ro) {
+  const f = S.facts || {};
+  const repos = S.repos || [];
+  const bad = repos.filter((r) => r.view?.status?.tone === 'bad').length;
+  const prs = repos.reduce((n, r) => n + (r.view?.prs?.count || 0), 0);
+  const summary = h('span', { class: 'facts-sum' },
+    bad ? h('span', { class: 'tb t-bad' }, ico('blocked', '', 12), `${bad} failing`) : repos.some((r) => r.view?.status?.tone === 'ok') ? h('span', { class: 'tb t-ok' }, ico('check', '', 12), 'nothing failing') : null,
+    prs ? h('span', { class: 'muted' }, `${prs} open PR${prs === 1 ? '' : 's'}`) : null);
+  const checked = f.busy ? h('span', { class: 'muted facts-at' }, spinner(12, 'Checking projects'), ' checking GitHub…') : f.at ? h('span', { class: 'muted facts-at' }, 'checked ', when(f.at)) : h('span', { class: 'muted facts-at' }, 'not checked yet');
+  const btn = ro ? null : h('button', { type: 'button', class: 'btn sm', disabled: f.busy || null, title: 'Read CI, deployments and pull requests from GitHub again now (it also happens every 5 minutes)',
+    onclick: (e) => busy(e.currentTarget, async () => {
+      try {
+        await api('/api/repos/facts', {});
+        S.facts = { ...(S.facts || {}), busy: true };
+        render(true);
+      } catch (err) {
+        toast(`Could not check the projects: ${err.message}`, true);
+      }
+    }) }, 'Check now');
+  return h('div', { class: 'facts-bar' }, summary, h('span', { class: 'grow' }), checked, btn);
 }
 
 // ───────── projects: live status table ─────────
@@ -928,6 +976,8 @@ const SCOL = {
   ci: (x) => ({ failure: 0, running: 1, none: 2, success: 3 }[x.github?.ci] ?? 4),
   last: (x) => x.lastCommitAt || 0,
   open: (x) => x.open,
+  status: (x) => ({ bad: 0, warn: 1, info: 2, ok: 3, muted: 4 }[x.repo.view?.status?.tone] ?? 5),
+  deploy: (x) => -(x.repo.view?.deploy?.at || 0),
 };
 /** Columns you can hide, remembered in this browser. 'sw:' keys are the switches. Everything not listed here (#, project) always shows. */
 const COL_DEFAULT_OFF = ['last', 'order'];
@@ -935,6 +985,11 @@ const colsHidden = (() => { try { const s = localStorage.getItem('projcols'); re
 const colOn = (k) => !colsHidden.has(k);
 const saveCols = () => { try { localStorage.setItem('projcols', JSON.stringify([...colsHidden])); } catch { /* private mode: the choice lasts until reload */ } };
 let colMenuOpen = false;
+/** Read from GitHub by the runner every 5 minutes (src/projects.ts), so they also show in the read-only copy, which has no local clones. */
+const PS_FACTS = [
+  ['status', 'Status', 'One word for the whole project: failing CI, a failed deploy or an offline site make it red. Hover a badge for every reason'],
+  ['deploy', 'Last deployment', 'The newest deploy: a deploy, release, publish or Pages workflow run on the default branch, a GitHub deployment, or a deploy autobots ran'],
+];
 const PS_STATUS = [['branch', 'Branch'], ['sync', 'Sync'], ['changed', 'Changes'], ['prs', 'PRs'], ['ci', 'CI'], ['last', 'Last commit']];
 const pill = (cls, text, title) => h('span', { class: `pill ${cls}`, title }, text);
 /** The project's name cell: expander (status needs a local checkout), labels, and where it pushes. */
@@ -944,11 +999,11 @@ function nameCell(x, ro) {
   return h('td', { class: 'p-name' },
     h('div', { class: 'proj-title' },
       ro ? null : h('button', { type: 'button', class: 'p-exp', 'aria-expanded': String(PS.open.has(x.name)), 'aria-label': `Details for ${x.name}`, title: 'Changed files and commits', onclick: (e) => { e.stopPropagation(); toggleDetail(x.name); } }, PS.open.has(x.name) ? '▾' : '▸'),
-      repoTag(x.name), x.github?.archived ? archivedLabel() : null,
+      repoTag(x.name), r.view?.version ? h('span', { class: 'label ver', title: 'Version: the latest release, else the latest tag, else package.json on the default branch' }, r.view.version) : null, x.github?.archived ? archivedLabel() : null,
       x.github?.movedTo ? [movedLabel(x.name), ' ', PS.busy ? null : h('button', { type: 'button', class: 'btn sm', title: 'Point origin at the new address', onclick: (e) => { e.stopPropagation(); followMove(x.name); } }, 'Update origin')] : null,
       S.manualOrder && !r.ranked ? h('span', { class: 'label', title: 'Found after you set the order. It sits below your placed projects until you move it.' }, 'new') : null,
       paused ? h('span', { class: 'label paused', title: 'Run tasks is off: queued tasks for this project wait until you turn it back on' }, 'Paused') : null),
-    h('div', { class: 'meta' }, r.remote || (r.hasOrigin ? 'origin' : 'local only'), ' · ', !r.hasOrigin ? 'keeps a local branch (no origin)' : { merge: 'merges to ' + (r.defaultBranch || 'main') + ' when checks pass', pr: 'opens pull requests', branch: 'keeps a local branch' }[r.deliver] || r.deliver));
+    h('div', { class: 'meta' }, r.remote && r.view?.htmlUrl ? h('a', { href: r.view.htmlUrl, target: '_blank', rel: 'noopener noreferrer', title: `Open ${r.remote} on GitHub` }, r.remote) : r.remote || (r.hasOrigin ? 'origin' : 'local only'), r.view?.pushedAt ? h('span', { class: 'pushed', title: 'Last push to GitHub' }, ' · pushed ', when(r.view.pushedAt)) : null, ' · ', !r.hasOrigin ? 'keeps a local branch (no origin)' : { merge: 'merges to ' + (r.defaultBranch || 'main') + ' when checks pass', pr: 'opens pull requests', branch: 'keeps a local branch' }[r.deliver] || r.deliver));
 }
 const openCell = (x) => h('td', null, x.open ? h('a', { href: '#tasks', onclick: (e) => (e.preventDefault(), showRepo(x.name)) }, x.open) : h('span', { class: 'muted' }, '0'));
 /** The git and GitHub cells (branch to last commit); a row whose status is not read yet shows dashes. */
@@ -957,12 +1012,14 @@ function statusCells(x) {
   const g = x.github;
   const sync = !x.upstream ? pill('muted', 'no upstream', 'This branch is not tracking a remote branch') : !x.ahead && !x.behind ? pill('ok', 'in sync', `Up to date with ${x.upstream} (as of the last fetch)`) : h('span', { class: 'pills' }, x.ahead ? pill('info', `↑${x.ahead}`, `${x.ahead} commit(s) to push to ${x.upstream}`) : null, x.behind ? pill('warn', `↓${x.behind}`, `${x.behind} commit(s) to pull from ${x.upstream}`) : null);
   const ci = !g ? pill('muted', '–', 'GitHub status unavailable (not a GitHub project, gh missing, or no answer)') : g.ci === 'success' ? pill('ok', 'passing', 'Latest default-branch runs passed') : g.ci === 'failure' ? h('a', { class: 'pill bad', href: g.ciUrl || '#', target: '_blank', rel: 'noopener noreferrer', title: 'A workflow on the default branch is failing. Open the run.' }, 'failing') : g.ci === 'running' ? pill('info', `running ${g.running}`, `${g.running} workflow run(s) in progress`) : pill('muted', 'none', 'No workflow runs found');
+  const vci = x.repo.view?.ci, ciErr = vci?.tone === 'bad' ? vci.detail : '';
+  const prUrl = x.repo.view?.prs?.url;
   return [
     h('td', null, h('span', { class: 'mono' }, x.branch || '–')),
     h('td', null, sync),
     h('td', null, x.changed ? pill('warn', `${x.changed} file${x.changed === 1 ? '' : 's'}`, 'Uncommitted changes in the working tree') : pill('muted', 'clean', 'No uncommitted changes')),
-    h('td', null, g ? (g.prs ? pill('info', String(g.prs), `${g.prs} open pull request(s)`) : h('span', { class: 'muted' }, '0')) : h('span', { class: 'muted' }, '–')),
-    h('td', null, ci),
+    h('td', null, g ? (g.prs ? (prUrl ? h('a', { href: prUrl, target: '_blank', rel: 'noopener noreferrer' }, pill('info', String(g.prs), `${g.prs} open pull request(s)`)) : pill('info', String(g.prs), `${g.prs} open pull request(s)`)) : h('span', { class: 'muted' }, '0')) : h('span', { class: 'muted' }, '–')),
+    h('td', null, ci, ciErr ? h('div', { class: 'f-det err', title: ciErr }, h('span', { class: 'f-txt' }, ciErr)) : null),
     h('td', { title: x.lastCommit || '' }, x.lastCommitAt ? when(x.lastCommitAt) : h('span', { class: 'muted' }, '–')),
   ];
 }
@@ -1285,7 +1342,8 @@ function paintStatus() {
 }
 const orderBtn = (kind, label, onclick, disabled) => h('button', { type: 'button', class: 'btn sm icon', title: label, 'aria-label': label, disabled, onclick }, svg(ARROW[kind]));
 const COL_GROUPS = [
-  ['Status', PS_STATUS.map(([k, l]) => [k, l])],
+  ['Health from GitHub', PS_FACTS.map(([k, l]) => [k, l])],
+  ['Git and GitHub status', PS_STATUS.map(([k, l]) => [k, l])],
   ['Tasks', [['open', 'Open tasks']]],
   ['What autobots does on its own', SWITCHES.map(([k, l]) => ['sw:' + k, l])],
   ['Order', [['order', 'Up / down buttons']]],
@@ -1328,13 +1386,14 @@ function buildStatus() {
     ro ? null : h('th', { class: 'p-grip' }),
     sortTh('rank', '#', 'p-rank', 'Priority: projects higher up run first when tasks have the same priority, and are scouted first'),
     sortTh('name', 'Project'),
+    PS_FACTS.filter(([k]) => colOn(k)).map(([k, label, tip]) => sortTh(k, label, '', tip)),
     ro ? null : PS_STATUS.filter(([k]) => colOn(k)).map(([k, label]) => sortTh(k, label)),
     colOn('open') ? sortTh('open', 'Open tasks') : null,
     SWITCHES.filter(([k]) => colOn('sw:' + k)).map(([k, label, tip]) => h('th', { class: 'p-sw th-sw', title: `${tip}.`, 'data-col': k }, label)),
     ro || !colOn('order') ? null : h('th', { class: 'p-acts' }, 'Order'),
   ];
   const lead = ro ? 1 : 3; // columns before the project name: tick box, grip, rank
-  const span = lead + 1 + (ro ? 0 : PS_STATUS.filter(([k]) => colOn(k)).length) + (colOn('open') ? 1 : 0) + SWITCHES.filter(([k]) => colOn('sw:' + k)).length + (ro || !colOn('order') ? 0 : 1); // every shown column
+  const span = lead + 1 + PS_FACTS.filter(([k]) => colOn(k)).length + (ro ? 0 : PS_STATUS.filter(([k]) => colOn(k)).length) + (colOn('open') ? 1 : 0) + SWITCHES.filter(([k]) => colOn('sw:' + k)).length + (ro || !colOn('order') ? 0 : 1); // every shown column
   const n = PS.sel.size;
   // What each button would do to the ticked projects right now: how many it touches, and a tooltip that says what happens.
   const picked = statusRows().filter((x) => PS.sel.has(x.name));
@@ -1382,7 +1441,7 @@ function buildStatus() {
         e.preventDefault();
         moveTo(x.name, to);
       } }, svg(GRIP, 16));
-    const tr = h('tr', { class: 'p-row' + (PS.sel.has(x.name) ? ' sel' : '') + (x.github?.archived ? ' archived' : '') + (switchOn(x.repo, 'run') ? '' : ' paused'), 'data-name': x.name,
+    const tr = h('tr', { class: 'p-row' + (PS.sel.has(x.name) ? ' sel' : '') + (x.github?.archived ? ' archived' : '') + (x.repo.view?.status?.tone === 'bad' ? ' failing' : '') + (switchOn(x.repo, 'run') ? '' : ' paused'), 'data-name': x.name,
       onclick: (e) => {
         if (e.target.closest('a,button,input')) return;
         PS.sel.has(x.name) ? PS.sel.delete(x.name) : PS.sel.add(x.name);
@@ -1401,6 +1460,7 @@ function buildStatus() {
       ro ? null : h('td', { class: 'p-grip' }, grip),
       h('td', { class: 'p-rank rank', 'aria-hidden': 'true' }, x.rank),
       nameCell(x, ro),
+      PS_FACTS.filter(([k]) => colOn(k)).map(([k, label]) => h('td', { class: 'p-fact', 'data-col': k }, factCell(x.repo, k, label, x.repo.view?.[k]))),
       ro ? null : statusCells(x).filter((_, j) => colOn(PS_STATUS[j][0])),
       colOn('open') ? openCell(x) : null,
       switchCells(x.repo, ro).filter((_, j) => colOn('sw:' + SWITCHES[j][0])),
@@ -1419,6 +1479,7 @@ function buildStatus() {
   });
   tbody = h('tbody', null, body);
   statusBox.replaceChildren(...[
+    factsBar(ro),
     ro ? null : h('div', { class: 'ptools' },
       h('input', { type: 'search', class: 'ptq', placeholder: 'Filter: name, branch, or dirty / behind / ahead / failing', 'aria-label': 'Filter projects', value: PS.q, oninput: (e) => { PS.q = e.target.value; const pos = e.target.selectionStart; paintStatus(); const el = $('.ptq'); el?.focus(); el?.setSelectionRange(pos, pos); } }),
       h('span', { class: 'grow muted sm' }, n ? `${n} selected` : `${rows.length} of ${everyone.length} projects`),
@@ -4626,6 +4687,7 @@ function render(force) {
   const changed = force || sig !== lastSig;
   lastSig = sig;
   $('#cmd').hidden = (view.name !== 'home' && view.name !== 'project') || !!S.hosted; // the hosted copy cannot plan goals
+  $('#app').classList.toggle('wide', view.name === 'projects'); // the Projects table needs the room
   CMD.paint?.();
   restoreDrafts($('#cmd')); // the command box keeps its text across a reload
   // header

@@ -659,6 +659,8 @@ body.ask-on .drawer:not(.on) { visibility: hidden; } /* slid off its right edge,
 .proj-head h2 { margin: 0 0 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .proj-head h2 .label { font-weight: 500; }
 .proj-head .muted { line-height: 1.5; }
+/* The Projects table needs more room than the other tabs. */
+.wrap.wide { max-width: 1440px; }
 .grip { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 36px; padding: 0; border: 0; border-radius: var(--r-md); background: none; color: var(--muted); cursor: grab; touch-action: none; }
 .grip:hover { color: var(--fg); background: var(--btn-h); }
 .grip:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; color: var(--fg); }
@@ -686,6 +688,32 @@ body.ask-on .drawer:not(.on) { visibility: hidden; } /* slid off its right edge,
 .label.paused { color: var(--attn); border-color: color-mix(in srgb, var(--attn) 50%, transparent); }
 .empty-t { font-weight: 600; color: var(--fg); }
 .empty p { line-height: 1.5; }
+/* ── facts: status, last deployment, CI, open PRs ── */
+.fact { min-width: 0; align-self: start; padding-top: 1px; }
+.fact[data-col="prs"] { text-align: center; }
+.f-top { display: flex; min-width: 0; }
+.fact[data-col="prs"] .f-top { justify-content: center; }
+.tb { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; font: 600 12px/20px var(--sans); padding: 0 8px; border-radius: 999px; white-space: nowrap; color: var(--muted); background: color-mix(in srgb, currentColor 11%, transparent); border: 1px solid color-mix(in srgb, currentColor 32%, transparent); text-decoration: none; }
+.tb .ico { flex: none; }
+a.tb:hover { text-decoration: none; background: color-mix(in srgb, currentColor 20%, transparent); }
+.tb:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tb-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .7; flex: none; }
+.t-ok { color: var(--success); } .t-bad { color: var(--danger); } .t-info { color: var(--accent); } .t-warn { color: var(--attn); } .t-muted { color: var(--muted); }
+.f-det { margin-top: 3px; font-size: 12px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.f-det.err .f-txt { color: var(--danger); font: 11.5px/1.4 var(--mono); }
+.f-sep { margin: 0 5px; opacity: .7; }
+.label.ver { font-family: var(--mono); font-size: 11px; }
+.facts-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 8px 12px; background: var(--subtle); font-size: 12px; border: 1px solid var(--border); border-bottom: 0; border-radius: var(--r-md) var(--r-md) 0 0; }
+.facts-sum { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.facts-at { display: inline-flex; align-items: center; gap: 6px; }
+
+/* Health columns of the projects table, and a red edge on a failing project's row. */
+.ptable .cell-lab { display: none; }
+.ptable td.p-fact { vertical-align: top; min-width: 110px; max-width: 240px; }
+.ptable td .f-det { max-width: 240px; }
+.ptable tr.failing > td:first-child { box-shadow: inset 3px 0 0 var(--danger); }
+.ptable .p-name .pushed { white-space: nowrap; }
+.facts-bar + .ptools { border-top: 0; }
 /* Switch columns of the projects table: a bare toggle under its column name. */
 .ptable .p-sw { text-align: center; padding-left: 6px; padding-right: 6px; }
 .ptable th.th-sw { cursor: help; text-decoration: underline dotted color-mix(in srgb, var(--muted) 60%, transparent); text-underline-offset: 3px; }
@@ -714,7 +742,7 @@ body.ask-on .drawer:not(.on) { visibility: hidden; } /* slid off its right edge,
   .proj-head { flex-direction: column; align-items: flex-start; gap: 10px; }
   .proj-head .btn { align-self: flex-start; }
   /* 40px tap areas; negative vertical margins keep the row height unchanged */
-  .grip { width: 40px; height: 40px; margin: -8px 0 -8px -6px; }
+  .grip, .proj-row:not(.proj-th) > .grip { width: 40px; height: 40px; margin: -8px 0 -8px -6px; }
   .proj-acts .btn { width: 40px; height: 40px; padding: 0; justify-content: center; margin: -8px 0; }
 }
 @media (prefers-reduced-motion: reduce) { .ptable tr.p-row, .sw, .sw-knob { transition: none; } }

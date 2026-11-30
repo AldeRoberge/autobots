@@ -90,6 +90,24 @@ describe('per-project switches', () => {
     assert.equal(onDisk().projects, undefined);
   });
 
+  it('gives each project its table cells, and checks them again on request', async () => {
+    await runner.refresh();
+    let s = await state();
+    const alpha = s.repos.find((r: Json) => r.name === 'alpha');
+    // A local repo: nothing to read from GitHub, so it says so instead of "unknown".
+    assert.deepEqual([alpha.view.status.label, alpha.view.ci.label, alpha.view.deploy.label, alpha.view.prs.label], ['local', 'no CI', 'none', '—']);
+    assert.deepEqual(s.facts, { at: null, busy: false });
+    const post = () => fetch(url + '/api/repos/facts', { method: 'POST', headers: { 'x-autobots': '1', 'content-type': 'application/json' }, body: '{}' });
+    const first = await post();
+    assert.equal(first.status, 202);
+    while (runner.facts.busy) await new Promise((r) => setTimeout(r, 20));
+    s = await state();
+    assert.equal(typeof s.facts.at, 'number');
+    assert.ok(s.repos.every((r: Json) => typeof r.view.fetchedAt === 'number'));
+    const again = await post();
+    assert.equal(again.status, 429, 'a second check right after the first is refused');
+  });
+
   it('turns a switch off and on, storing only what is off', async () => {
     const res = await flip({ repo: 'beta', key: 'ideas', on: false });
     assert.equal(res.status, 200);

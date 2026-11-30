@@ -14,6 +14,7 @@ import type { MachineStats } from './machine.ts';
 import type { Runner } from './runner.ts';
 import { STATS_CAP, summarizeStats } from './store.ts';
 import { estimateSpend } from './usage.ts';
+import { REFRESH_GAP_MS, deployFromTasks, projectView } from './projects.ts';
 import { buildStats } from './stats.ts';
 import { buildHistory } from './providerhistory.ts';
 import { installBusy, installView, startInstall } from './installer.ts';
@@ -211,7 +212,9 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       scouts: r.council.live(),
       /** true once you set a project order by hand; `repos` is listed in that order (A to Z otherwise). */
       manualOrder: !!store.state.repoOrder?.length,
-      repos: r.repos.map((x) => ({ ranked: !!store.state.repoOrder?.includes(x.name), name: x.name, defaultBranch: x.defaultBranch, deliver: r.deliverFor(x), github: x.github, hasOrigin: x.hasOrigin, remote: x.remote, preview: !!cfg.repos[x.name]?.preview, deploy: !!x.deploy, open: store.state.tasks.filter((t) => t.repo === x.name && ['inbox', 'queued', 'running'].includes(t.status)).length, switches: r.projectSwitches(x.name), locked: lockedSwitches(x) })),
+      repos: r.repos.map((x) => ({ ranked: !!store.state.repoOrder?.includes(x.name), name: x.name, defaultBranch: x.defaultBranch, deliver: r.deliverFor(x), github: x.github, hasOrigin: x.hasOrigin, remote: x.remote, preview: !!cfg.repos[x.name]?.preview, deploy: !!x.deploy, open: store.state.tasks.filter((t) => t.repo === x.name && ['inbox', 'queued', 'running'].includes(t.status)).length, switches: r.projectSwitches(x.name), locked: lockedSwitches(x), view: projectView({ repo: x, facts: r.facts.get(x.name), local: deployFromTasks(store.state.tasks, x.name), ghProblem: x.github ? r.facts.ghProblem() : undefined }) })),
+      /** When the Projects table's GitHub facts were last read, and whether a pass is running now. */
+      facts: { at: r.facts.lastPassAt || null, busy: r.facts.busy },
       engines: r.engineStatus(),
       /** First-run setup: what is ready and what is missing (the Setup tab and the "finish setup" banner). */
       onboarding: onboardingStatus(r),
@@ -256,6 +259,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     publisher?.poke();
   };
   store.on('change', changed);
+  r.facts.on('change', changed);
   r.log.on('activity', changed);
   const beat = setInterval(() => {
     push();
@@ -767,6 +771,14 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         push();
         return json(res, 200, { repo: name, switches });
       }
+      if (path === '/api/repos/facts') {
+        // Read every project's CI, deployment and pull requests again now. A pass already running is joined.
+        if (!r.facts.busy && now() - r.facts.lastPassAt < REFRESH_GAP_MS) throw new HttpError(429, 'too_soon', 'the projects were just checked; try again in a few seconds');
+        const pass = r.facts.refresh(r.repos);
+        push();
+        void pass.then(push, () => undefined);
+        return json(res, 202, { ok: true });
+      }
       if (path === '/api/engines/install') {
         const name = String(b.engine ?? '');
         const engine = r.engines.get(name);
@@ -988,6 +1000,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
           new Promise<void>((done) => {
             clearInterval(beat);
             clearInterval(peerTimer);
+            r.facts.off('change', changed);
             discovery?.stop();
             publisher?.stop();
             for (const c of clients) c.end();
