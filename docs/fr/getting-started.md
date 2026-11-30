@@ -68,18 +68,19 @@ L'endroit où vous le clonez compte un peu : tant que vous n'avez pas choisi vos
 ## 3. Le lancer
 
 ```sh
-npm run up
+npm start
 ```
 
-Puis ouvrez **http://127.0.0.1:4790**.
+La première fois, il vous guide dans la configuration directement dans le terminal (les mêmes étapes que l'onglet **Setup** du tableau de bord, plus bas). Ensuite, il lance autobots et ouvre le tableau de bord, **http://127.0.0.1:4790**, dans votre navigateur. Les fois suivantes, il va droit au tableau de bord; si autobots tourne déjà, il se contente de l'ouvrir.
 
-Sous Windows, vous pouvez plutôt double-cliquer sur **`run.bat`** : il vérifie votre installation, lance autobots et ouvre le tableau de bord.
+`npm start -- --no-setup` saute la configuration dans le terminal (faites-la dans le tableau de bord), et `--no-open` n'ouvre pas le navigateur. `npm run up` lance autobots sans configuration ni navigateur, pour les serveurs et les scripts. Sous Windows, vous pouvez aussi double-cliquer sur **`run.bat`**.
+
 
 > Par défaut, autobots n'écoute que sur `127.0.0.1` : rien sur votre réseau ne peut l'atteindre. Voir [Multiple computers](../multiple-computers.md) pour changer cela.
 
 ## 4. Donnez-lui de quoi coder
 
-À la première ouverture, le tableau de bord s'ouvre sur l'onglet **Setup**. Il compte trois étapes; vous pouvez sauter n'importe laquelle et y revenir plus tard.
+La configuration est une liste de six étapes : **Basics** (Node, Git, gh), **Project folders**, **AI engines**, **API keys**, **Subscriptions** et un **First task**. Seuls les basics et les dossiers sont obligatoires, plus un moteur ou une clé; le reste peut attendre. Tant qu'elle n'est pas terminée, le tableau de bord s'ouvre sur l'onglet **Setup**. Les étapes qui demandent un choix :
 
 1. **Dossiers de projets.** Cliquez sur *Scan this computer*. autobots cherche aux endroits habituels (Documents, Bureau, GitHub, source, code, projects, etc.) et propose les dossiers qui contiennent vos projets git. Cochez ceux que vous voulez, puis *Add*. Le choix est enregistré dans `roots`, dans `data/config.json`.
 2. **Moteurs et comptes.** Un *moteur* est l'outil qui écrit le code. Les meilleurs résultats viennent d'un outil en ligne de commande auquel vous êtes déjà connecté :
@@ -93,7 +94,7 @@ Sous Windows, vous pouvez plutôt double-cliquer sur **`run.bat`** : il vérifie
    Sous Windows, l'onglet Setup offre un bouton *Install now* pour chacun, et `setup.bat` les installe tous d'un coup.
 3. **Clés d'API.** Pas d'outil en ligne de commande? autobots a aussi son propre agent de code, qui fonctionne avec n'importe quel fournisseur compatible OpenAI, dont plusieurs ont une offre gratuite (Groq, Cerebras, Gemini, Mistral, OpenRouter et d'autres). Collez une clé : elle est testée tout de suite et enregistrée dans `data/keys.json`. Les clés ne sont jamais renvoyées au navigateur ni écrites dans un journal.
 
-Vous préférez le terminal? `npm run onboard` pose les mêmes questions.
+**Subscriptions** est facultatif : connectez-vous à Claude ou ChatGPT pour voir quelle part de votre forfait est utilisée. `npm run onboard` relance la configuration dans le terminal quand vous voulez.
 
 Vérifiez ensuite le tout :
 

@@ -35,7 +35,7 @@ autobots is a runner you leave on. You tell it what you want changed in your git
 git clone https://github.com/AldeRoberge/autobots
 cd autobots
 npm install
-npm run up
+npm start
 ```
 
-Open http://127.0.0.1:4790, follow the **Setup** tab, then type what you want done.
+Answer the setup questions, and the dashboard opens in your browser. Then type what you want done.

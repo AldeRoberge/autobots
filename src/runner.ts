@@ -13,7 +13,7 @@ import { gitRaw } from './git.ts';
 import { fixPrompt, runDeploy } from './deploy.ts';
 import { mergeDelivered, pendingDelivery } from './merge.ts';
 import { Machine } from './machine.ts';
-import { checkOutsideFix, describeFix, findOutsideFixes, fixFromCommit } from './outside.ts';
+import { checkOutsideFix, describeFix, findOutsideFixes, fixFromCommit, markerLine } from './outside.ts';
 import { findCodeNotes, proposeFromNotes, triage, type Decision } from './orchestrator.ts';
 import { enterPhase, finishSteps, planSteps } from './progress.ts';
 import { FactsCollector } from './projects.ts';
@@ -931,7 +931,7 @@ export class Runner {
     this.set(t, (x) => void (x.reportedAt = now()));
     this.log.add('info', `reported done from outside autobots${o.note ? `: ${oneLine(o.note, 120)}` : ''}; looking for the fix`, t.id);
     const f = await this.scanOutside(t, o.commit);
-    if (!f && !t.outside) this.set(t, (x) => void (x.note = `Reported done from outside autobots, but no commit or pull request with "Autobots-Task: ${t.id}" was found yet. autobots keeps looking every few minutes.`));
+    if (!f && !t.outside) this.set(t, (x) => void (x.note = `Reported done from outside autobots, but no commit or pull request with "${markerLine(t.id)}" was found yet. autobots keeps looking every few minutes.`));
     return f;
   }
 

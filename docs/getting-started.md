@@ -68,21 +68,22 @@ Where you clone it matters a little: until you choose your project folders, auto
 ## 3. Start it
 
 ```sh
-npm run up
+npm start
 ```
 
-Then open **http://127.0.0.1:4790**.
+The first time, it walks you through setup right in the terminal (the same steps as the dashboard's **Setup** tab, below). Then it starts autobots and opens the dashboard, **http://127.0.0.1:4790**, in your browser. Next time it goes straight to the dashboard; if autobots is already running, it just opens it.
 
-On Windows you can double-click **`run.bat`** instead: it checks your setup, starts autobots and opens the dashboard.
+`npm start -- --no-setup` skips the terminal setup (do it in the dashboard instead), and `--no-open` does not open the browser. `npm run up` starts autobots with no setup and no browser, for servers and scripts. On Windows you can also double-click **`run.bat`**.
+
 
 > autobots only listens on `127.0.0.1` by default, so nothing on your network can reach it. See [Multiple computers](multiple-computers.md) to change that.
 
 ## 4. Give it something to code with
 
-The first time you open the dashboard it lands on the **Setup** tab. It has three steps, and you can skip any of them and come back later.
+Setup is a checklist of six steps: **Basics** (Node, Git, gh), **Project folders**, **AI engines**, **API keys**, **Subscriptions** and a **First task**. Only the basics and the folders are required, plus one engine or one key; you can skip the rest and come back any time. Until it is finished, the dashboard opens on the **Setup** tab. The steps that need a choice:
 
 1. **Project folders.** Press *Scan this computer*. autobots looks in the usual places (Documents, Desktop, GitHub, source, code, projects and similar) and suggests the folders that hold your git projects. Tick the ones you want and press *Add*. This is saved as `roots` in `data/config.json`.
-2. **Engines and accounts.** An *engine* is the tool that writes the code. The best results come from a coding CLI you are already signed in to:
+2. **AI engines.** An *engine* is the tool that writes the code. The best results come from a coding CLI you are already signed in to:
 
    | Engine | Install | Sign in |
    | --- | --- | --- |
@@ -93,7 +94,7 @@ The first time you open the dashboard it lands on the **Setup** tab. It has thre
    On Windows the Setup tab has an *Install now* button for these, and `setup.bat` installs all of them in one go.
 3. **API keys.** No CLI? autobots also has its own coding agent that runs on any OpenAI-compatible provider, and several have free tiers (Groq, Cerebras, Gemini, Mistral, OpenRouter and others). Paste a key and it is tested right away and saved to `data/keys.json`. Keys never go back to the browser and never reach a log.
 
-Prefer the terminal? `npm run onboard` asks the same questions there.
+**Subscriptions** is optional: sign in to Claude or ChatGPT there so autobots can show how much of your plan is used. `npm run onboard` runs the setup in the terminal again whenever you like.
 
 Then check everything:
 

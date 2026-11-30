@@ -34,15 +34,18 @@ Then point `roots` in `data-dev/config.json` at a folder of throwaway clones, an
 
 | Command | What it does | Time |
 | --- | --- | --- |
+| `npm run check` | Lint, typecheck and tests, in that order. Run it before you push. | ~30 s |
 | `npm run lint` | Conflict markers, `.only(` in tests, syntax of plain JS files, JSON validity, every relative link and `#anchor` in the docs, and that every config key is documented in [configuration.md](configuration.md). | ~1 s |
 | `npm run typecheck` | `tsc` over `src/`, `test/` and `worker/src/`. Nothing is emitted: Node runs the `.ts` files directly. | ~5 s |
 | `npm test` | Every `test/*.test.ts` with Node's built-in test runner. | ~20 s |
 | `node --test test/runner.test.ts` | One test file. Add `--test-name-pattern "merge"` to run only matching tests. | |
 | `npm run doctor` | What this computer can use: engines, providers, project folders. | |
 
-Run the three checks before you push. CI runs the same ones.
+CI runs the same checks.
 
 ## How the code is laid out
+
+[ARCHITECTURE.md](../ARCHITECTURE.md) explains how the pieces fit together. In short:
 
 | Path | What is there |
 | --- | --- |
@@ -76,7 +79,7 @@ Run the three checks before you push. CI runs the same ones.
 
 1. Fork, then create a branch from `main`.
 2. Make the change, with tests and docs.
-3. `npm run lint && npm run typecheck && npm test`.
+3. `npm run check`.
 4. Open a pull request that says what changed and why, and how you checked it.
 
 ## CI

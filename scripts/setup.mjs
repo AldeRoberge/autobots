@@ -74,5 +74,5 @@ if (failed) {
 console.log(paint(32, 'Ready.') + ' Next:');
 console.log('  npm run dev       start autobots, restarting when you edit a source file');
 console.log('  npm run doctor    see which engines and providers this computer can use');
-console.log('  npm run lint && npm run typecheck && npm test   before you open a pull request');
+console.log('  npm run check     lint, typecheck and test before you open a pull request');
 console.log('More: docs/development.md');

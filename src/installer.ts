@@ -32,7 +32,7 @@ export function harnessFor(command: string | undefined): string | null {
 
 /** True when the button should show: this computer can run the installer, it knows the tool, and the command is not found. */
 export function installable(command: string | undefined, platform: string = process.platform, env: NodeJS.ProcessEnv = process.env): boolean {
-  return platform === 'win32' && !!harnessFor(command) && !which(command!, env);
+  return platform === 'win32' && !!harnessFor(command) && !which(command!, env, platform);
 }
 
 /** Folders the installers write to. A running autobots has an old PATH, so these are added to it after an install. */

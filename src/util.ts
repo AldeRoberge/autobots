@@ -15,7 +15,23 @@ export const oneLine = (s: string, n = 120) => {
 };
 
 /** Resolve an executable on PATH (honours PATHEXT on Windows). */
-export function which(cmd: string, env: NodeJS.ProcessEnv = process.env): string | null {
+/** True when `p` is an existing directory; false for files, missing paths and unreadable ones. */
+export function isDir(p: string): boolean {
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** The UTC calendar day of an epoch-ms time, as `YYYY-MM-DD`. */
+export const dayKey = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+/**
+ * The full path of `cmd` on `env.PATH`, or null. On Windows (`platform` win32) each `PATHEXT` extension is tried.
+ * `platform` is a parameter so callers that reason about another platform (and tests) get consistent answers.
+ */
+export function which(cmd: string, env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string | null {
   if (cmd.includes('/') || cmd.includes('\\')) {
     try {
       return statSync(cmd).isFile() ? cmd : null;
@@ -23,7 +39,7 @@ export function which(cmd: string, env: NodeJS.ProcessEnv = process.env): string
       return null;
     }
   }
-  const win = process.platform === 'win32';
+  const win = platform === 'win32';
   const exts = win ? (env.PATHEXT ?? '.EXE;.CMD;.BAT').split(';') : [''];
   for (const dir of (env.PATH ?? '').split(delimiter)) {
     if (!dir) continue;

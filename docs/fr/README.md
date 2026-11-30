@@ -29,7 +29,7 @@ autobots est un programme que vous laissez tourner. Vous lui dites ce que vous v
 git clone https://github.com/AldeRoberge/autobots
 cd autobots
 npm install
-npm run up
+npm start
 ```
 
-Ouvrez http://127.0.0.1:4790, suivez l'onglet **Setup**, puis écrivez ce que vous voulez faire.
+Répondez aux questions de configuration, et le tableau de bord s'ouvre dans votre navigateur. Écrivez ensuite ce que vous voulez faire.
