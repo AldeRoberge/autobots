@@ -156,6 +156,61 @@ export function createGoal(r: Runner, text: string): Goal {
   return goal;
 }
 
+// ───────────────────────── chat box: one project, with questions back ─────────────────────────
+
+export interface IntakeAnswer {
+  q: string;
+  a: string;
+}
+export type IntakeResult = { questions: string[] } | { id: string; title: string; asked: boolean };
+interface Intake {
+  ready: boolean | string;
+  questions?: unknown;
+  title?: string;
+  prompt?: string;
+}
+
+/**
+ * Queue work for ONE project from a sentence. The model reads the project first and, when the request leaves something
+ * only the owner can decide, asks up to three short questions instead of guessing (once: after answers, or with `skip`,
+ * the task is queued). When no model can answer, the request is queued as written, so the box never blocks work.
+ */
+export async function intakeTask(r: Runner, o: { repo: string; text: string; answers?: IntakeAnswer[]; skip?: boolean }, signal: AbortSignal): Promise<IntakeResult> {
+  const text = o.text.trim();
+  if (!text) throw new Error('say what you want done');
+  const repo = r.repos.find((x) => x.name === o.repo);
+  if (!repo) throw new Error(`unknown project "${o.repo}"`);
+  const answers = (o.answers ?? []).filter((x) => x.a?.trim()).map((x) => ({ q: oneLine(String(x.q), 200), a: oneLine(String(x.a), 600) }));
+  const asked = answers.length > 0;
+  const qa = answers.map((x) => `Q: ${x.q}\nA: ${x.a}`).join('\n');
+  const queue = (title: string, prompt: string): IntakeResult => {
+    const t = r.add({ repo: repo.name, prompt: `${title}\n\n${prompt}`, priority: 2, source: 'manual' });
+    if (!t) throw new Error('that task already exists');
+    return { id: t.id, title: t.title, asked };
+  };
+  const asWritten = () => queue(oneLine(text.split('\n')[0]!, 90), `${text}${qa ? `\n\nThe owner's answers to follow-up questions:\n${qa}` : ''}`);
+  if (o.skip || r.registry.unavailable()) return asWritten();
+  try {
+    const { value: p } = await askJson(
+      r,
+      `intake for ${repo.name}`,
+      'You take a request from the owner of ONE git repository and prepare it for an autonomous coding agent that cannot ask anything while it works. Reply with a single JSON object only: no prose, no code fence. Inside strings, write line breaks as \\n and quotes as \\".',
+      `REQUEST: "${text}"\n${qa ? `\nThe owner already answered:\n${qa}\n` : ''}\n${await repoContext(repo)}\n\n${asked ? 'Ready is true now: write the task.' : 'If the request is clear enough to act on, ready=true. Ask only when a wrong guess would waste the work (which of several things is meant, a choice only the owner can make): 1 to 3 short questions, each answerable in a sentence, never about things the repo itself shows. Do not ask for permission or confirmation.'}\nReply: {"ready":boolean,"questions":["…"],"title":"short imperative title","prompt":"precise, self-contained instructions for the coding agent: which files, what to change, how to confirm"}`,
+      signal,
+      undefined,
+      (t) => extractObject<Intake>(t, ['ready']),
+    );
+    const qs = Array.isArray(p.questions) ? p.questions.map((x) => oneLine(String(x), 240)).filter(Boolean).slice(0, 3) : [];
+    if (!asked && (p.ready === false || p.ready === 'false') && qs.length) return { questions: qs };
+    if (!p.prompt?.trim()) return asWritten();
+    return queue(oneLine(p.title?.trim() || text.split('\n')[0]!, 90), p.prompt);
+  } catch (e) {
+    if (signal.aborted) throw e;
+    r.log.add('warn', `could not prepare "${oneLine(text, 50)}" for ${repo.name}: ${oneLine(String((e as Error).message), 120)}; queued it as written`);
+    return asWritten();
+  }
+}
+
 // ───────────────────────── scouts: find → debate → pick ─────────────────────────
 
 // Scouts think like the people who use the project, not like its janitors: features, flow, quality of life.

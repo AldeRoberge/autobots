@@ -11,7 +11,7 @@ import type { AccountSnapshot } from './accounts.ts';
  */
 
 export interface Limits {
-  /** Cap in USD per provider ("claude", "codex", "openai", "cursor", ...) or "total" for everything together. */
+  /** Cap in USD per provider ("claude", "codex", "antigravity", "openai", "cursor", ...) or "total" for everything together. */
   monthlyUsd: Record<string, number>;
   /** Percent of a cap at which it turns "warn". */
   warnPercent: number;

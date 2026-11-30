@@ -18,7 +18,34 @@ function h(tag, a, ...kids) {
     else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
     else e.setAttribute(k, v === true ? '' : v);
   }
-  return add(e, kids);
+  add(e, kids);
+  if ((tag === 'button' || tag === 'a') && e.classList.contains('btn') && !e.classList.contains('icon') && !e.querySelector('svg')) {
+    const n = btnIcon(e.textContent);
+    if (n) e.prepend(ico(n, '', e.classList.contains('sm') ? 13 : 15), ' ');
+  }
+  return e;
+}
+// Every labelled button gets the icon for its label, so no call site has to ask for one. Labels that start with a symbol
+// or an emoji, and ones that end in "…" (a job in progress shows its own spinner), are left alone.
+const BTN_ICONS = [
+  [/^fetch\b/i, 'fetch'], [/^pull\b/i, 'pull'], [/^push\b/i, 'push'], [/^commit\b/i, 'commit'],
+  [/^(refresh|reload)\b/i, 'refresh'], [/^(new|add)\b/i, 'plus'], [/^copied/i, 'check'], [/^copy/i, 'copy'],
+  [/^(remove|delete|clear)\b/i, 'trash'], [/^(resume|continue|test now)\b/i, 'play'], [/^(pause|keep open)\b/i, 'pause'],
+  [/^stop\b/i, 'stop'], [/^cancel\b/i, 'cancelled'], [/^save\b/i, 'save'], [/^(send|plan it)\b/i, 'send'],
+  [/^merge\b/i, 'merge'], [/^deploy/i, 'deploy'], [/^(retry|reset)/i, 'undo'], [/^(approve|queue)\b/i, 'check'],
+  [/^(show more|history)\b/i, 'history'], [/^open\b/i, 'external'], [/^sign in/i, 'login'], [/^(edit caps|set a cap)\b/i, 'edit'],
+  [/^(wrap|no wrap)\b/i, 'wrap'], [/^why\b/i, 'info'],
+];
+/** Change a button's label and keep its icon in step with it. */
+function relabel(b, text) {
+  const n = btnIcon(text);
+  b.replaceChildren(...(n ? [ico(n, '', b.classList.contains('sm') ? 13 : 15), ' '] : []), text);
+}
+function btnIcon(label) {
+  const t = String(label || '').trim();
+  if (!t || t.endsWith('…') || !/^\p{L}/u.test(t)) return '';
+  for (const [re, n] of BTN_ICONS) if (re.test(t)) return n;
+  return '';
 }
 const ICONS = {
   queued: '<circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/>',
@@ -38,13 +65,49 @@ const ICONS = {
   failed: '<circle cx="8" cy="8" r="6"/><path d="M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6"/>',
   veto: '<circle cx="8" cy="8" r="6"/><path d="M3.8 12.2l8.4-8.4"/>',
   undo: '<path d="M5.5 3.5L2.5 6.5l3 3"/><path d="M2.5 6.5h7a3.5 3.5 0 0 1 0 7H7"/>',
+  chevron: '<path d="M6 3.5L10.5 8 6 12.5"/>',
+  more: '<circle cx="3.5" cy="8" r="1" fill="currentColor"/><circle cx="8" cy="8" r="1" fill="currentColor"/><circle cx="12.5" cy="8" r="1" fill="currentColor"/>',
+  fetch: '<path d="M8 2.5v7M4.8 6.8L8 10l3.2-3.2"/><path d="M3 12.5h10"/>',
+  pull: '<path d="M8 2.5v8.5M4.8 8L8 11.2 11.2 8"/><path d="M3 13.5h10"/>',
+  push: '<path d="M8 11V2.5M4.8 5.7L8 2.5l3.2 3.2"/><path d="M3 13.5h10"/>',
+  commit: '<circle cx="8" cy="8" r="2.6"/><path d="M1.5 8h3.9M10.6 8h3.9"/>',
+  refresh: '<path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13 2.5v3h-3"/>',
+  plus: '<path d="M8 3v10M3 8h10"/>',
+  copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2c0-.8-.7-1.5-1.5-1.5H4c-.8 0-1.5.7-1.5 1.5v5c0 .8.7 1.5 1.5 1.5h1.5"/>',
+  trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>',
+  play: '<path d="M5 3l8 5-8 5z"/>',
+  pause: '<path d="M5.5 3.5v9M10.5 3.5v9"/>',
+  stop: '<rect x="4" y="4" width="8" height="8" rx="1.2"/>',
+  save: '<path d="M3 3.5c0-.3.2-.5.5-.5H10l3 3v6.5c0 .3-.2.5-.5.5h-9a.5.5 0 0 1-.5-.5z"/><path d="M5.5 3v3h4M5.5 13v-3.5h5V13"/>',
+  send: '<path d="M2.5 8L13.5 2.5 9 13.5 7.5 9z"/><path d="M7.5 9l6-6.5"/>',
+  merge: '<circle cx="4" cy="3.5" r="1.6"/><circle cx="4" cy="12.5" r="1.6"/><circle cx="12" cy="8" r="1.6"/><path d="M4 5.1v5.8M4 6c0 1.4 1.5 2 6.4 2"/>',
+  deploy: '<path d="M8 14V6.5M5 9.5l3-3 3 3"/><path d="M5.5 2.5c1.5-.7 3.5-.7 5 0"/>',
+  history: '<path d="M2.5 8a5.5 5.5 0 1 0 1.7-4"/><path d="M2.5 2.5v3h3M8 5v3.2l2 1.2"/>',
+  external: '<path d="M9 2.5h4.5V7M13.5 2.5L7.5 8.5"/><path d="M11.5 9.5v3c0 .5-.4 1-1 1h-7c-.6 0-1-.5-1-1v-7c0-.6.4-1 1-1h3"/>',
+  login: '<path d="M6.5 2.5h5c.6 0 1 .4 1 1v9c0 .6-.4 1-1 1h-5"/><path d="M2.5 8h7M7 5.2L9.8 8 7 10.8"/>',
+  edit: '<path d="M10.5 3l2.5 2.5L6 12.5l-3.2.7.7-3.2z"/>',
+  wrap: '<path d="M2.5 4h11M2.5 8h8a2 2 0 0 1 0 4H8.5M10 10.5L8.5 12 10 13.5M2.5 12h3"/>',
   repo: '<path d="M2 4.5c0-.8.7-1.5 1.5-1.5h3l1.5 1.5h4.5c.8 0 1.5.7 1.5 1.5v6c0 .8-.7 1.5-1.5 1.5h-9c-.8 0-1.5-.7-1.5-1.5z"/>',
 };
+Object.assign(ICONS, {
+  bolt: '<path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z"/>',
+  info: '<circle cx="8" cy="8" r="6"/><path d="M8 7.3v3.7M8 4.9v.1"/>',
+  close: '<path d="M4 4l8 8M12 4l-8 8"/>',
+  sparkle: '<path d="M8 2l1.6 4.4L14 8l-4.4 1.6L8 14l-1.6-4.4L2 8l4.4-1.6z"/>',
+  key: '<circle cx="5" cy="11" r="3"/><path d="M7.2 8.8 13.5 2.5M11 5l2 2M12.5 3.5l1.5 1.5"/>',
+  pin: '<path d="M8 14.5s4.5-4.2 4.5-8a4.5 4.5 0 0 0-9 0c0 3.8 4.5 8 4.5 8z"/><circle cx="8" cy="6.5" r="1.5"/>',
+  tool: '<path d="M9.5 2.5a3.5 3.5 0 0 0-3.4 4.6L2.7 10.5a1.4 1.4 0 0 0 2 2l3.4-3.4a3.5 3.5 0 0 0 4.6-3.4l-2 2-2-.5-.5-2z"/>',
+  arrowUp: '<path d="M8 13V3M4.5 6.5 8 3l3.5 3.5"/>',
+  arrowDown: '<path d="M8 3v10M4.5 9.5 8 13l3.5-3.5"/>',
+  theme: '<circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/>',
+});
+// One icon scale for the whole app: small (14), normal (16), large (20). Call sites may pass any size; it snaps to the nearest.
 function ico(n, cls = '', size = 16) {
+  const px = size <= 14 ? 14 : size <= 16 ? 16 : 20;
   const e = document.createElementNS(NS, 'svg');
   e.setAttribute('viewBox', '0 0 16 16');
-  e.setAttribute('width', size);
-  e.setAttribute('height', size);
+  e.setAttribute('width', px);
+  e.setAttribute('height', px);
   e.setAttribute('class', `ico ${cls}`);
   e.innerHTML = ICONS[n] || ''; // static, trusted strings only
   return e;
@@ -134,13 +197,17 @@ function queuePosition(t) {
   const i = q.findIndex((x) => x.id === t.id);
   return i < 0 ? null : { at: i + 1, of: q.length };
 }
+/** A bar whose estimate ran out sweeps quickly left to right instead of sitting near the end, so you can see it is still working.
+ *  The sweep's start is tied to the clock, so a bar that is rebuilt every second keeps one steady rhythm. */
+const OVER_MS = 900;
+const overDelay = () => `animation-delay:-${Date.now() % OVER_MS}ms`;
 const ETA_HELP = 'Estimates are the average of earlier finished stages on this computer. The first runs of a stage have no estimate.';
 /** The bar and its line of numbers for one running attempt. Re-rendered every second by tickLive(). */
 function progressLine(t, a) {
   const p = analyse(a);
   const eta = !p.known ? 'estimating…' : p.over ? 'longer than usual' : p.left > 0 ? `about ${fmtDur(p.left)} left` : 'finishing';
   return h('div', { class: 'pline', 'data-live': `bar|${t.id}|${a.n}`, title: `${Math.round(p.pct * 100)}% done. ${ETA_HELP} Click for every stage.`, onclick: (e) => { e.stopPropagation(); if (drawerId === t.id) $('#ptree')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); else openTask(t.id); } },
-    h('div', { class: 'bar' }, h('i', { style: `width:${Math.round(p.pct * 100)}%` })),
+    h('div', { class: `bar${p.over ? ' over' : ''}` }, h('i', { style: p.over ? overDelay() : `width:${Math.round(p.pct * 100)}%` })),
     h('span', { class: 'muted sm nowrap' }, `${Math.round(p.pct * 100)}% · `, h('span', { 'data-t': a.startedAt, 'data-m': 'elapsed' }, fmtDur(p.elapsed)), ' elapsed · ', eta));
 }
 /** Keeps the live bars and trees moving without a server push. */
@@ -183,12 +250,13 @@ function busyBar() {
 }
 // Set when the page is the read-only copy on alderoberge.com/autobots (the Worker marks its API answers).
 let hosted = false;
-async function api(path, body) {
+async function api(path, body, progress) {
   inflight++;
   busyBar();
   try {
     // Relative, so the same files work at / on this computer and under /autobots/ on the hosted copy.
     const r = await fetch(path.replace(/^\//, ''), { method: body !== undefined ? 'POST' : 'GET', headers: { 'content-type': 'application/json', 'x-autobots': '1' }, body: body !== undefined ? JSON.stringify(body) : undefined });
+    progress?.('headers');
     if (r.headers.get('x-autobots-hosted')) hosted = true;
     if (r.status === 401 && hosted) {
       location.reload(); // the hosted session ended: the reload shows the Google sign-in page
@@ -198,13 +266,106 @@ async function api(path, body) {
       showLogin();
       throw new Error('sign in required');
     }
-    const j = await r.json().catch(() => ({}));
+    let j;
+    if (progress && r.body) {
+      // Read the body in pieces so the first-load screen can show how much has arrived.
+      const reader = r.body.getReader();
+      const parts = [];
+      let loaded = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value);
+        loaded += value.length;
+        progress('bytes', loaded);
+      }
+      try { j = JSON.parse(await new Blob(parts).text()); } catch { j = {}; }
+    } else j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error?.message || `HTTP ${r.status}`);
     return j;
   } finally {
     inflight--;
     busyBar();
   }
+}
+/**
+ * Our own confirm and prompt, in place of the browser's. Resolves to true / false, or, with `field`, to the typed text / null.
+ *   title, message  what is about to happen, in plain words
+ *   items           names it applies to, shown as a scrollable list under "applies to N projects"
+ *   note            one more line of small print (what it will not do)
+ *   field           { label, value, placeholder, multiline, required } asks for text
+ *   tone            'danger' makes the confirm button red
+ * Esc, the backdrop and Cancel all say no.
+ */
+function askDialog({ title, message, body, items, itemsLabel, note, field, tone = '', icon = 'attention', confirmLabel = 'OK', cancelLabel = 'Cancel', altLabel }) {
+  return new Promise((resolve) => {
+    const no = field ? null : false;
+    const d = h('dialog', { class: `dlg ${tone}`, 'aria-labelledby': 'dlg-t' });
+    let input = null;
+    let err = null;
+    let suggestBar = null;
+    let startDraft = null;
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; d.close(); d.remove(); resolve(v); };
+    if (field) {
+      input = h(field.multiline ? 'textarea' : 'input', { id: 'dlg-f', rows: field.multiline ? field.rows || 3 : null, placeholder: field.placeholder || '', value: field.multiline ? null : field.value || '' });
+      if (field.multiline) input.value = field.value || '';
+      err = h('div', { class: 'dlg-err', role: 'alert' });
+      input.addEventListener('input', () => (err.textContent = ''));
+      if (field.suggest) {
+        // An AI draft for the field: filled in once it arrives (only if you have not started typing), and again on request.
+        const status = h('span', { class: 'muted sm' });
+        const again = h('button', { type: 'button', class: 'btn sm', onclick: () => draft(true) }, 'Write again');
+        const draft = async (force) => {
+          again.disabled = true;
+          status.textContent = 'Writing a message with AI…';
+          input.placeholder = 'Writing a message with AI…';
+          try {
+            const v = await field.suggest();
+            if (done) return;
+            if (force || !input.value.trim()) input.value = v;
+            status.textContent = 'Written by AI from your changes. Edit it freely.';
+          } catch (e) {
+            if (done) return;
+            status.textContent = `${e.message} Type your own below.`;
+          } finally {
+            if (!done) { again.disabled = false; input.placeholder = field.placeholder || ''; }
+          }
+        };
+        suggestBar = h('div', { class: 'dlg-sug' }, status, h('span', { class: 'grow' }), again);
+        startDraft = () => draft(false);
+      }
+      if (!field.multiline) input.addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), d.querySelector('form').requestSubmit()));
+    }
+    d.append(h('form', {
+      method: 'dialog',
+      onsubmit: (e) => {
+        e.preventDefault();
+        if (!input) return finish(true);
+        const v = input.value.trim();
+        if (!v && field.required !== false) { err.textContent = `${field.label} cannot be empty.`; return input.focus(); }
+        finish(v);
+      },
+    },
+    h('div', { class: 'dlg-head' }, h('span', { class: 'dlg-ico' }, ico(icon, '', 18)), h('h3', { id: 'dlg-t' }, title)),
+    message ? h('p', { class: 'dlg-msg' }, message) : null,
+    body || null,
+    items?.length ? h('div', { class: 'dlg-items' }, h('div', { class: 'dlg-items-h' }, itemsLabel || `Applies to ${items.length} ${items.length === 1 ? 'item' : 'items'}`), h('ul', null, items.map((n) => h('li', null, n)))) : null,
+    field ? h('label', { for: 'dlg-f' }, field.label, input, err) : null,
+    suggestBar,
+    note ? h('p', { class: 'dlg-note' }, note) : null,
+    h('div', { class: 'dlg-acts' },
+      h('button', { type: 'button', class: 'btn', onclick: () => finish(no) }, cancelLabel),
+      altLabel ? h('button', { type: 'button', class: 'btn', onclick: () => finish('alt') }, altLabel) : null,
+      h('button', { type: 'submit', class: `btn ${tone === 'danger' ? 'danger-solid' : 'primary'}` }, confirmLabel))));
+    d.addEventListener('cancel', (e) => (e.preventDefault(), finish(no)));
+    d.addEventListener('mousedown', (e) => e.target === d && finish(no));
+    document.body.append(d);
+    d.showModal();
+    (input || d.querySelector('button[type=submit]')).focus();
+    input?.select?.();
+    startDraft?.();
+  });
 }
 /** A short notice. `action` adds one button to it (such as Undo), and keeps it up longer so there is time to press it. */
 function toast(msg, err = false, action) {
@@ -229,7 +390,12 @@ function paintJobs() {
     const bar = b.querySelector('.job-bar');
     if (t) t.textContent = fmtMs(ms);
     // expectMs is an estimate, so the bar stops at 97% until the job really ends.
-    if (bar) bar.style.width = `${Math.min(97, (ms / j.expectMs) * 100)}%`;
+    if (bar) {
+      const over = ms > j.expectMs; // past its estimate: sweep instead of waiting at 97%
+      if (over && !bar.classList.contains('over')) bar.style.animationDelay = `-${Date.now() % OVER_MS}ms`;
+      bar.classList.toggle('over', over);
+      bar.style.width = over ? '' : `${Math.min(97, (ms / j.expectMs) * 100)}%`;
+    }
   }
 }
 setInterval(paintJobs, 200);
@@ -245,7 +411,7 @@ function jobButton({ key, label, cls = 'btn sm', disabled = false, expectMs = 80
       b.title = `Working… ${fmtMs(Date.now() - j.t0)} elapsed`;
     } else {
       b.disabled = disabled;
-      b.replaceChildren(label);
+      relabel(b, label);
       b.title = '';
     }
   };
@@ -275,12 +441,18 @@ function paintAllFor(key) {
 // is down, so the real result is read back from the provider's health and reported here.
 const PROBE_TIMEOUT_MS = 20000;
 const probeExpectMs = (hl) => (hl?.latencyMs ? Math.min(PROBE_TIMEOUT_MS, Math.max(2000, Math.round(hl.latencyMs * 1.5))) : 8000);
+// The last test of each provider this page session, so "Make them better" can keep saying what it found.
+// A test does not touch the call history those rows are judged on, so without this a test looks like it did nothing.
+const probeSeen = new Map(); // provider id -> { ok, at, text }
 async function testProvider(p) {
   const t0 = Date.now();
   const { health: hl } = await api(`/api/providers/${p.id}/probe`, {});
   const took = fmtMs(Date.now() - t0);
-  if (hl?.status === 'ok') toast(`${p.name} works: ${hl.latencyMs} ms (checked in ${took})`);
+  const ok = hl?.status === 'ok';
+  probeSeen.set(p.id, { ok, at: Date.now(), text: ok ? `works, ${hl.latencyMs} ms` : `failed, ${hl?.lastError?.message || hl?.status || 'no answer'}` });
+  if (ok) toast(`${p.name} works: ${hl.latencyMs} ms (checked in ${took})`);
   else toast(`${p.name} is failing: ${hl?.lastError?.message || hl?.status || 'no answer'} (checked in ${took})`, true);
+  render(true);
 }
 
 // ───────── clipboard ─────────
@@ -291,11 +463,11 @@ function copyBtn(getText) {
     e.stopPropagation();
     try {
       await navigator.clipboard.writeText(getText());
-      b.textContent = 'Copied!';
+      relabel(b, 'Copied!');
     } catch {
-      b.textContent = 'Copy failed';
+      relabel(b, 'Copy failed');
     }
-    setTimeout(() => (b.textContent = 'Copy'), 1500);
+    setTimeout(() => relabel(b, 'Copy'), 1500);
   });
   return b;
 }
@@ -463,7 +635,7 @@ function homeView() {
   const rest = delivered.filter((t) => !t.evidence?.length);
   const frag = h('div', null);
   // Your orchestrators (one per computer) report up to you first: who is working, and what needs you.
-  frag.append(h('h2', { class: 'orch-title' }, tabIcon('team'), 'Reports from your computers', h('a', { href: '#team', class: 'sm', style: 'margin-left:auto;font-weight:400' }, 'All agents ›')), h('div', { class: 'orchs' }, (S.computers || []).map((c) => orchestratorCard(c, { compact: true }))));
+  frag.append(h('h2', { class: 'orch-title' }, tabIcon('team'), 'Reports from your computers', h('a', { href: '#team', class: 'sm', style: 'margin-left:auto;font-weight:400' }, 'All agents', ico('chevron', '', 14))), h('div', { class: 'orchs' }, (S.computers || []).map((c) => orchestratorCard(c, { compact: true }))));
   frag.append(
     h(
       'div',
@@ -556,7 +728,7 @@ async function saveOrder(names, focus, msg = 'Project order saved') {
     toast(`Could not save the order: ${e.message}`, true);
   }
 }
-const refocus = (name) => name && $(`.proj-row[data-name="${CSS.escape(name)}"] .grip`)?.focus({ preventScroll: true });
+const refocus = (name) => name && $(`tr.p-row[data-name="${CSS.escape(name)}"] .grip`)?.focus({ preventScroll: true });
 
 function moveTo(name, to) {
   const names = S.repos.map((r) => r.name);
@@ -575,18 +747,24 @@ function startDrag(e, row, list) {
   grip.setPointerCapture(e.pointerId);
   grip.focus({ preventScroll: true });
   dragging = true;
-  const before = [...list.children].map((x) => x.dataset.name).join('\n');
+  // `list` is the table body. Its detail, note and progress rows are hidden while sorting (see .sorting in the CSS), so only project rows count here.
+  list.classList.add('sorting');
+  const rows = () => [...list.children].filter((x) => x.classList.contains('p-row'));
+  const prevRow = (x) => { let p = x.previousElementSibling; while (p && !p.classList.contains('p-row')) p = p.previousElementSibling; return p; };
+  const nextRow = (x) => { let n = x.nextElementSibling; while (n && !n.classList.contains('p-row')) n = n.nextElementSibling; return n; };
+  const base = rows()[0].offsetTop; // the top slot; offsetTop ignores transforms and every row shares its origin
+  const y = (x) => x.offsetTop - base; // position inside the body
+  const before = rows().map((x) => x.dataset.name).join('\n');
   const grab = e.clientY - row.getBoundingClientRect().top;
   row.classList.add('dragging');
-  list.classList.add('sorting');
-  const renumber = () => [...list.children].forEach((x, i) => (x.querySelector('.rank').textContent = i + 1));
+  const renumber = () => rows().forEach((x, i) => (x.querySelector('.rank').textContent = i + 1));
   // FLIP: move the row in the DOM, then animate the rows that changed place from where they were.
   const shift = (fn) => {
-    const sibs = [...list.children].filter((x) => x !== row);
-    const was = sibs.map((x) => x.offsetTop);
+    const sibs = rows().filter((x) => x !== row);
+    const was = sibs.map(y);
     fn();
     sibs.forEach((x, i) => {
-      const d = was[i] - x.offsetTop;
+      const d = was[i] - y(x);
       if (!d) return;
       x.style.transition = 'none';
       x.style.transform = `translateY(${d}px)`;
@@ -600,11 +778,11 @@ function startDrag(e, row, list) {
     if (ev.clientY < 70) scrollBy(0, -14);
     else if (ev.clientY > innerHeight - 50) scrollBy(0, 14);
     const raw = ev.clientY - list.getBoundingClientRect().top - grab;
-    const top = Math.max(0, Math.min(list.clientHeight - row.offsetHeight, raw)); // the row stays inside the list
+    const top = Math.max(0, Math.min(list.getBoundingClientRect().height - row.offsetHeight, raw)); // the row stays inside the list
     const mid = raw + row.offsetHeight / 2; // but the pointer decides, so it can pass the first and last rows
-    for (let p = row.previousElementSibling; p && mid < p.offsetTop + p.offsetHeight / 2; p = row.previousElementSibling) shift(() => list.insertBefore(row, p));
-    for (let n = row.nextElementSibling; n && mid > n.offsetTop + n.offsetHeight / 2; n = row.nextElementSibling) shift(() => n.after(row));
-    row.style.transform = `translateY(${top - row.offsetTop}px)`;
+    for (let p = prevRow(row); p && mid < y(p) + p.offsetHeight / 2; p = prevRow(row)) shift(() => list.insertBefore(row, p));
+    for (let n = nextRow(row); n && mid > y(n) + n.offsetHeight / 2; n = nextRow(row)) shift(() => n.after(row));
+    row.style.transform = `translateY(${top - y(row)}px)`;
   };
   const end = () => {
     grip.removeEventListener('pointermove', move);
@@ -614,7 +792,7 @@ function startDrag(e, row, list) {
     row.classList.add('settling');
     row.style.transform = '';
     list.classList.remove('sorting');
-    const names = [...list.children].map((x) => x.dataset.name);
+    const names = rows().map((x) => x.dataset.name);
     setTimeout(() => {
       dragging = false;
       if (names.join('\n') !== before) saveOrder(names, row.dataset.name, `Moved ${row.dataset.name} to #${names.indexOf(row.dataset.name) + 1}`);
@@ -646,7 +824,7 @@ async function setSwitch(name, key, on) {
   const prev = r.switches;
   r.switches = { ...(prev || {}), [key]: on };
   render(true);
-  $(`.proj-row[data-name="${CSS.escape(name)}"] [data-switch="${key}"]`)?.focus({ preventScroll: true });
+  $(`tr.p-row[data-name="${CSS.escape(name)}"] [data-switch="${key}"]`)?.focus({ preventScroll: true });
   try {
     await api('/api/repos/switch', { repo: name, key, on });
     toast(`${SWITCH_SAID[key]} ${on ? 'on' : 'off'} for ${name}`);
@@ -663,37 +841,31 @@ function switchCells(r, ro) {
     const lock = r.locked?.[k];
     const on = !lock && switchOn(r, k);
     const why = lock ? `${label}: ${tip}.\n${lock}.` : `${label}: ${tip}.\n${on ? 'On' : 'Off'}${ro ? '' : `. Click to turn ${on ? 'off' : 'on'}`}.`;
-    return h('div', { class: 'sw-cell', 'data-col': k },
+    return h('td', { class: 'p-sw', 'data-col': k },
       h('button', { type: 'button', role: 'switch', class: `sw${on ? ' on' : ''}${lock ? ' locked' : ''}`, 'data-switch': k, 'aria-checked': String(on), 'aria-label': `${label} for ${r.name}`, title: why, disabled: ro || !!lock || null,
         onclick: () => setSwitch(r.name, k, !on) },
         h('span', { class: 'sw-knob' })));
   });
 }
 
-/** The table's column headers, on the same grid as the rows below. */
-function projHeadRow(ro) {
-  return h('div', { class: 'proj-row proj-th', 'aria-hidden': 'true' },
-    ro ? null : h('span', { class: 'th-grip' }),
-    h('span', { class: 'rank' }, '#'),
-    h('span', { class: 'th-main' }, 'Project'),
-    SWITCHES.map(([k, label, tip]) => h('span', { class: 'sw-cell th-sw', title: `${tip}.`, 'data-col': k }, label)),
-    ro ? null : h('span', { class: 'proj-acts th-acts' }, 'Order'));
-}
-
 // ───────── projects: live status table ─────────
 // One row per project: branch, what is waiting to push or pull, local changes, pull requests, CI. Tick rows
 // (shift-click for a range) to fetch, pull or push them together. Pull is fast-forward only and push never
 // forces, so a bulk action cannot damage a clone; a row that cannot do it says why.
-const PS = { data: null, at: 0, loading: false, err: '', sel: new Set(), last: null, sort: ['name', 1], q: '', busy: '', notes: new Map(), timer: 0, open: new Set(), det: new Map() };
+const PS = { data: null, at: 0, loading: false, err: '', sel: new Set(), last: null, sort: ['rank', 1], q: '', busy: '', notes: new Map(), timer: 0, open: new Set(), det: new Map(), job: null, jobTimer: 0, sig: '', skew: 0 };
 async function loadStatus(force) {
   if (hosted || S?.hosted || PS.loading || (!force && PS.data && Date.now() - PS.at < 20000)) return;
   PS.loading = true;
   paintStatus();
   try {
     const j = await api('/api/repos/status');
+    const flags = (d) => d.map((x) => (x.github?.archived ? x.name + '!' : '') + (x.github?.movedTo ? x.name + '>' + x.github.movedTo : '')).join();
+    const before = PS.data ? flags(PS.data) : null;
     PS.data = j.repos;
     PS.at = j.at;
     PS.err = '';
+    // The priority list and the phone cards are built from the runner's state, so redraw them once archived projects are known.
+    if (before !== flags(PS.data) && view.name === 'projects') queueMicrotask(() => render(true));
   } catch (e) {
     PS.err = e.message;
   } finally {
@@ -701,35 +873,97 @@ async function loadStatus(force) {
     paintStatus();
   }
 }
+/** Projects archived on GitHub, known once the status has been read. They are shown greyed out. */
+const isArchived = (name) => !!PS.data?.find((x) => x.name === name)?.github?.archived;
+/** Where GitHub now keeps a project that was moved to an organization or renamed (its origin still has the old address), or ''. */
+const movedTo = (name) => PS.data?.find((x) => x.name === name)?.github?.movedTo || '';
+const movedLabel = (name) => h('span', { class: 'label moved', title: `GitHub now calls this repository ${movedTo(name)}. Its origin still points at the old address.` }, '→ ', movedTo(name));
+/** Ask first, then point this project's origin at its new GitHub address. The runner checks the new address works and puts the old one back if not. */
+async function followMove(name) {
+  const to = movedTo(name);
+  const row = PS.data?.find((x) => x.name === name);
+  const from = S.repos?.find((r) => r.name === name)?.remote || '';
+  // What this clone has that the new address may not: unpushed commits on the current branch, and uncommitted files.
+  let d = null;
+  try { d = await api('/api/repos/detail?name=' + encodeURIComponent(name)); } catch { /* the summary below just leaves out the commit list */ }
+  const ahead = row?.ahead || 0, behind = row?.behind || 0, changed = row?.changed || 0, archived = !!row?.github?.archived;
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const subjects = (d?.outgoing || []).map((c) => c.subject);
+  const notes = [];
+  if (changed) notes.push(`${plural(changed, 'file')} with uncommitted changes stay in your working folder, and are not pushed.`);
+  if (behind) notes.push(`The remote has ${plural(behind, 'newer commit')} you do not have yet. Pull after updating.`);
+  if (ahead && archived) notes.push('The new repository is archived (read-only), so these commits cannot be pushed there.');
+  if (!ahead && !changed && !behind) notes.push('This branch has nothing the new repository lacks.');
+  notes.push('Your files, branches and history stay as they are. If the new address cannot be reached, origin is left as it was.');
+  const canPush = ahead > 0 && !archived;
+  const choice = await askDialog({ title: `Use the new repository for ${name}?`, icon: 'refresh',
+    confirmLabel: canPush ? `Update and push ${plural(ahead, 'commit')}` : 'Update origin', altLabel: canPush ? 'Update only' : null,
+    message: `GitHub moved ${from} to ${to}. This changes the "origin" address of the clone on this computer to the new one.${row?.branch ? ` You are on ${row.branch}.` : ''}`,
+    ...(ahead ? { items: subjects.length ? subjects.slice(0, 6).concat(subjects.length > 6 ? [`and ${subjects.length - 6} more`] : []) : [plural(ahead, 'commit')], itemsLabel: `${plural(ahead, 'commit')} on ${row?.branch || 'this branch'} not on the remote yet` } : {}),
+    note: notes.join('\n') });
+  if (!choice) return;
+  try {
+    const r = await api('/api/repos/origin', { repo: name, push: choice === true && canPush });
+    if (r.push) toast(r.push.ok ? `${name} now uses ${to}. ${r.push.detail}` : `${name} now uses ${to}, but the push failed: ${r.push.detail}`, !r.push.ok);
+    else toast(`${name} now uses ${to}`);
+    PS.at = 0;
+    loadStatus(true);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+const archivedLabel = () => h('span', { class: 'label archived', title: 'This repository is archived on GitHub: read-only there, so nothing can be pushed to it' }, 'Archived');
+/** One row per project, in the runner's priority order, with live git and GitHub status joined on when it has been read. */
 const statusRows = () => {
-  const open = new Map((S.repos || []).map((r) => [r.name, r.open]));
-  return (PS.data || []).map((x) => ({ ...x, open: open.get(x.name) || 0 }));
+  const st = new Map((PS.data || []).map((x) => [x.name, x]));
+  return (S.repos || []).map((r, i) => ({ ...(st.get(r.name) || {}), loaded: st.has(r.name), name: r.name, rank: i + 1, open: r.open || 0, repo: r }));
 };
 const SCOL = {
+  rank: (x) => x.rank,
   name: (x) => x.name.toLowerCase(),
   branch: (x) => x.branch || '',
-  sync: (x) => x.ahead + x.behind * 1000,
-  changed: (x) => x.changed,
+  sync: (x) => (x.ahead || 0) + (x.behind || 0) * 1000,
+  changed: (x) => x.changed || 0,
   prs: (x) => x.github?.prs ?? -1,
   ci: (x) => ({ failure: 0, running: 1, none: 2, success: 3 }[x.github?.ci] ?? 4),
   last: (x) => x.lastCommitAt || 0,
   open: (x) => x.open,
 };
-const PS_HEAD = [['name', 'Project'], ['branch', 'Branch'], ['sync', 'Sync'], ['changed', 'Changes'], ['prs', 'PRs'], ['ci', 'CI'], ['last', 'Last commit'], ['open', 'Open tasks']];
+/** Columns you can hide, remembered in this browser. 'sw:' keys are the switches. Everything not listed here (#, project) always shows. */
+const COL_DEFAULT_OFF = ['last', 'order'];
+const colsHidden = (() => { try { const s = localStorage.getItem('projcols'); return new Set(s ? JSON.parse(s) : COL_DEFAULT_OFF); } catch { return new Set(COL_DEFAULT_OFF); } })();
+const colOn = (k) => !colsHidden.has(k);
+const saveCols = () => { try { localStorage.setItem('projcols', JSON.stringify([...colsHidden])); } catch { /* private mode: the choice lasts until reload */ } };
+let colMenuOpen = false;
+const PS_STATUS = [['branch', 'Branch'], ['sync', 'Sync'], ['changed', 'Changes'], ['prs', 'PRs'], ['ci', 'CI'], ['last', 'Last commit']];
 const pill = (cls, text, title) => h('span', { class: `pill ${cls}`, title }, text);
+/** The project's name cell: expander (status needs a local checkout), labels, and where it pushes. */
+function nameCell(x, ro) {
+  const r = x.repo;
+  const paused = !switchOn(r, 'run');
+  return h('td', { class: 'p-name' },
+    h('div', { class: 'proj-title' },
+      ro ? null : h('button', { type: 'button', class: 'p-exp', 'aria-expanded': String(PS.open.has(x.name)), 'aria-label': `Details for ${x.name}`, title: 'Changed files and commits', onclick: (e) => { e.stopPropagation(); toggleDetail(x.name); } }, PS.open.has(x.name) ? '▾' : '▸'),
+      repoTag(x.name), x.github?.archived ? archivedLabel() : null,
+      x.github?.movedTo ? [movedLabel(x.name), ' ', PS.busy ? null : h('button', { type: 'button', class: 'btn sm', title: 'Point origin at the new address', onclick: (e) => { e.stopPropagation(); followMove(x.name); } }, 'Update origin')] : null,
+      S.manualOrder && !r.ranked ? h('span', { class: 'label', title: 'Found after you set the order. It sits below your placed projects until you move it.' }, 'new') : null,
+      paused ? h('span', { class: 'label paused', title: 'Run tasks is off: queued tasks for this project wait until you turn it back on' }, 'Paused') : null),
+    h('div', { class: 'meta' }, r.remote || (r.hasOrigin ? 'origin' : 'local only'), ' · ', !r.hasOrigin ? 'keeps a local branch (no origin)' : { merge: 'merges to ' + (r.defaultBranch || 'main') + ' when checks pass', pr: 'opens pull requests', branch: 'keeps a local branch' }[r.deliver] || r.deliver));
+}
+const openCell = (x) => h('td', null, x.open ? h('a', { href: '#tasks', onclick: (e) => (e.preventDefault(), showRepo(x.name)) }, x.open) : h('span', { class: 'muted' }, '0'));
+/** The git and GitHub cells (branch to last commit); a row whose status is not read yet shows dashes. */
 function statusCells(x) {
+  if (!x.loaded) return PS_STATUS.map(() => h('td', { class: 'muted' }, PS.data || PS.err ? '–' : '…'));
   const g = x.github;
   const sync = !x.upstream ? pill('muted', 'no upstream', 'This branch is not tracking a remote branch') : !x.ahead && !x.behind ? pill('ok', 'in sync', `Up to date with ${x.upstream} (as of the last fetch)`) : h('span', { class: 'pills' }, x.ahead ? pill('info', `↑${x.ahead}`, `${x.ahead} commit(s) to push to ${x.upstream}`) : null, x.behind ? pill('warn', `↓${x.behind}`, `${x.behind} commit(s) to pull from ${x.upstream}`) : null);
   const ci = !g ? pill('muted', '–', 'GitHub status unavailable (not a GitHub project, gh missing, or no answer)') : g.ci === 'success' ? pill('ok', 'passing', 'Latest default-branch runs passed') : g.ci === 'failure' ? h('a', { class: 'pill bad', href: g.ciUrl || '#', target: '_blank', rel: 'noopener noreferrer', title: 'A workflow on the default branch is failing. Open the run.' }, 'failing') : g.ci === 'running' ? pill('info', `running ${g.running}`, `${g.running} workflow run(s) in progress`) : pill('muted', 'none', 'No workflow runs found');
   return [
-    h('td', { class: 'p-name' }, h('button', { type: 'button', class: 'p-exp', 'aria-expanded': String(PS.open.has(x.name)), 'aria-label': `Details for ${x.name}`, title: 'Changed files and commits', onclick: (e) => { e.stopPropagation(); toggleDetail(x.name); } }, PS.open.has(x.name) ? '▾' : '▸'), repoTag(x.name)),
     h('td', null, h('span', { class: 'mono' }, x.branch || '–')),
     h('td', null, sync),
     h('td', null, x.changed ? pill('warn', `${x.changed} file${x.changed === 1 ? '' : 's'}`, 'Uncommitted changes in the working tree') : pill('muted', 'clean', 'No uncommitted changes')),
     h('td', null, g ? (g.prs ? pill('info', String(g.prs), `${g.prs} open pull request(s)`) : h('span', { class: 'muted' }, '0')) : h('span', { class: 'muted' }, '–')),
     h('td', null, ci),
     h('td', { title: x.lastCommit || '' }, x.lastCommitAt ? when(x.lastCommitAt) : h('span', { class: 'muted' }, '–')),
-    h('td', null, x.open ? h('a', { href: '#tasks', onclick: (e) => (e.preventDefault(), showRepo(x.name)) }, x.open) : h('span', { class: 'muted' }, '0')),
   ];
 }
 async function toggleDetail(name) {
@@ -757,53 +991,405 @@ function statusRowsView() {
   const [key, dir] = PS.sort;
   return statusRows()
     .filter((x) => !q || `${x.name} ${x.branch || ''}`.toLowerCase().includes(q) || (q === 'dirty' && x.changed) || (q === 'failing' && x.github?.ci === 'failure') || (q === 'behind' && x.behind) || (q === 'ahead' && x.ahead))
-    .sort((a, b) => { const A = SCOL[key](a), B = SCOL[key](b); return (A < B ? -1 : A > B ? 1 : 0) * dir || a.name.localeCompare(b.name); });
+    .sort((a, b) => { const A = SCOL[key](a), B = SCOL[key](b); return (A < B ? -1 : A > B ? 1 : 0) * dir || a.rank - b.rank; });
 }
+/**
+ * The Commit dialog for several projects: a table with one row per project. Each row drafts its own message with AI
+ * from that project's own changes and shows its own spinner, progress bar and time estimate while it works.
+ * Every message stays editable, and "Write again" (per row, or for all) replaces what is in the box.
+ * Resolves to { projectName: message } for the projects that have changes, or null when cancelled.
+ */
+function commitDialog(names, many) {
+  return new Promise((resolve) => {
+    const PAR = 4; // drafts running at once; each one already asks two providers
+    const FIRST_GUESS = 9000; // until one draft has finished, assume this long per project
+    const d = h('dialog', { class: 'dlg dlg-xwide', 'aria-labelledby': 'dlg-t' });
+    let done = false;
+    let active = 0;
+    let batchT0 = Date.now();
+    const queue = [];
+    const took = []; // how long each finished draft took, for the estimates
+    const typical = () => (took.length ? took.reduce((a, b) => a + b, 0) / took.length : FIRST_GUESS);
+    const finish = (v) => { if (done) return; done = true; clearInterval(tick); d.close(); d.remove(); resolve(v); };
+    const err = h('div', { class: 'dlg-err', role: 'alert' });
+    const rows = new Map(); // name -> { tr, ta, prog, state, t0, t1, note, force, gen }
+
+    for (const n of names) {
+      const ta = h('textarea', { rows: 2, placeholder: 'What changed, in a sentence', 'aria-label': `Commit message for ${n}` });
+      ta.addEventListener('input', () => (err.textContent = ''));
+      const prog = h('td', { class: 'cm-prog' });
+      const r = { name: n, ta, prog, state: 'queued', t0: 0, t1: 0, note: '', force: false, gen: 0 };
+      r.tr = h('tr', null, h('td', { class: 'cm-name mono' }, n), prog, h('td', { class: 'cm-msg' }, ta));
+      rows.set(n, r);
+    }
+
+    const again = (r, label) => h('button', { type: 'button', class: 'btn sm', title: 'Write this message again; it replaces what is in the box', onclick: () => write([r.name], true) }, label);
+    /** One row's status cell: waiting, working (spinner, bar, time), written, nothing to commit or failed. */
+    const paintRow = (r) => {
+      const now = Date.now();
+      const avg = typical();
+      let body;
+      if (r.state === 'queued') {
+        body = h('span', { class: 'pg-line muted' }, h('span', { class: 'pg-wait' }, ico('active', '', 14)), h('span', { class: 'pg-step' }, 'Waiting for a free slot'), h('span', { class: 'pg-time' }, `usually ~${fmtDur(avg)}`));
+      } else if (r.state === 'running') {
+        const spent = now - r.t0;
+        const pct = Math.min(95, Math.round((spent / avg) * 100));
+        const left = took.length ? (spent >= avg ? 'taking a bit longer than usual' : `about ${fmtDur(avg - spent)} left`) : 'estimating…';
+        const over = took.length > 0 && spent >= avg;
+        body = h('span', { class: 'pg-line' }, spinner(12, 'Writing'), h('span', { class: 'pg-step' }, 'Reading changes, writing'),
+          h('span', { class: `bar pg-bar${over ? ' over' : ''}`, title: over ? 'Taking longer than usual, still working' : `${pct}% of the usual time` }, h('i', { style: over ? overDelay() : `width:${pct}%` })),
+          h('span', { class: 'pg-time' }, `${fmtDur(spent)} · ${left}`));
+      } else if (r.state === 'done') {
+        body = h('span', { class: 'pg-line ok' }, h('span', { class: 'pg-wait' }, ico('check', '', 14)), h('span', { class: 'pg-step' }, 'Written by AI'), h('span', { class: 'pg-time' }, `took ${fmtDur(r.t1 - r.t0)}`), again(r, 'Write again'));
+      } else if (r.state === 'clean') {
+        body = h('span', { class: 'pg-line muted' }, h('span', { class: 'pg-wait' }, ico('check', '', 14)), h('span', { class: 'pg-step' }, 'Nothing to commit'));
+      } else {
+        body = h('span', { class: 'pg-line bad' }, h('span', { class: 'pg-wait' }, ico('close', '', 14)), h('span', { class: 'pg-step' }, `AI could not write one: ${r.note} Type your own.`), again(r, 'Try again'));
+      }
+      r.prog.replaceChildren(body);
+      r.ta.placeholder = r.state === 'clean' ? 'Nothing to commit' : r.state === 'queued' || r.state === 'running' ? 'Writing a message with AI…' : 'What changed, in a sentence';
+    };
+
+    // The strip above the table: counts, time elapsed, time left, one overall bar.
+    const ico$ = h('span', { class: 'pg-wait' });
+    const title$ = h('b');
+    const text$ = h('span', { class: 'muted sm' });
+    const fill$ = h('i', { style: 'width:0' });
+    const againAll = h('button', { type: 'button', class: 'btn sm', title: 'Write every message again; it replaces what is in the boxes', onclick: () => { batchT0 = Date.now(); write(names, true); } }, 'Write all again');
+    const banner = h('div', { class: 'pjob', role: 'status' }, h('div', { class: 'pjob-h' }, ico$, title$, text$, h('span', { class: 'grow' }), againAll), h('div', { class: 'bar' }, fill$));
+    const commitBtn = h('button', { type: 'submit', class: 'btn primary' }, 'Commit');
+    const paintBanner = () => {
+      const rs = [...rows.values()];
+      const n = rs.length;
+      const now = Date.now();
+      const avg = typical();
+      const run = rs.filter((r) => r.state === 'running');
+      const wait = rs.filter((r) => r.state === 'queued');
+      const bad = rs.filter((r) => r.state === 'failed').length;
+      const fin = n - run.length - wait.length;
+      const busyNow = run.length + wait.length > 0;
+      const share = (fin + run.reduce((a, r) => a + Math.min(0.95, (now - r.t0) / avg), 0)) / n;
+      let etaMs = null;
+      if (busyNow && took.length) {
+        const rem = run.map((r) => Math.max(0, avg - (now - r.t0)));
+        etaMs = Math.round(Math.max(0, ...rem, (rem.reduce((a, b) => a + b, 0) + wait.length * avg) / Math.min(PAR, run.length + wait.length)));
+      }
+      ico$.replaceChildren(busyNow ? spinner(14, 'Writing') : ico(bad ? 'attention' : 'check', '', 14));
+      title$.textContent = busyNow ? `Writing messages for ${n} project${n === 1 ? '' : 's'}` : bad ? 'Messages written, some need you' : 'All messages written';
+      text$.textContent = `${fin} of ${n} done${bad ? `, ${bad} failed` : ''}${busyNow ? ` · ${run.length} writing · ${fmtDur(now - batchT0)} elapsed · ${leftText(etaMs)}` : ` · took ${fmtDur(now - batchT0)}`}`;
+      fill$.style.width = `${Math.round(share * 100)}%`;
+      againAll.disabled = busyNow;
+    };
+    // Only the moving parts repaint, so typing and clicking are never interrupted.
+    const tick = setInterval(() => {
+      for (const r of rows.values()) if (r.state === 'queued' || r.state === 'running') paintRow(r);
+      paintBanner();
+    }, 250);
+
+    /** Draft one project's message. A newer request for the same project (gen) makes this answer obsolete. */
+    const run = async (r) => {
+      const gen = r.gen;
+      r.state = 'running';
+      r.t0 = Date.now();
+      paintRow(r);
+      try {
+        const res = await api('/api/repos/commit-messages', { repos: [r.name] });
+        if (done || gen !== r.gen) return;
+        r.t1 = Date.now();
+        if (res.clean.includes(r.name)) {
+          r.state = 'clean';
+          r.ta.value = '';
+          r.ta.disabled = true;
+        } else if (res.messages[r.name]) {
+          r.state = 'done';
+          took.push(r.t1 - r.t0);
+          if (r.force || !r.ta.value.trim()) r.ta.value = res.messages[r.name]; // never over something you typed, unless you asked
+        } else {
+          r.state = 'failed';
+          r.note = res.failed[r.name] || 'No message came back.';
+        }
+      } catch (e) {
+        if (done || gen !== r.gen) return;
+        r.t1 = Date.now();
+        r.state = 'failed';
+        r.note = e.message.replace(/^could not write the messages: /, '');
+      }
+      paintRow(r);
+    };
+    const pump = () => {
+      while (!done && active < PAR && queue.length) {
+        const r = rows.get(queue.shift());
+        active++;
+        run(r).finally(() => { active--; pump(); });
+      }
+      paintBanner();
+    };
+    const write = (list, force) => {
+      for (const n of list) {
+        const r = rows.get(n);
+        r.state = 'queued';
+        r.force = force;
+        r.gen++;
+        r.ta.disabled = false;
+        paintRow(r);
+        if (!queue.includes(n)) queue.push(n);
+      }
+      pump();
+    };
+
+    d.append(h('form', {
+      method: 'dialog',
+      onsubmit: (e) => {
+        e.preventDefault();
+        const out = {};
+        for (const [n, r] of rows) {
+          if (r.state === 'clean') continue;
+          const v = r.ta.value.trim();
+          if (!v) {
+            err.textContent = r.state === 'queued' || r.state === 'running' ? `${n} is still being written. Wait for it, or type your own message.` : `${n} needs a commit message.`;
+            r.ta.scrollIntoView({ block: 'center' });
+            return r.ta.focus();
+          }
+          out[n] = v;
+        }
+        if (!Object.keys(out).length) { err.textContent = 'Nothing has changed in the selected projects.'; return; }
+        finish(out);
+      },
+    },
+    h('div', { class: 'dlg-head' }, h('span', { class: 'dlg-ico' }, ico('commit', '', 18)), h('h3', { id: 'dlg-t' }, `Commit changes in ${many}`)),
+    h('p', { class: 'dlg-msg' }, 'Everything that changed in each project, new files included, is staged and committed with that project’s own message. AI drafts each one from its changes. Edit any message, or write it again to replace it.'),
+    banner,
+    h('div', { class: 'cm-wrap' }, h('table', { class: 'cm-table' },
+      h('thead', null, h('tr', null, h('th', null, 'Project'), h('th', null, 'Status'), h('th', null, 'Commit message'))),
+      h('tbody', null, [...rows.values()].map((r) => r.tr)))),
+    err,
+    h('p', { class: 'dlg-note' }, 'Check the rows first for files you do not want in the commit. Nothing is pushed.'),
+    h('div', { class: 'dlg-acts' },
+      h('button', { type: 'button', class: 'btn', onclick: () => finish(null) }, 'Cancel'),
+      commitBtn)));
+    d.addEventListener('cancel', (e) => (e.preventDefault(), finish(null)));
+    d.addEventListener('mousedown', (e) => e.target === d && finish(null));
+    document.body.append(d);
+    d.showModal();
+    write(names, false);
+    rows.values().next().value?.ta.focus();
+  });
+}
+/** The ticked projects an operation would actually change: the same ones the button's count shows. */
+const NEEDS = { pull: 'behind', push: 'ahead', commit: 'changed' };
 async function bulkOp(op) {
-  const names = [...PS.sel];
+  let names = [...PS.sel];
   if (!names.length || PS.busy) return;
+  const key = NEEDS[op];
+  if (key) {
+    const rows = new Map(statusRows().map((x) => [x.name, x]));
+    names = names.filter((n) => rows.get(n)?.[key]);
+    if (!names.length) return toast(op === 'pull' ? 'Nothing to pull in the selection as of the last fetch. Fetch first to check the remotes.' : op === 'push' ? 'No unpushed commits in the selection.' : 'No uncommitted changes in the selection.');
+  }
   const verb = { fetch: 'Fetch', pull: 'Pull (fast-forward only)', push: 'Push', commit: 'Commit all changes in' }[op];
   let message;
+  let messages;
+  const many = `${names.length} project${names.length === 1 ? '' : 's'}`;
   if (op === 'commit') {
-    message = prompt(`Commit message for ${names.length} project${names.length === 1 ? '' : 's'}.\nEverything changed in each (new files included) is staged and committed, so check the rows for files you do not want in:\n\n${names.slice(0, 12).join('\n')}`);
-    if (!message?.trim()) return;
-  } else if (op !== 'fetch' && !confirm(`${verb} ${names.length} project${names.length === 1 ? '' : 's'}?\n\n${names.slice(0, 12).join('\n')}${names.length > 12 ? `\n…and ${names.length - 12} more` : ''}`)) return;
+    messages = await commitDialog(names, many);
+    if (!messages) return;
+  } else if (op !== 'fetch') {
+    const text = {
+      pull: { title: `Pull ${many}?`, message: 'Each project is brought up to date with its remote, fast-forward only.', note: 'A project that would need a merge is left as it is and reported in its row.', confirmLabel: 'Pull' },
+      push: { title: `Push ${many}?`, message: 'Each project’s unpushed commits are sent to its remote.', note: 'Never forces. A project the remote has moved ahead of is refused and reported in its row.', confirmLabel: 'Push' },
+    }[op];
+    if (!(await askDialog({ ...text, icon: op, items: names, itemsLabel: `${op === 'pull' ? 'Pulling' : 'Pushing'} ${many}` }))) return;
+  }
   PS.busy = op;
   paintStatus();
   try {
-    const j = await api('/api/repos/git', { op, repos: names, message });
-    let bad = 0;
-    for (const r of j.results) { PS.notes.set(r.name, { ok: r.ok, text: r.detail, op }); if (!r.ok) bad++; }
-    toast(`${verb}: ${j.results.length - bad} done${bad ? `, ${bad} could not (see the rows)` : ''}`, !!bad);
+    // The runner does the work in the background; pollJob shows each project's step, progress and time left.
+    const j = await api('/api/repos/git', { op, repos: names, message, messages });
+    names.forEach((n) => PS.notes.delete(n));
+    PS.job = j.job;
+    PS.sig = '';
+    pollJob();
   } catch (e) {
     toast(e.message, true);
-  } finally {
     PS.busy = '';
-    await loadStatus(true);
+    paintStatus();
   }
 }
+
+// ───────── bulk job progress ─────────
+const OP_ING = { fetch: 'Fetching', pull: 'Pulling', push: 'Pushing', commit: 'Committing' };
+const jobDone = (r) => r.state === 'done' || r.state === 'failed';
+/** Poll the runner's bulk job: repaint the rows when one changes state, otherwise only the numbers. */
+async function pollJob() {
+  clearTimeout(PS.jobTimer);
+  let j;
+  try { j = await api('/api/repos/git/job'); } catch { PS.jobTimer = setTimeout(pollJob, 2000); return; }
+  PS.skew = (j.now ?? Date.now()) - Date.now();
+  const job = j.job;
+  if (!job || (job.endedAt && !PS.busy)) return; // nothing running that this page started or picked up
+  PS.job = job;
+  if (job.endedAt) return finishJob(job);
+  PS.busy = job.op;
+  const sig = job.rows.map((r) => r.state).join();
+  if (sig !== PS.sig) { PS.sig = sig; paintStatus(); } else paintJob();
+  PS.jobTimer = setTimeout(pollJob, 600);
+}
+function finishJob(job) {
+  let bad = 0;
+  for (const r of job.rows) { PS.notes.set(r.name, { ok: !!r.ok, text: `${r.step}${r.startedAt && r.endedAt ? ` (${fmtDur(r.endedAt - r.startedAt)})` : ''}`, op: job.op }); if (!r.ok) bad++; }
+  toast(`${OP_LABEL[job.op]}: ${job.rows.length - bad} done${bad ? `, ${bad} could not (see the rows)` : ''}, took ${fmtDur(job.endedAt - job.startedAt)}`, !!bad);
+  PS.job = null;
+  PS.busy = '';
+  PS.sig = '';
+  loadStatus(true);
+}
+const OP_LABEL = { fetch: 'Fetch', pull: 'Pull', push: 'Push', commit: 'Commit' };
+const leftText = (ms) => (ms == null ? 'estimating…' : ms < 1000 ? 'almost done' : `about ${fmtDur(ms)} left`);
+/** One project's line while a job runs: what it is doing, how far along, time spent and time left. */
+function progBody(r) {
+  const now = Date.now() + PS.skew;
+  if (r.state === 'queued') return h('span', { class: 'pg-line muted' }, h('span', { class: 'pg-wait' }, ico('active', '', 14)), h('span', { class: 'pg-step' }, 'Waiting for a free slot'), r.etaMs != null ? h('span', { class: 'pg-time' }, `usually takes ${fmtDur(r.etaMs)}`) : null);
+  if (jobDone(r)) return h('span', { class: `pg-line ${r.ok ? 'ok' : 'bad'}` }, h('span', { class: 'pg-wait' }, ico(r.ok ? 'check' : 'close', '', 14)), h('span', { class: 'pg-step' }, r.step), r.startedAt && r.endedAt ? h('span', { class: 'pg-time muted' }, `took ${fmtDur(r.endedAt - r.startedAt)}`) : null);
+  const pct = r.pct == null ? null : Math.round(r.pct * 100);
+  const over = pct == null && r.etaMs === 0; // only a guess from earlier runs, and it has run out
+  return h('span', { class: 'pg-line' }, spinner(12, 'Working'), h('span', { class: 'pg-step' }, r.step),
+    h('span', { class: `bar pg-bar${pct == null ? (over ? ' over' : ' ind') : ''}`, title: over ? 'Taking longer than usual, still working' : pct == null ? 'git gives no numbers for this step' : `${pct}% of this step` }, h('i', { style: over ? overDelay() : pct == null ? '' : `width:${pct}%` })),
+    h('span', { class: 'pg-time' }, `${fmtDur(now - (r.startedAt ?? now))} elapsed · ${leftText(r.etaMs)}`));
+}
+/** The strip above the table: how many projects are done, how long it has run and how long is left. */
+function jobBanner(job) {
+  const now = Date.now() + PS.skew, n = job.rows.length;
+  const fin = job.rows.filter(jobDone).length, bad = job.rows.filter((r) => r.state === 'failed').length, run = job.rows.filter((r) => r.state === 'running');
+  const share = (fin + run.reduce((a, r) => a + (r.pct || 0), 0)) / n;
+  return h('div', { class: 'pjob', role: 'status', 'aria-live': 'polite' },
+    h('div', { class: 'pjob-h' }, spinner(14, OP_ING[job.op]), h('b', null, `${OP_ING[job.op]} ${n} project${n === 1 ? '' : 's'}`),
+      h('span', { class: 'muted sm' }, `${fin} of ${n} done${bad ? `, ${bad} failed` : ''} · ${run.length} running · ${fmtDur(now - job.startedAt)} elapsed · ${leftText(job.etaMs)}`)),
+    h('div', { class: 'bar' }, h('i', { style: `width:${Math.round(share * 100)}%` })));
+}
+/** Repaint only the moving parts (banner, progress lines, button label) so clicks are not lost to a full redraw. */
+function paintJob() {
+  const job = PS.job;
+  if (!job || !statusBox?.isConnected) return;
+  statusBox.querySelector('.pjob')?.replaceWith(jobBanner(job));
+  const by = new Map(job.rows.map((r) => [r.name, r]));
+  for (const tr of statusBox.querySelectorAll('tr.p-prog')) { const r = by.get(tr.dataset.name); if (r) tr.lastElementChild.replaceChildren(progBody(r)); }
+  const b = statusBox.querySelector(`[data-opbtn="${job.op}"]`);
+  if (b) b.textContent = jobBtnLabel(job);
+}
+const jobBtnLabel = (job) => `${OP_ING[job.op]} ${job.rows.filter(jobDone).length}/${job.rows.length}…`;
 let statusBox = null;
+/** Redraw the table, unless it is off screen or a row is being dragged (the drag redraws when it ends). */
 function paintStatus() {
-  if (!statusBox || !statusBox.isConnected) return;
+  if (!statusBox || !statusBox.isConnected || dragging) return;
+  buildStatus();
+}
+const orderBtn = (kind, label, onclick, disabled) => h('button', { type: 'button', class: 'btn sm icon', title: label, 'aria-label': label, disabled, onclick }, svg(ARROW[kind]));
+const COL_GROUPS = [
+  ['Status', PS_STATUS.map(([k, l]) => [k, l])],
+  ['Tasks', [['open', 'Open tasks']]],
+  ['What autobots does on its own', SWITCHES.map(([k, l]) => ['sw:' + k, l])],
+  ['Order', [['order', 'Up / down buttons']]],
+];
+const COL_CHOICES = COL_GROUPS.flatMap(([, list]) => list);
+/** The Columns button and its list of tick boxes. The choice is kept in this browser. */
+function columnMenu() {
+  const box = h('div', { class: 'colmenu', role: 'group', 'aria-label': 'Columns to show' },
+    COL_GROUPS.map(([title, list]) => h('div', { class: 'colgrp' }, h('div', { class: 'colh' }, title),
+      list.map(([k, label]) => h('label', null, h('input', { type: 'checkbox', checked: colOn(k), onchange: (e) => { e.target.checked ? colsHidden.delete(k) : colsHidden.add(k); saveCols(); paintStatus(); } }), h('span', null, label))))),
+    h('div', { class: 'colfoot' }, h('button', { type: 'button', class: 'linkbtn', onclick: () => { COL_CHOICES.forEach(([k]) => colsHidden.delete(k)); saveCols(); paintStatus(); } }, 'Show all'), h('button', { type: 'button', class: 'linkbtn', onclick: () => { COL_DEFAULT_OFF.forEach((k) => colsHidden.add(k)); COL_CHOICES.forEach(([k]) => { if (!COL_DEFAULT_OFF.includes(k)) colsHidden.delete(k); }); saveCols(); paintStatus(); } }, 'Reset')));
+  return h('span', { class: 'colwrap' },
+    h('button', { type: 'button', class: 'btn sm', 'aria-expanded': String(colMenuOpen), title: 'Choose which columns to show', onclick: (e) => { e.stopPropagation(); colMenuOpen = !colMenuOpen; paintStatus(); } }, 'Columns'),
+    colMenuOpen ? box : null);
+}
+document.addEventListener('click', (e) => { if (colMenuOpen && e.target.isConnected && !e.target.closest('.colwrap')) { colMenuOpen = false; paintStatus(); } });
+document.addEventListener('keydown', (e) => { if (colMenuOpen && e.key === 'Escape') { colMenuOpen = false; paintStatus(); } });
+/** Fill the table box. Also called while the box is still detached, so the table exists as soon as the page does. */
+function buildStatus() {
+  const ro = !!S.hosted; // the read-only copy shows priority and switches, but has no local checkouts to read or change
+  const everyone = S.repos || [];
+  if (!everyone.length) {
+    statusBox.replaceChildren(h('div', { class: 'box' }, h('div', { class: 'empty' },
+      h('div', { class: 'empty-t' }, 'No projects yet'),
+      h('p', { class: 'muted sm', style: 'margin:4px 0 0' }, 'autobots adds every git repo it finds in the folders it scans. Check those folders in ', h('a', { href: '#settings' }, 'Settings'), ', then come back here.'))));
+    return;
+  }
   const rows = statusRowsView();
   const shown = new Set(rows.map((x) => x.name));
   const selShown = rows.filter((x) => PS.sel.has(x.name)).length;
   const all = h('input', { type: 'checkbox', 'aria-label': 'Select all shown', checked: rows.length > 0 && selShown === rows.length, onchange: (e) => { rows.forEach((x) => (e.target.checked ? PS.sel.add(x.name) : PS.sel.delete(x.name))); paintStatus(); } });
   all.indeterminate = selShown > 0 && selShown < rows.length;
-  const th = PS_HEAD.map(([k, label]) => h('th', { 'aria-sort': PS.sort[0] === k ? (PS.sort[1] > 0 ? 'ascending' : 'descending') : 'none' },
-    h('button', { type: 'button', class: 'th-btn', onclick: () => { PS.sort = PS.sort[0] === k ? [k, -PS.sort[1]] : [k, 1]; paintStatus(); } }, label, PS.sort[0] === k ? (PS.sort[1] > 0 ? ' ▲' : ' ▼') : '')));
+  // Priority order can only be edited while the rows are shown in that order: sorted by # ascending and not filtered.
+  const canOrder = !ro && PS.sort[0] === 'rank' && PS.sort[1] > 0 && !PS.q.trim();
+  const last = everyone.length - 1;
+  const sortTh = (k, label, cls = '', tip = '') => h('th', { class: cls, title: tip || null, 'aria-sort': PS.sort[0] === k ? (PS.sort[1] > 0 ? 'ascending' : 'descending') : 'none' },
+    h('button', { type: 'button', class: 'th-btn', onclick: () => { PS.sort = PS.sort[0] === k ? [k, -PS.sort[1]] : [k, 1]; paintStatus(); } }, label, PS.sort[0] === k ? ico(PS.sort[1] > 0 ? 'arrowUp' : 'arrowDown', '', 14) : ''));
+  const th = [
+    ro ? null : h('th', { class: 'p-chk' }, all),
+    ro ? null : h('th', { class: 'p-grip' }),
+    sortTh('rank', '#', 'p-rank', 'Priority: projects higher up run first when tasks have the same priority, and are scouted first'),
+    sortTh('name', 'Project'),
+    ro ? null : PS_STATUS.filter(([k]) => colOn(k)).map(([k, label]) => sortTh(k, label)),
+    colOn('open') ? sortTh('open', 'Open tasks') : null,
+    SWITCHES.filter(([k]) => colOn('sw:' + k)).map(([k, label, tip]) => h('th', { class: 'p-sw th-sw', title: `${tip}.`, 'data-col': k }, label)),
+    ro || !colOn('order') ? null : h('th', { class: 'p-acts' }, 'Order'),
+  ];
+  const lead = ro ? 1 : 3; // columns before the project name: tick box, grip, rank
+  const span = lead + 1 + (ro ? 0 : PS_STATUS.filter(([k]) => colOn(k)).length) + (colOn('open') ? 1 : 0) + SWITCHES.filter(([k]) => colOn('sw:' + k)).length + (ro || !colOn('order') ? 0 : 1); // every shown column
   const n = PS.sel.size;
-  const opBtn = (op, label, tip) => h('button', { type: 'button', class: 'btn sm', disabled: !n || !!PS.busy, title: tip, onclick: () => bulkOp(op) }, PS.busy === op ? 'Working…' : label);
+  // What each button would do to the ticked projects right now: how many it touches, and a tooltip that says what happens.
+  const picked = statusRows().filter((x) => PS.sel.has(x.name));
+  const plural = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`;
+  const sum = (list, f) => list.reduce((a, x) => a + f(x), 0);
+  const effect = {
+    fetch: () => { const k = picked.length; return [k, `Fetch ${plural(k, 'project')}: asks each remote for news. No file in your working folders changes; ahead/behind numbers refresh.`]; },
+    pull: () => {
+      const list = picked.filter((x) => x.behind), c = sum(list, (x) => x.behind), blocked = list.filter((x) => x.changed).length;
+      return [list.length, list.length
+        ? `Pull ${plural(list.length, 'project')}: merges ${plural(c, 'commit')} from the remote, fast-forward only.${blocked ? ` ${plural(blocked, 'project')} ha${blocked === 1 ? 's' : 've'} uncommitted changes and may be refused.` : ''} A project that would need a real merge is left as it is.`
+        : 'Nothing to pull in the selection as of the last fetch. Fetch first to check the remotes.'];
+    },
+    commit: () => {
+      const list = picked.filter((x) => x.changed), c = sum(list, (x) => x.changed);
+      return [list.length, list.length
+        ? `Commit ${plural(list.length, 'project')}: stages and commits ${plural(c, 'changed file')} each with its own message (AI drafts them, you edit). Nothing is pushed.`
+        : 'No uncommitted changes in the selection.'];
+    },
+    push: () => {
+      const list = picked.filter((x) => x.ahead), c = sum(list, (x) => x.ahead);
+      return [list.length, list.length
+        ? `Push ${plural(list.length, 'project')}: sends ${plural(c, 'commit')} to the remote. Never forces; a project the remote moved ahead of is refused.`
+        : 'No unpushed commits in the selection.'];
+    },
+  };
+  const opBtn = (op, label, tip) => {
+    const [count, info] = n ? effect[op]() : [0, tip];
+    const text = n ? `${label} (${count})` : label;
+    return h('button', { type: 'button', class: `btn sm${n && !count && op !== 'fetch' ? ' idle' : ''}`, disabled: !n || !!PS.busy, title: n ? info : `${tip} Tick projects first.`, 'aria-label': n ? `${text}. ${info}` : undefined, 'data-opbtn': op, onclick: () => bulkOp(op) }, PS.busy === op ? (PS.job ? jobBtnLabel(PS.job) : 'Working…') : text);
+  };
+  const jobRows = new Map((PS.job?.rows || []).map((r) => [r.name, r]));
+  let tbody = null; // the drag handlers below need it, and it is created once the rows exist
+  const under = (cls, content, name) => h('tr', { class: cls, 'data-name': name }, h('td', { colspan: lead }), h('td', { colspan: span - lead }, content)); // a line under a project's row
   const body = rows.map((x) => {
     const note = PS.notes.get(x.name);
-    const tr = h('tr', { class: PS.sel.has(x.name) ? 'sel' : '', 'data-name': x.name,
+    const jr = jobRows.get(x.name);
+    const i = x.rank - 1;
+    const grip = ro ? null : h('button', { type: 'button', class: 'grip', disabled: !canOrder || null,
+      title: canOrder ? 'Drag to reorder (or focus and use ↑ ↓, Home, End)' : 'To reorder, sort by # (ascending) and clear the filter',
+      'aria-label': `Reorder ${x.name}, priority ${x.rank} of ${everyone.length}`,
+      onkeydown: (e) => {
+        const to = { ArrowUp: i - 1, ArrowDown: i + 1, Home: 0, End: last }[e.key];
+        if (to === undefined || e.metaKey || e.ctrlKey) return;
+        e.preventDefault();
+        moveTo(x.name, to);
+      } }, svg(GRIP, 16));
+    const tr = h('tr', { class: 'p-row' + (PS.sel.has(x.name) ? ' sel' : '') + (x.github?.archived ? ' archived' : '') + (switchOn(x.repo, 'run') ? '' : ' paused'), 'data-name': x.name,
       onclick: (e) => {
         if (e.target.closest('a,button,input')) return;
         PS.sel.has(x.name) ? PS.sel.delete(x.name) : PS.sel.add(x.name);
         PS.last = x.name;
         paintStatus();
       } },
-      h('td', { class: 'p-chk' }, h('input', { type: 'checkbox', 'aria-label': `Select ${x.name}`, checked: PS.sel.has(x.name), onclick: (e) => {
+      ro ? null : h('td', { class: 'p-chk' }, h('input', { type: 'checkbox', 'aria-label': `Select ${x.name}`, checked: PS.sel.has(x.name), onclick: (e) => {
         e.stopPropagation();
         if (e.shiftKey && PS.last && shown.has(PS.last)) {
           const names = rows.map((r) => r.name); const a = names.indexOf(PS.last), b = names.indexOf(x.name);
@@ -811,76 +1397,69 @@ function paintStatus() {
         } else e.target.checked ? PS.sel.add(x.name) : PS.sel.delete(x.name);
         PS.last = x.name;
         paintStatus();
-      } })), statusCells(x));
-    const det = PS.open.has(x.name) ? h('tr', { class: 'p-det' }, h('td'), h('td', { colspan: PS_HEAD.length }, detailBody(x.name))) : null;
+      } })),
+      ro ? null : h('td', { class: 'p-grip' }, grip),
+      h('td', { class: 'p-rank rank', 'aria-hidden': 'true' }, x.rank),
+      nameCell(x, ro),
+      ro ? null : statusCells(x).filter((_, j) => colOn(PS_STATUS[j][0])),
+      colOn('open') ? openCell(x) : null,
+      switchCells(x.repo, ro).filter((_, j) => colOn('sw:' + SWITCHES[j][0])),
+      ro || !colOn('order') ? null : h('td', { class: 'p-acts' }, h('div', { class: 'proj-acts' },
+        orderBtn('top', `Move ${x.name} to the top`, () => moveTo(x.name, 0), !canOrder || i === 0),
+        orderBtn('up', `Move ${x.name} up`, () => moveTo(x.name, i - 1), !canOrder || i === 0),
+        orderBtn('down', `Move ${x.name} down`, () => moveTo(x.name, i + 1), !canOrder || i === last))));
+    if (grip && canOrder) grip.addEventListener('pointerdown', (e) => startDrag(e, tr, tbody));
+    const det = PS.open.has(x.name) && !ro ? under('p-det', detailBody(x.name)) : null;
+    if (jr) {
+      if (jr.state === 'running') tr.classList.add('working');
+      return [tr, det, under('p-prog', progBody(jr), x.name)];
+    }
     if (!note && !x.error) return det ? [tr, det] : tr;
-    return [tr, det, h('tr', { class: 'p-note' }, h('td'), h('td', { colspan: PS_HEAD.length }, x.error ? h('span', { class: 'bad' }, x.error) : h('span', { class: note.ok ? 'ok' : 'bad' }, `${{ fetch: 'Fetch', pull: 'Pull', push: 'Push', commit: 'Commit' }[note.op]}: ${note.text}`)))];
+    return [tr, det, under('p-note', x.error ? h('span', { class: 'bad' }, x.error) : h('span', { class: note.ok ? 'ok' : 'bad' }, `${{ fetch: 'Fetch', pull: 'Pull', push: 'Push', commit: 'Commit' }[note.op]}: ${note.text}`))];
   });
-  statusBox.replaceChildren(
-    h('div', { class: 'ptools' },
+  tbody = h('tbody', null, body);
+  statusBox.replaceChildren(...[
+    ro ? null : h('div', { class: 'ptools' },
       h('input', { type: 'search', class: 'ptq', placeholder: 'Filter: name, branch, or dirty / behind / ahead / failing', 'aria-label': 'Filter projects', value: PS.q, oninput: (e) => { PS.q = e.target.value; const pos = e.target.selectionStart; paintStatus(); const el = $('.ptq'); el?.focus(); el?.setSelectionRange(pos, pos); } }),
-      h('span', { class: 'grow muted sm' }, n ? `${n} selected` : PS.data ? `${rows.length} of ${PS.data.length} projects` : ''),
+      h('span', { class: 'grow muted sm' }, n ? `${n} selected` : `${rows.length} of ${everyone.length} projects`),
       opBtn('fetch', 'Fetch', 'Ask the remotes for news. Changes no file in your working folders.'),
       opBtn('pull', 'Pull', 'Fast-forward each selected project to its remote. Refuses if it would need a merge.'),
-      opBtn('commit', 'Commit', 'Stage and commit every change in each selected project, with one message you type.'),
+      opBtn('commit', 'Commit', 'Stage and commit every change in each selected project, each with its own message that AI drafts and you can edit.'),
       opBtn('push', 'Push', 'Push each selected project’s unpushed commits. Never forces.'),
+      columnMenu(),
       h('button', { type: 'button', class: 'btn sm', disabled: PS.loading, title: 'Read git and GitHub again', onclick: () => loadStatus(true) }, PS.loading ? 'Refreshing…' : 'Refresh')),
+    PS.job && !PS.job.endedAt ? jobBanner(PS.job) : null,
     PS.err ? h('p', { class: 'bad sm' }, `Could not read project status: ${PS.err}`) : null,
-    PS.data ? h('div', { class: 'box ptable-wrap' }, h('table', { class: 'ptable' }, h('thead', null, h('tr', null, h('th', { class: 'p-chk' }, all), th)), h('tbody', null, body)), rows.length ? null : h('div', { class: 'empty' }, 'No project matches.')) : h('div', { class: 'box' }, h('div', { class: 'empty' }, 'Reading your projects…')),
-    PS.at ? h('p', { class: 'muted sm', style: 'margin:6px 0 0' }, 'Read ', when(PS.at), '. Ahead and behind compare with the last fetch; GitHub data is cached for 90 seconds.') : null);
+    h('div', { class: 'box ptable-wrap' }, h('table', { class: `ptable${ro ? ' ro' : ''}` }, h('thead', null, h('tr', null, th)), tbody), rows.length ? null : h('div', { class: 'empty' }, 'No project matches.')),
+    !ro && !canOrder ? h('p', { class: 'muted sm', style: 'margin:6px 0 0' }, 'Reordering is off while the table is sorted by another column or filtered. ', h('button', { type: 'button', class: 'linkbtn', onclick: () => { PS.sort = ['rank', 1]; PS.q = ''; paintStatus(); } }, 'Show in priority order')) : null,
+    PS.at ? h('p', { class: 'muted sm', style: 'margin:6px 0 0' }, 'Read ', when(PS.at), '. Ahead and behind compare with the last fetch; GitHub data is cached for 90 seconds.') : null,
+  ].filter(Boolean));
 }
+/** The one projects table: priority order, live git status, and what autobots may do on its own, per project. */
 function statusSection() {
-  if (S.hosted) return null;
+  const ro = !!S.hosted;
   statusBox = h('div', { class: 'pstatus' });
   clearInterval(PS.timer);
-  PS.timer = setInterval(() => (view.name === 'projects' && !document.hidden ? loadStatus() : 0), 30000);
-  queueMicrotask(() => { paintStatus(); loadStatus(); });
-  return h('div', { class: 'pstatus-sec' }, h('h2', null, 'Status'), h('p', { class: 'muted sm', style: 'margin:0 0 10px' }, 'Where each project stands right now. Tick rows (shift-click for a range) to fetch, pull or push several at once.'), statusBox);
+  buildStatus(); // built now, while detached, so focus can return to a grip or switch right after a redraw
+  if (!ro) {
+    PS.timer = setInterval(() => (view.name === 'projects' && !document.hidden ? loadStatus() : 0), 30000);
+    queueMicrotask(() => { loadStatus(); pollJob(); }); // pollJob picks up a bulk job already running
+  }
+  return h('div', { class: 'pstatus-sec' },
+    h('div', { class: 'proj-head' },
+      h('div', { class: 'grow' },
+        h('h2', null, 'Projects', h('span', { class: 'label', title: S.manualOrder ? 'You set this order by hand' : 'No custom order yet: projects are listed A to Z' }, S.manualOrder ? 'Custom order' : 'A to Z')),
+        h('p', { class: 'muted sm', style: 'margin:0' }, ro
+          ? 'Projects higher up run first when tasks have the same priority, and get scouted first. The switch columns show what autobots does in each project on its own. Change them from the dashboard on that computer.'
+          : 'Where each project stands right now, in priority order. Drag a project by its handle, or use the arrows: when tasks share a priority, projects higher up run first and get scouted first. The switch columns choose what autobots does in each project on its own; hover a column name for details. Tick rows (shift-click for a range) to fetch, pull or push several at once. The order and the switches are saved on the runner and survive reloads and restarts.')),
+      S.manualOrder && !ro ? h('button', { type: 'button', class: 'btn sm', title: 'Forget your order and list projects A to Z', onclick: async () => (await askDialog({ title: 'Reset the project order?', icon: 'undo', message: 'Projects go back to A to Z. The order you set by hand is forgotten.', note: 'Tasks still run by priority; only the tie-break between projects changes.', confirmLabel: 'Reset to A to Z' })) && saveOrder(null, null, 'Back to A to Z') }, 'Reset to A to Z') : null),
+    statusBox);
 }
 
 function projectsView() {
-  const repos = S.repos || [];
-  const last = repos.length - 1;
-  const ro = !!S.hosted; // the read-only copy shows the order but cannot change it
-  const btn = (kind, label, onclick, disabled) => h('button', { type: 'button', class: 'btn sm icon', title: label, 'aria-label': label, disabled, onclick }, svg(ARROW[kind]));
-  const list = h('div', { class: 'proj-list', role: 'list', 'aria-label': 'Projects, highest priority first' });
-  repos.forEach((r, i) => {
-    const grip = h('button', { type: 'button', class: 'grip', title: 'Drag to reorder (or focus and use ↑ ↓, Home, End)', 'aria-label': `Reorder ${r.name}, priority ${i + 1} of ${repos.length}`,
-      onkeydown: (e) => {
-        const to = { ArrowUp: i - 1, ArrowDown: i + 1, Home: 0, End: last }[e.key];
-        if (to === undefined || e.metaKey || e.ctrlKey) return;
-        e.preventDefault();
-        moveTo(r.name, to);
-      } }, svg(GRIP, 16));
-    const paused = !switchOn(r, 'run');
-    const row = h('div', { class: `proj-row${paused ? ' paused' : ''}`, role: 'listitem', 'data-name': r.name },
-      ro ? null : grip,
-      h('span', { class: 'rank', 'aria-hidden': 'true' }, i + 1),
-      h('div', { class: 'grow proj-main' },
-        h('div', { class: 'proj-title' }, repoTag(r.name), S.manualOrder && !r.ranked ? h('span', { class: 'label', title: 'Found after you set the order. It sits below your placed projects until you move it.' }, 'new') : null, paused ? h('span', { class: 'label paused', title: 'Run tasks is off: queued tasks for this project wait until you turn it back on' }, 'Paused') : null),
-        h('div', { class: 'meta' },
-          h('span', null, r.remote || (r.hasOrigin ? 'origin' : 'local only')),
-          h('span', { class: 'deliver' }, !r.hasOrigin ? 'keeps a local branch (no origin)' : { merge: 'merges to ' + (r.defaultBranch || 'main') + ' when checks pass', pr: 'opens pull requests', branch: 'keeps a local branch' }[r.deliver] || r.deliver),
-          r.open ? h('a', { href: '#tasks', onclick: (e) => (e.preventDefault(), showRepo(r.name)) }, `${r.open} open task${r.open === 1 ? '' : 's'}`) : h('span', null, 'no open tasks'))),
-      switchCells(r, ro),
-      ro ? null : h('div', { class: 'proj-acts' },
-        btn('top', `Move ${r.name} to the top`, () => moveTo(r.name, 0), i === 0),
-        btn('up', `Move ${r.name} up`, () => moveTo(r.name, i - 1), i === 0),
-        btn('down', `Move ${r.name} down`, () => moveTo(r.name, i + 1), i === last)));
-    grip.addEventListener('pointerdown', (e) => startDrag(e, row, list));
-    list.append(row);
-  });
   return h('div', null,
     h('div', { class: 'phone-only' }, h('h2', null, 'Projects', h('span', { class: 'cnt' }, (S.repos || []).length)), projectCards()),
-    statusSection(),
-    h('div', { class: 'proj-head', style: 'margin-top:28px' },
-      h('div', { class: 'grow' },
-        h('h2', null, 'Project priority', h('span', { class: 'label', title: S.manualOrder ? 'You set this order by hand' : 'No custom order yet: projects are listed A to Z' }, S.manualOrder ? 'Custom order' : 'A to Z')),
-        h('p', { class: 'muted sm', style: 'margin:0' }, ro ? 'Projects higher up run first when tasks have the same priority, and get scouted first. Change the order from the dashboard on that computer.' : 'Drag a project by its handle, or use the arrows. When tasks share a priority, projects higher up run first and get scouted first. The switch columns choose what autobots does in each project on its own; hover a column name for details. Both are saved on the runner and survive reloads and restarts.')),
-      S.manualOrder && !ro ? h('button', { type: 'button', class: 'btn sm', title: 'Forget your order and list projects A to Z', onclick: () => confirm('Forget your project order and go back to A to Z?') && saveOrder(null, null, 'Back to A to Z') }, 'Reset to A to Z') : null),
-    repos.length ? h('div', { class: `box proj-table${ro ? ' ro' : ''}` }, projHeadRow(ro), list) : h('div', { class: 'box' }, h('div', { class: 'empty' },
-      h('div', { class: 'empty-t' }, 'No projects yet'),
-      h('p', { class: 'muted sm', style: 'margin:4px 0 0' }, 'autobots adds every git repo it finds in the folders it scans. Check those folders in ', h('a', { href: '#settings' }, 'Settings'), ', then come back here.'))));
+    statusSection());
 }
 
 // What each scout is doing right now (or why none is running), replacing the static explainer.
@@ -1188,8 +1767,8 @@ function modelPicker(p) {
   sel.addEventListener('change', () => {
     if (sel.value === DEFAULT) return save('');
     if (sel.value === OTHER) {
-      const v = (prompt('Model id for ' + p.name, p.model) || '').trim();
-      return v ? save(v) : (sel.value = p.model);
+      return askDialog({ title: `Model for ${p.name}`, icon: 'edit', message: 'Type the exact model id the provider expects, as it appears in its model list.', field: { label: 'Model id', value: p.model, placeholder: 'e.g. gpt-oss-120b' }, confirmLabel: 'Use this model' })
+        .then((v) => (v ? save(v) : (sel.value = p.model)));
     }
     return save(sel.value);
   });
@@ -1247,7 +1826,46 @@ function engineHead(e) {
         : h('div', { class: 'meta' }, h('span', { class: e.ready ? 's-ok' : 's-failed', style: 'font-weight:600' }, e.ready ? 'Ready' : 'Not available', detail ? [' · ', detail] : null)),
     ),
     e.fails ? h('span', { class: 'label' }, `${e.fails} recent failure${e.fails === 1 ? '' : 's'}`) : null,
+    installBtn(e),
   );
+}
+
+/** Asks the computer to install an engine's CLI for the current user (no admin rights). Progress arrives through the state push. */
+async function installEngine(name) {
+  openKeys.add(`eng:${name}`); // open the row so the progress is visible
+  try {
+    await api('/api/engines/install', { engine: name });
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+/** "Install now" for an engine whose CLI is missing. Sits in the row's header, so it must not toggle the row. */
+function installBtn(e) {
+  const job = S.installs?.[e.name];
+  const running = job?.state === 'running';
+  if (S.hosted || !(e.installable || running)) return null;
+  const b = h('button', { class: 'btn sm primary', type: 'button', disabled: running || null, title: 'Installs it into your own user folders and adds it to PATH. No admin rights needed.' },
+    running ? [ico('running', 'spin', 14), 'Installing…'] : job?.state === 'failed' ? 'Try again' : 'Install now');
+  b.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    installEngine(e.name);
+  });
+  return b;
+}
+
+/** What the install is doing or did, inside the engine row. */
+function installPanel(e) {
+  const job = S.installs?.[e.name];
+  if (!job) return e.installable && !S.hosted ? h('div', { class: 'meta' }, 'Not installed. “Install now” puts it in your own user folders and adds it to PATH, so it needs no admin rights.') : null;
+  const cls = job.state === 'failed' ? 's-failed' : job.state === 'done' ? 's-ok' : 's-active';
+  return h('div', { class: 'perr', 'data-install': job.state },
+    h('div', { class: 'meta', style: 'display:block' },
+      h('b', { class: cls }, job.state === 'running' ? `Installing ${job.label}` : job.state === 'done' ? `${job.label} installed` : `${job.label} did not install`),
+      job.state === 'running' ? [' · ', when(job.startedAt, 'elapsed')] : null),
+    h('div', { class: 'meta', style: 'display:block' }, job.message),
+    job.log ? h('details', { class: 'raw' }, h('summary', { class: 'muted sm' }, 'Show output'), h('pre', { class: 'log mono' }, job.log), copyBtn(() => job.log)) : null);
 }
 
 const ENGINE_ABOUT = {
@@ -1272,6 +1890,7 @@ function engineRow(e) {
       week.length ? h('span', { class: 'muted sm', style: 'font-weight:400;white-space:nowrap' }, `${ok}/${week.length} delivered this week`) : null),
     h('div', { class: 'prow-b' },
       h('div', { class: 'meta' }, ENGINE_ABOUT[e.name] || 'Plugin engine.'),
+      installPanel(e),
       e.holdUntil ? h('div', { class: 'meta' }, 'Back ', when(e.holdUntil)) : null,
       e.quota?.state === 'low' ? h('div', { class: 'meta s-active' }, 'Close to its limit: ', e.quota.reason, '. Other engines go first while one has room.') : null,
       h('div', { class: 'meta' }, `${runs.length} attempt${runs.length === 1 ? '' : 's'} on record · ${week.length} this week (${ok} delivered, ${bad} failed)`, runs[0] ? [' · last used ', when(runs[0].a.startedAt)] : ''),
@@ -1301,9 +1920,9 @@ function prettyError(err, holdUntil) {
     }
   }
   // The untruncated body, when the server kept it, has the full message.
-  try { const j = JSON.parse(err.raw || ''); const e = (Array.isArray(j) ? j[0] : j)?.error ?? j; if (typeof e?.message === 'string') { msg = e.message; code ||= e.code || ''; } } catch {}
+  try { const j = JSON.parse(err.raw || ''); const e = (Array.isArray(j) ? j[0] : j)?.error ?? j; if (typeof e?.message === 'string') { msg = e.message; code ||= e.code == null ? '' : String(e.code); } } catch {}
   const link = err.link || /https?:\/\/[^\s"'<>)]+/.exec(err.raw || err.message || '')?.[0];
-  const nice = code ? code.toLowerCase().replace(/_/g, ' ') : '';
+  const nice = code ? String(code).toLowerCase().replace(/_/g, ' ') : '';
   const raw = err.raw || err.message;
   return h('div', { class: 'perr' },
     h('div', null, h('b', { class: 's-failed' }, ERR_HEAD[err.kind] || err.kind), nice ? h('span', { class: 'muted' }, ` (${nice})`) : null, holdUntil && holdUntil > Date.now() ? h('span', { class: 'muted sm', title: new Date(holdUntil).toLocaleString() }, ` · paused until ${new Date(holdUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`) : null),
@@ -1331,7 +1950,7 @@ function spendBar(p) {
 const ACCOUNT_ICONS = { claude: '✳️', codex: '🌀', openai: '🌀', cursor: '🖱️', antigravity: '🪐' };
 const SOURCE_NOTE = {
   cli: 'Read from the token the CLI saved on this computer (never refreshed by autobots).',
-  api: 'Signed in with "node src/cli.ts signin".',
+  api: 'Added from this page (Add account). Its sign-in is kept in data/tokens.json and can be removed here.',
   scraped: 'Read from cursor.com with the cookie in CURSOR_COOKIE.',
   manual: 'Entered by hand in data/manual.json.',
 };
@@ -1353,7 +1972,9 @@ function accountCard(a) {
       h('span', { 'aria-hidden': 'true' }, ACCOUNT_ICONS[a.provider] || '🔑'),
       h('b', { class: 'grow' }, a.label),
       a.plan ? h('span', { class: 'label' }, a.plan) : null,
-      h('span', { class: 'label', title: SOURCE_NOTE[a.source] || '' }, a.source)),
+      h('span', { class: 'label', title: SOURCE_NOTE[a.source] || '' }, a.source),
+      !S.hosted && a.source === 'api' && /^(claude|codex|cursor):\d+$/.test(a.id)
+        ? h('button', { class: 'btn sm icon', type: 'button', title: `Remove ${a.label} from this list`, 'aria-label': `Remove ${a.label}`, onclick: () => removeAccount(a) }, ico('close')) : null),
     a.error ? h('div', { class: 'meta s-failed' }, a.error) : null,
     a.stale ? h('div', { class: 'meta' }, 'Out of date: a window has reset since this was entered.') : null,
     a.windows.length ? a.windows.map(windowBar) : h('div', { class: 'meta' }, 'No usage numbers yet.'),
@@ -1363,14 +1984,98 @@ function accountsSection() {
   const accts = S.accounts || [];
   const wrap = h('div', null,
     h('h2', null, 'AI accounts', h('span', { class: 'muted sm' }, 'subscription usage; an engine pauses when its account is at 100%'),
-      S.hosted ? null : h('button', { class: 'btn sm', style: 'margin-left:auto', onclick: () => api('/api/accounts/refresh', {}).then(() => toast('Usage refreshed')).catch((e) => toast(e.message, true)) }, 'Refresh')));
+      S.hosted ? null : h('span', { style: 'margin-left:auto;display:flex;gap:6px' },
+        h('button', { class: 'btn sm', type: 'button', onclick: () => addAccount() }, 'Add account'),
+        h('button', { class: 'btn sm', type: 'button', onclick: () => api('/api/accounts/refresh', {}).then(() => toast('Usage refreshed')).catch((e) => toast(e.message, true)) }, 'Refresh'))));
   wrap.append(accts.length
     ? h('div', { class: 'grid2' }, accts.map(accountCard))
     : h('div', { class: 'box meta', style: 'padding:12px;display:block' },
-      'No accounts found. Autobots reads the token the claude and codex CLIs save after you sign in to them. To watch other accounts, run ',
-      h('code', null, 'node src/cli.ts signin claude'), ' (or ', h('code', null, 'codex'), '), set ', h('code', null, 'CURSOR_COOKIE'), ' in .env, or list accounts in ', h('code', null, 'data/manual.json'), '.'));
+      'No accounts found. Autobots reads the token the claude and codex CLIs save after you sign in to them. Use ', h('b', null, 'Add account'), ' to watch more: Claude, ChatGPT or Cursor logins. Antigravity and other accounts without a usage API go in ', h('code', null, 'data/manual.json'), '.'));
   wrap.append(spendSection());
   return wrap;
+}
+async function removeAccount(a) {
+  if (!(await askDialog({ title: `Stop tracking ${a.label}?`, icon: 'trash', tone: 'danger', confirmLabel: 'Remove', message: 'Its saved sign-in is deleted from data/tokens.json. You can add it again later.', note: 'This does not sign you out anywhere else.' }))) return;
+  try {
+    await api('/api/accounts/remove', { id: a.id });
+    toast(`${a.label} removed`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+// One dialog for every provider: Claude and ChatGPT sign in through the browser, Cursor takes the cookie of a signed-in session.
+const ADD_KINDS = {
+  claude: { name: 'Claude', note: 'Your Claude subscription (Pro, Max, Team). Sign in as the account you want to add.' },
+  codex: { name: 'ChatGPT (Codex)', note: 'Your ChatGPT subscription (Plus, Pro, Team), the one Codex uses.' },
+  cursor: { name: 'Cursor', note: 'Cursor has no sign-in button for this: paste the Cookie header of a signed-in cursor.com request.' },
+};
+function addAccount(kind = 'claude') {
+  let d = $('#acctdlg');
+  if (!d) document.body.append((d = h('dialog', { id: 'acctdlg', 'aria-label': 'Add an AI account' })));
+  const draw = (k, waiting) => {
+    const info = ADD_KINDS[k];
+    const err = h('div', { class: 'meta s-failed', role: 'alert' });
+    const busy = (b, on, text) => { b.disabled = on; relabel(b, text); };
+    const kinds = h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' }, Object.entries(ADD_KINDS).map(([id, x]) =>
+      h('button', { type: 'button', class: `btn sm${id === k ? ' primary' : ''}`, 'aria-pressed': String(id === k), onclick: () => draw(id) }, x.name)));
+    const close = h('button', { type: 'button', class: 'btn', onclick: () => d.close() }, waiting ? 'Close' : 'Cancel');
+    let body;
+    if (waiting) {
+      const url = waiting;
+      body = [
+        h('div', { class: 'meta' }, 'The sign-in page was opened in your browser. Finish signing in there and this account appears here within a few seconds. You can close this box.'),
+        h('div', { class: 'meta' }, 'Wrong account, or it signed straight into the one you already have? Copy the link and open it in a private window, or a browser profile where the account you want is signed in.'),
+        h('div', { style: 'display:flex;gap:8px' }, h('input', { readonly: true, value: url, style: 'flex:1;min-width:0', 'aria-label': 'Sign-in link', onfocus: (e) => e.target.select() }), copyBtn(() => url)),
+        h('div', { style: 'display:flex;justify-content:flex-end' }, close),
+      ];
+    } else if (k === 'cursor') {
+      const cookie = h('textarea', { 'data-nodraft': '', rows: '4', placeholder: 'WorkosCursorSessionToken=…; …', style: 'font-family:monospace;font-size:12px' });
+      const go = h('button', { class: 'btn primary', type: 'submit' }, 'Add Cursor account');
+      body = [
+        h('div', { class: 'meta' }, 'In a browser signed in to the Cursor account: open cursor.com/dashboard, press F12, Network, reload, click a request to cursor.com, and copy the "Cookie" request header. Autobots checks it before saving, and stores it only in data/tokens.json on this computer.'),
+        h('label', null, 'Cookie header', cookie), err,
+        h('div', { style: 'display:flex;gap:8px;justify-content:flex-end' }, close, go),
+      ];
+      d.onsubmit = async (e) => {
+        e.preventDefault();
+        err.textContent = '';
+        busy(go, true, 'Checking…');
+        try {
+          const r = await api('/api/accounts/cursor', { cookie: cookie.value });
+          toast(`Added ${r.label}`);
+          d.close();
+        } catch (x) {
+          err.textContent = x.message;
+          busy(go, false, 'Add Cursor account');
+        }
+      };
+    } else {
+      const go = h('button', { class: 'btn primary', type: 'submit' }, 'Sign in…');
+      body = [
+        h('div', { class: 'meta' }, `A browser page opens on this computer. Sign in there; ${info.name} then shares only its usage numbers, and autobots keeps a refresh token in data/tokens.json. Add one account at a time.`),
+        err,
+        h('div', { style: 'display:flex;gap:8px;justify-content:flex-end' }, close, go),
+      ];
+      d.onsubmit = async (e) => {
+        e.preventDefault();
+        err.textContent = '';
+        busy(go, true, 'Opening…');
+        try {
+          const r = await api('/api/accounts/signin', { provider: k });
+          draw(k, r.url);
+        } catch (x) {
+          err.textContent = x.message;
+          busy(go, false, 'Sign in…');
+        }
+      };
+    }
+    d.replaceChildren(h('form', { method: 'dialog' },
+      h('b', { style: 'font-size:16px' }, 'Add an AI account'),
+      waiting ? null : [kinds, h('div', { class: 'meta' }, info.note)],
+      body));
+  };
+  draw(kind);
+  if (!d.open) d.showModal();
 }
 function spendSection() {
   const sp = S.spend;
@@ -1385,14 +2090,14 @@ function spendSection() {
         h('div', { class: `bar${b.percent == null ? ' unk' : ''}` }, h('i', { class: b.state === 'over' ? 'low' : b.state === 'warn' ? 'mid' : '', style: `width:${Math.min(100, b.percent ?? 0)}%` })),
         h('span', { class: `sm spend-t ${b.state === 'over' ? 's-failed' : 'muted'}` },
           b.spentUsd == null ? `cap $${b.limitUsd} · spend unknown` : `$${b.spentUsd.toFixed(2)} of $${b.limitUsd}`, b.state === 'over' ? ' · reached: engines paused until next month' : b.state === 'warn' ? ' · close to the cap' : '', b.note ? ` · ${b.note}` : '')))
-      : h('div', { class: 'meta' }, 'No cap set. A cap pauses the Claude or Codex engine once that month\'s spend reaches it. Spend comes from spendUsd in data/manual.json.'));
+      : h('div', { class: 'meta' }, 'No cap set. A cap pauses the Claude, Codex or Antigravity engine once that month\'s spend reaches it. Spend comes from spendUsd in data/manual.json.'));
   return box;
 }
 function editCaps() {
   let d = $('#capsdlg');
   if (!d) document.body.append((d = h('dialog', { id: 'capsdlg', 'aria-label': 'Monthly spend caps' })));
   const cur = S.spend.limits;
-  const keys = [...new Set(['total', 'claude', 'codex', ...Object.keys(cur.monthlyUsd)])];
+  const keys = [...new Set(['total', 'claude', 'codex', 'antigravity', ...Object.keys(cur.monthlyUsd)])];
   const inputs = keys.map((k) => [k, h('input', { type: 'number', min: '0', step: '1', value: cur.monthlyUsd[k] ?? '', placeholder: 'no cap', style: 'width:110px' })]);
   const warn = h('input', { type: 'number', min: '1', max: '100', value: cur.warnPercent, style: 'width:110px' });
   const save = async (e) => {
@@ -1419,31 +2124,13 @@ function editCaps() {
 function providersView() {
   const frag = h('div', null);
   for (const e of S.pluginErrors) frag.append(h('div', { class: 'bn', style: 'border-radius:6px;margin-bottom:8px' }, `Plugin ${e.file} failed to load: ${e.message}`));
+  frag.append(providersOverview());
+  frag.append(improvementSection());
   frag.append(accountsSection());
   frag.append(h('h2', null, 'Engines', h('span', { class: 'muted sm' }, 'who can do the work')));
   frag.append(h('div', { class: 'stack' }, S.engines.map(engineRow)));
   const PSTATE = { ok: 'Working', error: 'Failing', 'no-key': 'No key', disabled: 'Disabled' };
   const stateOf = (hl) => PSTATE[hl.status] || 'Not checked yet';
-  const groups = [['ok', 'available'], ['unchecked', 'not checked yet'], ['error', 'failing'], ['no-key', 'need a key'], ['disabled', 'disabled']];
-  const grouped = (k) => S.providers.filter((p) => (k === 'unchecked' ? !PSTATE[p.health.status] : p.health.status === k));
-  const jump = (p) => (e) => {
-    e.preventDefault();
-    openKeys.add(`prov:${p.id}`);
-    const el = document.querySelector(`[data-provider="${CSS.escape(p.id)}"]`);
-    if (el) { el.open = true; el.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
-  };
-  frag.prepend(
-    h('div', { class: 'box psum' },
-      h('div', { class: 'psum-h' }, groups.map(([k, label]) => {
-        const n = grouped(k).length;
-        return n ? h('span', { class: 'psum-n' }, h('span', { class: `dot ${k}`, style: 'margin:0' }), h('b', null, String(n)), ' ', label) : null;
-      })),
-      groups.map(([k, label]) => {
-        const ps = grouped(k);
-        return ps.length ? h('div', { class: 'psum-row' }, h('span', { class: 'muted psum-k' }, label[0].toUpperCase() + label.slice(1)), h('div', { class: 'psum-list' }, ps.map((p) => h('a', { href: '#providers', class: 'label', onclick: jump(p) }, PROVIDER_ICONS[p.id] || '🔌', ' ', p.name)))) : null;
-      }),
-    ),
-  );
   frag.append(h('h2', null, 'Model providers', h('span', { class: 'muted sm' }, 'measured, not assumed')));
   frag.append(
     h('div', { class: 'stack' }, S.providers.map((p) => {
@@ -1472,7 +2159,7 @@ function providersView() {
           providerBadge(hl),
           hl.lastError ? prettyError(hl.lastError, hl.holdUntil) : null,
           p.missing.length ? h('div', { class: 'meta' }, `needs ${p.missing.join(', ')} in data/keys.json or env`) : null,
-          p.missing.length && p.signup ? h('div', { style: 'margin-top:6px' }, h('a', { class: 'btn sm', href: p.signup, target: '_blank', rel: 'noopener noreferrer' }, '🔑 Open API key page')) : null,
+          p.missing.length && p.signup ? h('div', { style: 'margin-top:6px' }, h('a', { class: 'btn sm', href: p.signup, target: '_blank', rel: 'noopener noreferrer' }, ico('key'), ' Open API key page')) : null,
           p.limits ? h('div', { class: 'meta' }, p.limits) : null,
           hl.calls ? h('div', { class: 'meta' }, explainable(`pcalls:${p.id}`, `${hl.calls.toLocaleString()} calls since start`, `Calls this provider has handled since autobots started (not saved across restarts). ${hl.failures.toLocaleString()} of them failed, which is ${Math.round((100 * hl.failures) / hl.calls)}%.`)) : null,
           providerStatsView(p.stats, p.id),
@@ -1483,6 +2170,291 @@ function providersView() {
     })),
   );
   return frag;
+}
+
+// ───────── providers overview and "make them better" ─────────
+// Built from S.providerHistory (a per-day roll-up kept for months, so it outlives the 500-call log), the live provider health, engines and accounts.
+const POV = { metric: 'calls' };
+const POV_METRICS = {
+  calls: ['Calls', (r) => r.calls, (v) => v.toLocaleString()],
+  tokens: ['Tokens', (r) => r.tokens, (v) => compact(v)],
+  failed: ['Failures', (r) => r.errors + r.timeouts, (v) => v.toLocaleString()],
+};
+const pctOf = (v) => (v == null ? '–' : `${Math.round(v * 100)}%`);
+
+/** The six busiest providers get a colour each (fixed order, same in every chart); the rest fold into one grey "others" series. */
+function povModel() {
+  const hist = S.providerHistory;
+  if (!hist || !hist.providers.length) return null;
+  const nameOf = (id) => S.providers.find((p) => p.id === id)?.name || id;
+  const ranked = [...hist.providers].sort((a, b) => b.calls - a.calls || a.id.localeCompare(b.id));
+  const series = ranked.slice(0, 6).map((r, i) => ({ ...r, name: nameOf(r.id), color: `var(--s${i + 1})` }));
+  const rest = ranked.slice(6);
+  if (rest.length) {
+    const sum = (f) => rest.reduce((s, r) => s + f(r), 0);
+    series.push({
+      id: '_other', name: `${rest.length} other${rest.length === 1 ? '' : 's'}`, color: 'var(--s-other)',
+      calls: sum((r) => r.calls), ok: sum((r) => r.ok), errors: sum((r) => r.errors), timeouts: sum((r) => r.timeouts), tokens: sum((r) => r.tokens),
+      rate: null, score: 0, avgMs: null,
+      perDay: { n: hist.days.map((_, i) => sum((r) => r.perDay.n[i])), ok: hist.days.map((_, i) => sum((r) => r.perDay.ok[i])), tokens: hist.days.map((_, i) => sum((r) => r.perDay.tokens[i])), rate7: hist.days.map(() => null) },
+    });
+  }
+  const colorOf = new Map(series.map((s) => [s.id, s.color]));
+  const calls = ranked.reduce((s, r) => s + r.calls, 0);
+  const ok = ranked.reduce((s, r) => s + r.ok, 0);
+  const okLat = ranked.reduce((s, r) => s + (r.avgMs == null ? 0 : r.avgMs * r.ok), 0);
+  const okLatN = ranked.reduce((s, r) => s + (r.avgMs == null ? 0 : r.ok), 0);
+  return {
+    days: hist.days, starts: hist.starts || hist.days.map((d) => Date.parse(d + 'T00:00:00Z')), stepMs: hist.stepMs || 86400000, series, ranked, nameOf,
+    colorOf: (id) => colorOf.get(id) || 'var(--s-other)',
+    total: { calls, ok, rate: calls ? ok / calls : null, avgMs: okLatN ? Math.round(okLat / okLatN) : null, tokens: ranked.reduce((s, r) => s + r.tokens, 0) },
+  };
+}
+
+/** How long a chart column is: "day", "hour", "5 minutes"... The charts zoom in while there is little history. */
+const stepName = (ms) => {
+  const [n, unit] = ms >= 86400000 ? [ms / 86400000, 'day'] : ms >= 3600000 ? [ms / 3600000, 'hour'] : ms >= 60000 ? [ms / 60000, 'minute'] : [ms / 1000, 'second'];
+  return n === 1 ? unit : `${n} ${unit}s`;
+};
+/** Label for column i: a UTC date for day columns, otherwise local time, with the date once the span passes midnight. */
+const povLabel = (m, i, full) => {
+  if (m.stepMs >= 86400000) return dayLabel(m.days[i]);
+  const d = new Date(m.starts[i]);
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(m.stepMs < 60000 ? { second: '2-digit' } : {}), hour12: false });
+  const multiDay = new Date(m.starts[0]).toDateString() !== new Date(m.starts[m.starts.length - 1]).toDateString();
+  return multiDay || full ? `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}` : time;
+};
+/** "7 days", "35 seconds", "3.5 hours": the span the reliability line trails over (7 columns). */
+const povTrail = (m) => stepName(m.stepMs * 7);
+
+const POV_W = 520, POV_H = 210, POV_L = 40, POV_R = 12, POV_T = 10, POV_B = 22;
+function povAxes(m, ticks, fmt) {
+  const days = m.days;
+  const iw = POV_W - POV_L - POV_R, ih = POV_H - POV_T - POV_B;
+  return [
+    ticks.map(([v, f]) => [sv('line', { x1: POV_L, x2: POV_L + iw, y1: POV_T + ih * (1 - f), y2: POV_T + ih * (1 - f), class: 'ch-grid' }), sv('text', { x: POV_L - 6, y: POV_T + ih * (1 - f) + 4, 'text-anchor': 'end', class: 'ch-ax' }, fmt(v))]),
+    [0, Math.floor((days.length - 1) / 2), days.length - 1].map((i) => sv('text', { x: POV_L + (iw * (i + 0.5)) / days.length, y: POV_H - 6, 'text-anchor': i === 0 ? 'start' : i === days.length - 1 ? 'end' : 'middle', class: 'ch-ax' }, povLabel(m, i))),
+  ];
+}
+const povLegend = (series) => h('div', { class: 'ch-legend' }, series.map((s) => h('span', null, h('i', { style: `background:${s.color}` }), s.name)));
+
+/** Success rate over time: one line per provider, each point covers that day and the 6 before it. */
+function povLine(m) {
+  const iw = POV_W - POV_L - POV_R, ih = POV_H - POV_T - POV_B;
+  const x = (i) => POV_L + (iw * (i + 0.5)) / m.days.length;
+  const y = (v) => POV_T + ih * (1 - v);
+  const lines = m.series.filter((s) => s.id !== '_other' && s.perDay.rate7.some((v) => v != null));
+  const path = (s) => {
+    let d = '', pen = false;
+    s.perDay.rate7.forEach((v, i) => {
+      if (v == null) return (pen = false);
+      d += `${pen ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`;
+      pen = true;
+    });
+    return d;
+  };
+  // A day with calls between two quiet days draws no line, so mark single points.
+  const lone = (s) => s.perDay.rate7.map((v, i) => (v != null && s.perDay.rate7[i - 1] == null && s.perDay.rate7[i + 1] == null ? sv('circle', { cx: x(i), cy: y(v), r: 3.5, fill: s.color, class: 'pov-dot' }) : null));
+  const tip = (i) => `${povLabel(m, i, true)}\n` + lines.filter((s) => s.perDay.rate7[i] != null).map((s) => `${s.name}: ${pctOf(s.perDay.rate7[i])} (${s.perDay.n[i]} call${s.perDay.n[i] === 1 ? '' : 's'} in that ${stepName(m.stepMs)})`).join('\n');
+  return sv('svg', { viewBox: `0 0 ${POV_W} ${POV_H}`, class: 'chart', role: 'img', 'aria-label': `Share of calls that worked per provider, trailing ${povTrail(m)}` },
+    povAxes(m, [[0, 0], [0.5, 0.5], [1, 1]], (v) => `${v * 100}%`),
+    lines.map((s) => sv('path', { d: path(s), class: 'pov-line', stroke: s.color })),
+    lines.map(lone),
+    lines.map((s) => { const i = s.perDay.rate7.findLastIndex((v) => v != null); return sv('circle', { cx: x(i), cy: y(s.perDay.rate7[i]), r: 4, fill: s.color, class: 'pov-dot' }); }),
+    m.days.map((_, i) => sv('rect', { x: x(i) - iw / m.days.length / 2, y: POV_T, width: iw / m.days.length, height: ih, class: 'ch-hit' }, sv('title', null, tip(i)))));
+}
+
+/** Calls per day, stacked by provider. */
+function povBars(m) {
+  const iw = POV_W - POV_L - POV_R, ih = POV_H - POV_T - POV_B;
+  const sums = m.days.map((_, i) => m.series.reduce((s, r) => s + r.perDay.n[i], 0));
+  const max = Math.max(1, ...sums);
+  const step = 10 ** Math.floor(Math.log10(max));
+  const top = Math.ceil(max / step) * step;
+  const bw = Math.max(2, iw / m.days.length - 4);
+  const x = (i) => POV_L + (iw * (i + 0.5)) / m.days.length - bw / 2;
+  const base = POV_T + ih;
+  return sv('svg', { viewBox: `0 0 ${POV_W} ${POV_H}`, class: 'chart', role: 'img', 'aria-label': `Calls per ${stepName(m.stepMs)} by provider` },
+    povAxes(m, [[0, 0], [top / 2, 0.5], [top, 1]], (v) => compact(v)),
+    m.days.map((d, i) => {
+      let y0 = base;
+      const last = m.series.findLastIndex((s) => s.perDay.n[i] > 0);
+      const segs = m.series.map((s, k) => {
+        const n = s.perDay.n[i];
+        if (!n) return null;
+        const hh = (ih * n) / top;
+        y0 -= hh;
+        if (k !== last) return sv('rect', { x: x(i), y: y0, width: bw, height: hh, fill: s.color, class: 'pov-bar' });
+        const r = Math.min(3, bw / 2, hh);
+        return sv('path', { class: 'pov-bar', fill: s.color, d: `M${x(i)},${y0 + hh}V${y0 + r}Q${x(i)},${y0} ${x(i) + r},${y0}H${x(i) + bw - r}Q${x(i) + bw},${y0} ${x(i) + bw},${y0 + r}V${y0 + hh}Z` });
+      });
+      const tip = `${povLabel(m, i, true)}: ${sums[i].toLocaleString()} call${sums[i] === 1 ? '' : 's'}\n` + m.series.filter((s) => s.perDay.n[i]).map((s) => `${s.name}: ${s.perDay.n[i].toLocaleString()}`).join('\n');
+      return sv('g', null, segs, sv('rect', { x: x(i) - 2, y: POV_T, width: bw + 4, height: ih, class: 'ch-hit' }, sv('title', null, tip)));
+    }));
+}
+
+/** Share of calls, tokens or failures by provider, as a ring (stroke-dash arcs, so one provider at 100% still draws). */
+function povDonut(m) {
+  const [label, get, fmt] = POV_METRICS[POV.metric];
+  const rows = m.series.map((s) => ({ s, v: get(s) })).filter((r) => r.v > 0);
+  const total = rows.reduce((t, r) => t + r.v, 0);
+  const R = 52, SW = 22, C = 2 * Math.PI * R;
+  let off = 0;
+  const rings = rows.map(({ s, v }) => {
+    const len = (C * v) / total;
+    const gap = rows.length > 1 ? Math.min(2, len / 2) : 0;
+    const c = sv('circle', { cx: 75, cy: 75, r: R, stroke: s.color, 'stroke-width': SW, fill: 'none', 'stroke-dasharray': `${Math.max(0, len - gap)} ${C}`, 'stroke-dashoffset': -off }, sv('title', null, `${s.name}: ${fmt(v)} ${label.toLowerCase()} (${Math.round((100 * v) / total)}%)`));
+    off += len;
+    return c;
+  });
+  return h('div', { class: 'pov-donut' },
+    sv('svg', { viewBox: '0 0 150 150', role: 'img', 'aria-label': `Share of ${label.toLowerCase()} by provider` },
+      sv('g', { class: 'pov-ring' }, rings),
+      sv('text', { x: 75, y: 76, 'text-anchor': 'middle', class: 'pov-big' }, total ? fmt(total) : '–'),
+      sv('text', { x: 75, y: 92, 'text-anchor': 'middle', class: 'pov-cap' }, label.toLowerCase())),
+    h('div', { class: 'pov-key' }, rows.length ? rows.map(({ s, v }) => h('div', { title: `${s.name}: ${fmt(v)} ${label.toLowerCase()}` }, h('span', { class: 'sw', style: `background:${s.color}` }), h('span', { class: 'nm' }, s.name), h('span', { class: 'v' }, `${Math.round((100 * v) / total)}%`))) : h('div', { class: 'muted' }, POV.metric === 'failed' ? 'Nothing has failed in this window.' : 'Nothing recorded.')));
+}
+
+/** A leaderboard as a table. `cols` names the four columns: [who, value, detail] after the rank. */
+function povBoard(title, sub, rows, empty, cols) {
+  return h('div', { class: 'pov-card' },
+    h('h3', null, title, h('span', { class: 'muted' }, sub)),
+    rows.length
+      ? h('table', { class: 'tbl board' },
+        h('thead', null, h('tr', null, h('th', { class: 'rk' }, '#'), h('th', null, cols[0]), h('th', { class: 'val' }, cols[1]), h('th', { class: 'val' }, cols[2]))),
+        h('tbody', null, rows.map((r, i) => h('tr', { title: r.tip || null },
+          h('td', { class: 'rk' }, String(i + 1)),
+          h('td', { class: 'nm' }, h('span', { class: 'sw', style: `background:${r.color || 'var(--s-other)'}` }), r.name),
+          h('td', { class: 'val' }, r.value),
+          h('td', { class: 'val muted' }, r.detail)))))
+      : h('div', { class: 'meta' }, empty));
+}
+
+function providersOverview() {
+  const m = povModel();
+  const head = h('h2', null, 'Overview', h('span', { class: 'muted sm' }, 'last 30 days, every call the built-in agent sent to a provider'));
+  if (!m) return h('div', null, head, h('div', { class: 'pov-card meta', style: 'display:block' }, 'No calls recorded yet. These charts fill in as the built-in agent uses the providers below.'));
+  const t = m.total;
+  const rateCls = t.rate == null ? '' : t.rate >= 0.8 ? 's-delivered' : t.rate >= 0.5 ? 's-active' : 's-failed';
+  const real = m.ranked; // leaderboards rank real providers, not the grey "others" bucket
+  const top = (list, n = 6) => list.slice(0, n);
+  const timed = real.filter((r) => r.avgMs != null && r.ok >= 3).sort((a, b) => a.avgMs - b.avgMs);
+  const engines = (S.charts?.engines || []).slice(0, 6);
+  const toggle = h('div', { class: 'ch-tabs', role: 'tablist', 'aria-label': 'Share of' }, Object.entries(POV_METRICS).map(([k, [lab]]) => h('button', { type: 'button', class: 'chip', role: 'tab', 'aria-selected': String(POV.metric === k), onclick: () => { POV.metric = k; render(true); } }, lab)));
+  return h('div', null, head,
+    h('div', { class: 'pov-kpis' },
+      kpi('calls', t.calls.toLocaleString()),
+      kpi('worked', pctOf(t.rate), rateCls),
+      kpi('typical reply', t.avgMs == null ? '–' : niceMs(t.avgMs)),
+      kpi('tokens', compact(t.tokens)),
+      kpi('providers used', String(real.length))),
+    h('div', { class: 'pov-grid' },
+      h('div', { class: 'pov-card' }, h('h3', null, 'Reliability over time', h('span', { class: 'muted' }, `calls that worked, trailing ${povTrail(m)}`)), povLegend(m.series.filter((s) => s.id !== '_other')), povLine(m)),
+      h('div', { class: 'pov-card' }, h('h3', null, `Calls per ${stepName(m.stepMs)}`, h('span', { class: 'muted' }, 'stacked by provider')), povLegend(m.series), povBars(m)),
+      h('div', { class: 'pov-card' }, h('h3', null, 'Who does the work', h('span', { class: 'muted' }, 'share of the last 30 days')), toggle, povDonut(m))),
+    h('div', { class: 'pov-boards' },
+      povBoard('Most reliable', 'ranked by the low end of a 95% interval',
+        top(real).map((r) => ({ name: m.nameOf(r.id), color: m.colorOf(r.id), value: pctOf(r.rate), detail: `${r.ok.toLocaleString()} of ${r.calls.toLocaleString()}`, tip: `Score ${pctOf(r.score)}` })), 'No calls yet.', ['Provider', 'Worked', 'Calls']),
+      povBoard('Fastest', 'typical reply, 3+ working calls',
+        top(timed).map((r) => ({ name: m.nameOf(r.id), color: m.colorOf(r.id), value: niceMs(r.avgMs), detail: r.ok.toLocaleString() })), 'Needs a provider with 3 working calls.', ['Provider', 'Typical reply', 'Working calls']),
+      povBoard('Busiest', 'calls sent',
+        top([...real].sort((a, b) => b.calls - a.calls)).map((r) => ({ name: m.nameOf(r.id), color: m.colorOf(r.id), value: r.calls.toLocaleString(), detail: compact(r.tokens) })), 'No calls yet.', ['Provider', 'Calls sent', 'Tokens']),
+      povBoard('Engines', 'attempts delivered, same ranking as Stats',
+        engines.map((e) => ({ name: cap(e.engine), color: null, value: pctOf(e.rate), detail: `${e.delivered} of ${e.runs}`, tip: `Score ${pctOf(e.score)}` })), 'No engine has finished an attempt yet.', ['Engine', 'Delivered', 'Attempts'])));
+}
+
+const FIX_HINT = {
+  auth: 'The key was rejected. Make a fresh one and paste it into data/keys.json.',
+  quota: 'Out of credit or free quota. Top up, or wait for the reset.',
+  rate_limit: 'Hit its rate limit. It retries by itself.',
+  network: "Can't be reached. Check that the server is running and your connection is up.",
+  timeout: 'Too slow to answer. Try a smaller or faster model in the picker below.',
+  server: 'The provider is having trouble. Test again later.',
+  bad_request: 'It rejected the request. Pick a different model in the picker below.',
+  unknown: 'Failed for an unknown reason. Open it below to read the error.',
+};
+
+/** Jump to a provider or engine card below and open it. */
+/** Pick another model for a provider right where you are, instead of scrolling to its row far down the page. */
+function changeModel(p) {
+  const picker = modelPicker(p);
+  const sel = picker.querySelector('select');
+  // Load the list of models now, so the choices are there when the box opens.
+  setTimeout(() => sel?.dispatchEvent(new Event('focus')), 0);
+  return askDialog({
+    title: `Model for ${p.name}`, icon: 'edit', body: picker, confirmLabel: 'Done', cancelLabel: 'Close',
+    message: `Now using ${p.model || 'its default model'}. A smaller or faster model usually fixes timeouts. The new model is used from the next call.`,
+  });
+}
+function jumpTo(kind, id) {
+  openKeys.add(`${kind === 'engine' ? 'eng' : 'prov'}:${id}`);
+  const el = document.querySelector(`[data-${kind}="${CSS.escape(id)}"]`);
+  if (el) { el.open = true; el.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+}
+
+/** Sort every provider, engine and account into: needs a fix, needs config, waiting, or working well. */
+function improvement() {
+  const t = Date.now();
+  const hist = new Map((S.providerHistory?.providers || []).map((r) => [r.id, r]));
+  const g = { fix: [], setup: [], wait: [], good: [] };
+  const testBtn = (p) => (S.hosted ? null : jobButton({ key: `probe:${p.id}`, label: 'Test now', cls: 'btn sm', expectMs: probeExpectMs(p.health), run: () => testProvider(p) }));
+  const keyBtn = (p) => (p.signup && !S.hosted ? h('a', { class: 'btn sm', href: p.signup, target: '_blank', rel: 'noopener noreferrer' }, ico('key'), ' Get a key') : null);
+  for (const p of S.providers) {
+    const hl = p.health, r = hist.get(p.id), icon = PROVIDER_ICONS[p.id] || '🔌';
+    const row = { kind: 'provider', id: p.id, icon, name: p.name };
+    const kind = hl.lastError?.kind;
+    if (hl.status === 'no-key') g.setup.push({ ...row, why: `Add ${p.missing.join(', ')} in data/keys.json or the environment.${p.limits ? ` Free tier: ${p.limits}.` : ''}`, acts: [keyBtn(p)] });
+    else if (hl.status === 'disabled') g.setup.push({ ...row, why: 'Turned off in the config file. Remove it from the disabled list to use it.', acts: [] });
+    else if (hl.holdUntil > t) g.wait.push({ ...row, until: hl.holdUntil, why: `${ERR_HEAD[kind] || 'Paused'} · back ${fmtWhen(hl.holdUntil, 'in')}`, acts: [] });
+    else if (hl.status === 'error') g.fix.push({ ...row, why: `${ERR_HEAD[kind] || 'Failing'}. ${FIX_HINT[kind] || FIX_HINT.unknown}`, acts: [testBtn(p)] });
+    else if (hl.status === 'unchecked') g.setup.push({ ...row, why: 'Has a key but was never tested. A test tells you if it works.', acts: [testBtn(p)] });
+    else if (r && r.calls >= 10 && r.rate < 0.8) {
+      const seen = probeSeen.get(p.id);
+      const tested = seen ? ` Tested ${fmtWhen(seen.at, 'ago')}: ${seen.text}.${seen.ok ? ' The percentage is past calls, so it only rises as new calls succeed. A faster model helps.' : ''}` : '';
+      const pick = S.hosted ? null : h('button', { type: 'button', class: 'btn sm', title: 'Open this provider and pick another model', onclick: () => changeModel(p) }, 'Change model');
+      g.fix.push({ ...row, why: `Reachable, but only ${pctOf(r.rate)} of its last ${r.calls.toLocaleString()} calls worked. ${r.errors > r.timeouts ? 'Mostly errors: check the model and key.' : 'Mostly timeouts: try a faster model.'}${tested}`, acts: [pick, testBtn(p)] });
+    }
+    else g.good.push({ ...row, score: r?.score ?? 0, why: r ? `${pctOf(r.rate)} of ${r.calls.toLocaleString()} calls worked${r.avgMs != null ? ` · ${niceMs(r.avgMs)} typical reply` : ''}${r.avgMs > 20000 ? '. Slow: a smaller model would be quicker' : ''}` : 'Working. No calls recorded yet.', acts: [] });
+  }
+  for (const e of S.engines) {
+    if (e.ready) continue;
+    const row = { kind: 'engine', id: e.name, icon: '⚙️', name: cap(e.name) };
+    if (e.holdUntil) g.wait.push({ ...row, until: e.holdUntil, why: `${(e.reason || 'paused').replace(/^paused: /, '')} · back ${fmtWhen(e.holdUntil, 'in')}`, acts: [] });
+    else g.setup.push({ ...row, why: e.reason || 'Not available on this computer.', acts: [] });
+  }
+  const pausedEngines = new Set(g.wait.filter((x) => x.kind === 'engine').map((x) => x.id));
+  for (const a of S.accounts || []) {
+    if (pausedEngines.has(a.provider)) continue; // the engine's own line already says it is paused and when it is back
+    const row = { kind: null, icon: ACCOUNT_ICONS[a.provider] || '🔑', name: a.label };
+    if (a.status === 'auth-required') { g.setup.push({ ...row, why: `Not signed in. Run node src/cli.ts signin ${a.provider}.`, acts: [] }); continue; }
+    if (a.status !== 'ok') { g.fix.push({ ...row, why: a.error || 'Usage could not be read.', acts: [] }); continue; }
+    const w = (a.windows || []).filter((x) => x.usedPercent != null && !(x.resetsAt && x.resetsAt <= t)).sort((x, y) => y.usedPercent - x.usedPercent)[0];
+    if (w && w.usedPercent >= 90) g.wait.push({ ...row, until: w.resetsAt || Infinity, why: `${w.label} at ${Math.round(w.usedPercent)}%${w.resetsAt ? ` · resets ${fmtWhen(w.resetsAt, 'in')}` : ''}`, acts: [] });
+  }
+  g.wait.sort((a, b) => a.until - b.until);
+  g.good.sort((a, b) => b.score - a.score);
+  return g;
+}
+
+function improvementSection() {
+  const g = improvement();
+  const card = (cls, icon, title, how, empty, items) => h('div', { class: `pov-card imp-card ${cls}` },
+    h('div', { class: 'imp-h' }, ico(icon), h('b', null, title), h('span', { class: 'n label' }, String(items.length))),
+    h('div', { class: 'imp-how' }, how),
+    items.length
+      ? h('div', { class: 'imp-list' }, items.map((i) => h('div', { class: 'imp-row' },
+        h('span', { 'aria-hidden': 'true' }, i.icon),
+        h('div', { class: 'who' }, i.kind ? h('a', { href: '#providers', onclick: (e) => { e.preventDefault(); jumpTo(i.kind, i.id); } }, i.name) : h('b', null, i.name), h('span', { class: 'why' }, i.why)),
+        h('div', { class: 'acts' }, i.acts.filter(Boolean)))))
+      : h('div', { class: 'imp-empty' }, empty));
+  const line = [`${g.good.length} working well`, g.fix.length && `${g.fix.length} to fix`, g.setup.length && `${g.setup.length} to set up`, g.wait.length && `${g.wait.length} waiting`].filter(Boolean).join(' · ');
+  return h('div', null,
+    h('h2', null, 'Make them better', h('span', { class: 'muted sm' }, line)),
+    h('div', { class: 'imp-grid' },
+      card('fix', 'error', 'Fix these', 'Tried and failed. Do what each line says, then Test now.', 'Nothing is failing.', g.fix),
+      card('setup', 'key', 'Needs config', 'Each one you add is more capacity when another is busy.', 'Everything is set up.', g.setup),
+      card('wait', 'active', 'Waiting', 'Nothing to do. They come back by themselves.', 'Nothing is paused or rate limited.', g.wait),
+      card('good', 'done', 'Working well', 'Healthy. Those at the top are the most dependable.', 'Nothing is confirmed working yet. Test a provider.', g.good)));
 }
 
 // ───────── statistics ─────────
@@ -1727,10 +2699,16 @@ function computersView() {
       toast(err.message, true);
     }
     go.disabled = false;
-    go.textContent = 'Add';
+    relabel(go, 'Add');
   } },
     h('b', null, 'Add a computer'),
-    h('div', { class: 'meta', style: 'margin:4px 0 8px' }, 'Run autobots on the other computer, then type its address. Its name and status fill in by themselves.'),
+    S.finding?.on
+      ? h('div', { class: 'meta', style: 'margin:4px 0 8px' }, ico('running', 'spin s-running', 12), ' Looking for other computers on this network. Any computer running autobots with the same token shows up here by itself.')
+      : h('div', { class: 'meta', style: 'margin:4px 0 8px' }, `Computers are not found automatically here (${S.finding?.why || 'unknown'}). Run autobots on the other computer, then type its address.`),
+    (S.nearby || []).map((n) => h('div', { class: 'meta s-failed', style: 'margin:4px 0 8px' },
+      n.why === 'token' ? `${n.name || n.ip} (${n.ip}) is on the network but uses a different token. ` : `${n.name || n.ip} (${n.ip}) answered but could not be reached over HTTP; a firewall may be blocking port ${n.port}. `,
+      n.why === 'token' ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); addr.value = n.ip; tok.style.display = 'block'; tok.focus(); } }, 'Add it with its token') : null)),
+    h('div', { class: 'meta', style: 'margin:8px 0 4px' }, 'Or type its address:'),
     h('div', { style: 'display:flex;gap:8px' }, addr, go),
     tok,
     h('a', { href: '#', class: 'sm', style: 'display:inline-block;margin-top:6px', onclick: (e) => { e.preventDefault(); tok.style.display = 'block'; e.target.remove(); } }, 'It uses a different token'),
@@ -1738,7 +2716,7 @@ function computersView() {
   return h('div', { class: 'grid' }, S.computers.map((c) => {
     const d = c.data;
     return h('div', { class: 'box', style: 'padding:12px 16px' },
-      h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('span', { class: `dot ${c.online ? 'ok' : 'error'}`, style: 'margin:0' }), h('b', { class: 'grow' }, c.name, c.self ? ' (this computer)' : ''), c.url ? h('a', { href: c.url, target: '_blank', rel: 'noreferrer', class: 'sm' }, 'open') : null, c.self || S.hosted ? null : h('button', { class: 'btn sm', title: 'Stop showing this computer', onclick: () => confirm(`Remove ${c.name}?`) && act('/api/peers/remove', { name: c.name }, `Removed ${c.name}`) }, 'Remove')),
+      h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('span', { class: `dot ${c.online ? 'ok' : 'error'}`, style: 'margin:0' }), h('b', { class: 'grow' }, c.name, c.self ? ' (this computer)' : ''), c.url ? h('a', { href: c.url, target: '_blank', rel: 'noreferrer', class: 'sm' }, 'open') : null, c.self || S.hosted ? null : h('button', { class: 'btn sm', title: 'Stop showing this computer', onclick: async () => (await askDialog({ title: `Remove ${c.name}?`, icon: 'trash', tone: 'danger', message: 'This computer stops showing in the list and its tasks and projects disappear from this dashboard.', note: 'Nothing is deleted on that computer. It is not added again by itself; type its address under “Add a computer” to bring it back.', confirmLabel: 'Remove' })) && act('/api/peers/remove', { name: c.name }, `Removed ${c.name}`) }, 'Remove')),
       c.online && d
         ? [h('div', { class: 'meta' }, h('span', { class: d.paused ? 's-running' : 's-ok', style: 'font-weight:600' }, d.paused ? 'Paused' : 'Running'), ' · loop ', when(d.tickAt), ' · up ', when(d.startedAt, 'elapsed')),
            h('div', { class: 'meta' }, ...(c.self
@@ -1837,6 +2815,7 @@ function makeConsole() {
   const save = () => { try { localStorage.setItem('ab-console', JSON.stringify({ ts: st.ts, wrap: st.wrap })); } catch { /* ignore */ } };
   const out = h('div', { class: 'con-out mono', tabindex: '0', role: 'log', 'aria-live': 'off' });
   const count = h('span', { class: 'muted sm' });
+  const meta = h('span'); // the one-line summary shown on the folded "Live output" row
   const counts = { err: 0, warn: 0, ok: 0, tool: 0, info: 0, sys: 0 };
   let lines = [];
   let lastKey = '';
@@ -1866,6 +2845,8 @@ function makeConsole() {
     const stick = st.follow && true;
     out.classList.toggle('nowrap', !st.wrap);
     count.textContent = st.q || st.lv.size ? `${shown.length} of ${lines.length} lines` : `${lines.length} line${lines.length === 1 ? '' : 's'}`;
+    meta.textContent = lines.length ? `${lines.length} lines${counts.err ? ` · ${counts.err} error${counts.err === 1 ? '' : 's'}` : ''}` : 'no output yet';
+    meta.classList.toggle('s-blocked', counts.err > 0);
     const kids = shown.map((l) => h('div', { class: `cl l-${l.lv}${l.gap ? ' gap' : ''}` }, h('span', { class: 'c-n' }, String(l.n)), stamp(l), h('span', { class: 'c-b' }, hi(l.body) )));
     if (st.err) kids.push(h('div', { class: 'cl l-err' }, st.err));
     if (!kids.length) kids.push(h('div', { class: 'con-empty' }, lines.length ? 'No lines match.' : 'No output yet.'));
@@ -1882,7 +2863,7 @@ function makeConsole() {
   const tsBtn = h('button', { class: 'btn sm', type: 'button', title: 'Cycle timestamp style', onclick: () => { st.ts = { rel: 'abs', abs: 'off', off: 'rel' }[st.ts] || 'rel'; save(); tsBtn.textContent = tsLabel(); draw(true); } });
   const tsLabel = () => ({ rel: 'Time: relative', abs: 'Time: clock', off: 'Time: off' }[st.ts] || 'Time: relative');
   tsBtn.textContent = tsLabel();
-  const wrapBtn = h('button', { class: 'btn sm', type: 'button', onclick: () => { st.wrap = !st.wrap; save(); wrapBtn.textContent = st.wrap ? 'Wrap' : 'No wrap'; draw(true); } }, st.wrap ? 'Wrap' : 'No wrap');
+  const wrapBtn = h('button', { class: 'btn sm', type: 'button', onclick: () => { st.wrap = !st.wrap; save(); relabel(wrapBtn, st.wrap ? 'Wrap' : 'No wrap'); draw(true); } }, st.wrap ? 'Wrap' : 'No wrap');
   const follow = h('button', { class: `btn sm${st.follow ? ' primary' : ''}`, type: 'button', title: 'Keep scrolled to the newest line', onclick: () => { st.follow = !st.follow; follow.classList.toggle('primary', st.follow); if (st.follow) out.scrollTop = out.scrollHeight; } }, 'Follow');
   out.addEventListener('scroll', () => {
     const atEnd = out.scrollTop + out.clientHeight >= out.scrollHeight - 24;
@@ -1907,6 +2888,7 @@ function makeConsole() {
   };
   root.setError = (m) => { st.err = m; draw(true); };
   root.plain = plain;
+  root.meta = meta;
   draw(true);
   return root;
 }
@@ -2133,9 +3115,9 @@ function answerCard(t) {
   const asking = t.status !== 'done';
   const pick = t.pick || (t.merged ? 'merged' : t.answers[0]?.provider);
   const tabs = [];
-  if (t.merged || t.status === 'merging') tabs.push(h('button', { type: 'button', class: 'at', 'aria-pressed': pick === 'merged' ? 'true' : 'false', disabled: !t.merged || null, title: t.merged ? `All answers merged into one by ${t.merged.provider}` : 'Merging the answers…', onclick: () => ((t.pick = 'merged'), drawAsk(true)) }, t.merged ? '✦ Merged' : [spinner(10), ' Merging']));
+  if (t.merged || t.status === 'merging') tabs.push(h('button', { type: 'button', class: 'at', 'aria-pressed': pick === 'merged' ? 'true' : 'false', disabled: !t.merged || null, title: t.merged ? `All answers merged into one by ${t.merged.provider}` : 'Merging the answers…', onclick: () => ((t.pick = 'merged'), drawAsk(true)) }, t.merged ? [ico('done', '', 14), ' Merged'] : [spinner(10), ' Merging']));
   for (const a of t.answers) tabs.push(h('button', { type: 'button', class: 'at', 'aria-pressed': pick === a.provider ? 'true' : 'false', title: `${a.name} · ${a.model}`, onclick: () => ((t.pick = a.provider), drawAsk(true)) }, PROVIDER_ICONS[a.provider] ? `${PROVIDER_ICONS[a.provider]} ` : '', a.name, h('span', { class: 'muted' }, ` ${fmtMs(a.ms)}`)));
-  for (const f of t.fails) tabs.push(h('span', { class: 'at bad', title: f.message }, '✕ ', S?.providers?.find((p) => p.id === f.provider)?.name || f.provider));
+  for (const f of t.fails) tabs.push(h('span', { class: 'at bad', title: f.message }, ico('close', '', 14), ' ', S?.providers?.find((p) => p.id === f.provider)?.name || f.provider));
   const pending = asking ? (t.providers || []).filter((p) => !t.answers.some((a) => a.provider === p.id) && !t.fails.some((f) => f.provider === p.id)) : [];
   for (const p of pending) tabs.push(h('span', { class: 'at wait', title: `${p.name} · ${p.model}` }, spinner(10), ' ', p.name));
   const shown = pick === 'merged' ? t.merged : t.answers.find((a) => a.provider === pick);
@@ -2150,7 +3132,7 @@ function answerCard(t) {
     shown ? md(shown.text) : null,
     t.error && !t.answers.length ? h('div', { class: 'cm-t err' }, t.error) : null,
     t.stopped && !t.answers.length ? h('div', { class: 'muted sm' }, 'Stopped.') : null,
-    ui.length ? h('div', { class: 'cm-a' }, ui.map((u) => h('button', { type: 'button', class: 'btn sm', title: u.note || 'Show it on screen', onclick: () => showOnScreen(u) }, '📍 ', uiLabel(u) || 'Show'))) : null,
+    ui.length ? h('div', { class: 'cm-a' }, ui.map((u) => h('button', { type: 'button', class: 'btn sm', title: u.note || 'Show it on screen', onclick: () => showOnScreen(u) }, ico('pin'), ' ', uiLabel(u) || 'Show'))) : null,
     shown && !asking ? h('div', { class: 'ask-foot' }, copyBtn(() => shown.text), h('span', { class: 'muted sm' }, pick === 'merged' ? `merged by ${t.merged.provider}` : `${shown.name} · ${shown.model}`)) : null);
 }
 let askDrawn = 0;
@@ -2171,7 +3153,7 @@ function drawAsk(full) {
   const prevTop = askEl.querySelector('.ask-msgs')?.scrollTop ?? 0;
   if (!c) {
     msgs.append(h('div', { class: 'ask-empty' },
-      h('div', { class: 'ask-logo' }, '✦'),
+      h('div', { class: 'ask-logo' }, ico('sparkle', '', 20)),
       h('b', null, 'Ask anything about your code, projects, tasks and computers'),
       h('p', { class: 'muted sm' }, 'Answers use your code index, task history and live state, and can search the web, do math and point at things on screen. ', ASK.mode === 'smart' ? 'Smart mode asks several models at once, shows the fastest answer, then merges them.' : 'Fast mode shows the first answer that comes back.'),
       h('div', { class: 'ask-sugg' }, ASK_SUGGEST.map((s) => h('button', { type: 'button', class: 'chip', onclick: () => askSend(s) }, s)))));
@@ -2196,16 +3178,16 @@ function drawAsk(full) {
   const hist = ASK.hist ? h('div', { class: 'ask-hist', role: 'menu' },
     ASK.chats.length ? ASK.chats.map((x) => h('div', { class: `ask-hi${x.id === ASK.cur ? ' on' : ''}` },
       h('button', { type: 'button', class: 'grow', role: 'menuitem', onclick: () => { ASK.cur = x.id; ASK.hist = false; drawAsk(true); } }, h('span', null, x.title), h('span', { class: 'muted sm' }, ago(x.at))),
-      h('button', { type: 'button', class: 'btn sm icon', 'aria-label': 'Delete this chat', title: 'Delete', onclick: () => { ASK.chats = ASK.chats.filter((y) => y !== x); if (ASK.cur === x.id) ASK.cur = null; askSave(); drawAsk(true); } }, '✕')))
+      h('button', { type: 'button', class: 'btn sm icon', 'aria-label': 'Delete this chat', title: 'Delete', onclick: () => { ASK.chats = ASK.chats.filter((y) => y !== x); if (ASK.cur === x.id) ASK.cur = null; askSave(); drawAsk(true); } }, ico('close'))))
       : h('div', { class: 'muted sm', style: 'padding:10px' }, 'No earlier chats yet.')) : null;
   askEl.replaceChildren(
     h('div', { class: 'ask-h' },
-      h('b', null, '✦ Ask AI'),
+      h('b', { class: 'ico-l' }, ico('sparkle'), 'Ask AI'),
       h('button', { type: 'button', class: 'btn sm', 'aria-expanded': ASK.hist ? 'true' : 'false', title: 'Earlier chats', onclick: () => ((ASK.hist = !ASK.hist), drawAsk(true)) }, 'History ', ASK.hist ? '▴' : '▾'),
       h('span', { class: 'grow' }),
       h('button', { type: 'button', class: 'btn sm', title: 'Start a new chat', onclick: askNew }, '+ New'),
       h('button', { type: 'button', class: 'btn sm icon ask-wide-b', title: ASK.wide ? 'Narrower' : 'Wider', 'aria-label': ASK.wide ? 'Make narrower' : 'Make wider', onclick: () => { ASK.wide = !ASK.wide; try { localStorage.setItem('ask:wide', ASK.wide ? '1' : ''); } catch {} askToggle(true); } }, ASK.wide ? '⇥' : '⇤'),
-      h('button', { type: 'button', class: 'btn sm icon', 'aria-label': 'Close Ask AI', title: 'Close (Esc)', onclick: () => askToggle(false) }, '✕')),
+      h('button', { type: 'button', class: 'btn sm icon', 'aria-label': 'Close Ask AI', title: 'Close (Esc)', onclick: () => askToggle(false) }, ico('close'))),
     ...(hist ? [hist] : []),
     msgs,
     h('form', { class: 'ask-f', onsubmit: (e) => (e.preventDefault(), send()) },
@@ -2299,7 +3281,7 @@ function drawChat() {
   const quick = [['Why is it in this state?', OPENER], ['Suggest a better request', 'Rewrite the request so it is clearer and more likely to succeed, and offer it as an action.']].map(([l, q]) => h('button', { type: 'button', class: 'chip', disabled: c.busy || null, onclick: () => chatSend(id, q) }, l));
   chatEl.classList.toggle('open', c.open);
   chatEl.replaceChildren(
-    h('button', { type: 'button', class: 'chat-h', 'aria-expanded': c.open ? 'true' : 'false', onclick: () => ((c.open = !c.open), drawChat()) }, h('b', null, '✦ Ask AI about this task'), h('span', { class: 'grow' }), c.busy && !c.open ? spinner(12) : null, h('span', { class: 'sm muted' }, c.open ? '▾' : '▸')),
+    h('button', { type: 'button', class: 'chat-h', 'aria-expanded': c.open ? 'true' : 'false', onclick: () => ((c.open = !c.open), drawChat()) }, h('b', { class: 'ico-l' }, ico('sparkle'), 'Ask AI about this task'), h('span', { class: 'grow' }), c.busy && !c.open ? spinner(12) : null, h('span', { class: 'sm muted' }, c.open ? '▾' : '▸')),
     ...(c.open ? [c.turns.some((m) => !m.hidden) || c.busy ? msgs : null, h('div', { class: 'chips' }, quick), h('form', { class: 'chat-f', onsubmit: (e) => (e.preventDefault(), send()) }, ta, h('button', { class: 'btn primary sm', type: 'submit', disabled: c.busy || null }, 'Send'))].filter(Boolean) : []),
   );
   if (c.open) {
@@ -2517,9 +3499,9 @@ function projectCards() {
   return h('div', { class: 'box lis proj-cards' }, (S.repos || []).map((r) => {
     const n = ag.filter((a) => a.repo === r.name).length;
     const b = S.tasks.filter((t) => t.repo === r.name && t.status === 'blocked').length;
-    return h('a', { class: 'li', href: `#project/${encodeURIComponent(r.name)}` },
+    return h('a', { class: `li${isArchived(r.name) ? ' archived' : ''}`, href: `#project/${encodeURIComponent(r.name)}` },
       h('span', { class: 'li-i' }, ico('repo', '', 16)),
-      h('span', { class: 'grow' }, h('b', null, r.name), h('div', { class: 'meta' }, r.remote || (r.hasOrigin ? 'origin' : 'local only'))),
+      h('span', { class: 'grow' }, h('b', null, r.name), isArchived(r.name) ? [' ', archivedLabel()] : null, movedTo(r.name) ? [' ', movedLabel(r.name)] : null, h('div', { class: 'meta' }, r.remote || (r.hasOrigin ? 'origin' : 'local only'))),
       n ? h('span', { class: 'st s-running', title: `${n} agent${n > 1 ? 's' : ''} working` }, ico('running', 'spin', 12), n) : null,
       b ? h('span', { class: 'cnt attn', title: `${b} need you` }, b) : r.open ? h('span', { class: 'cnt' }, r.open) : null,
       ico('chev', 'muted'));
@@ -2545,8 +3527,8 @@ function openMore() {
     h('div', { class: 'sheet-bg', onclick: close }),
     h('div', { class: 'sheet-in', role: 'dialog', 'aria-label': 'More' },
       h('div', { class: 'grab' }),
-      TABS.filter(([k]) => !BAR.some(([b]) => b === k)).map(([k, label]) => h('button', { type: 'button', class: 'li', onclick: go(k) }, h('span', { class: 'li-i' }, tabIcon(k)), h('span', { class: 'grow' }, label), ico('chev', 'muted'))),
-      S && !S.hosted ? h('button', { type: 'button', class: 'li', onclick: () => { close(); askToggle(true); } }, h('span', { class: 'li-i' }, '✦'), h('span', { class: 'grow' }, 'Ask AI'), ico('chev', 'muted')) : null,
+      navTabs().filter(([k]) => !BAR.some(([b]) => b === k)).map(([k, label]) => h('button', { type: 'button', class: 'li', onclick: go(k) }, h('span', { class: 'li-i' }, tabIcon(k)), h('span', { class: 'grow' }, label), ico('chev', 'muted'))),
+      S && !S.hosted ? h('button', { type: 'button', class: 'li', onclick: () => { close(); askToggle(true); } }, h('span', { class: 'li-i' }, ico('sparkle')), h('span', { class: 'grow' }, 'Ask AI'), ico('chev', 'muted')) : null,
       S && !S.hosted ? h('button', { type: 'button', class: 'li', onclick: () => { close(); act('/api/runner', { paused: !S.computer.paused }); } }, h('span', { class: 'li-i' }, tabIcon(S.computer.paused ? 'play' : 'pause')), h('span', { class: 'grow' }, S.computer.paused ? 'Resume all work' : 'Pause all work')) : null,
       h('button', { type: 'button', class: 'li', onclick: () => { close(); $('#theme').click(); } }, h('span', { class: 'li-i' }, tabIcon('theme')), h('span', { class: 'grow' }, 'Toggle light or dark'))));
   sheet.classList.add('on');
@@ -2582,11 +3564,14 @@ function openTask(id) {
   drawerId = id;
   setUrl(view.name, id);
   logEl = makeConsole();
+  // Fold state starts fresh for each task: the output is open only while the task is running.
+  dOpen.clear();
+  if (task(id)?.status === 'running') dOpen.add('output');
   $('#drawer').classList.add('on');
   $('#scrim').classList.add('on');
   $('#drawer').setAttribute('aria-hidden', 'false');
+  openChat(id); // before the first draw, so the Ask AI row is already in the panel
   renderDrawer();
-  openChat(id);
   const poll = async () => {
     if (!drawerId) return;
     try {
@@ -2620,11 +3605,11 @@ function fixPrompt(t) {
 async function copyFixPrompt(t, btn) {
   try {
     await navigator.clipboard.writeText(fixPrompt(t));
-    btn.textContent = 'Copied!';
+    relabel(btn, 'Copied!');
   } catch {
-    btn.textContent = 'Copy failed';
+    relabel(btn, 'Copy failed');
   }
-  setTimeout(() => (btn.textContent = 'Copy prompt'), 1500);
+  setTimeout(() => relabel(btn, 'Copy prompt'), 1500);
 }
 
 const DEPLOY = { pending: 'Deploy waiting', running: 'Deploying', succeeded: 'Deployed', failed: 'Deploy failed', superseded: 'Deployed with a newer change' };
@@ -2641,19 +3626,62 @@ function deploySection(d) {
   ];
 }
 
+// Which folded parts of the task panel are open. Kept outside renderDrawer because the panel is rebuilt on every state update.
+const dOpen = new Set();
+/** A folded part of the task panel: a one-line summary that opens to the full detail. */
+function fold(key, title, meta, ...kids) {
+  return h('details', { class: 'dfold', open: dOpen.has(key) || null, ontoggle: (e) => (e.currentTarget.open ? dOpen.add(key) : dOpen.delete(key)) },
+    h('summary', null, h('span', { class: 'dfold-t' }, title), meta ? h('span', { class: 'dfold-m' }, meta) : null, h('span', { class: 'dfold-c', 'aria-hidden': 'true' }, ico('chevron', '', 12))),
+    h('div', { class: 'dfold-b' }, kids));
+}
+let menuWired = false;
 function renderDrawer() {
   const t = drawerId && task(drawerId);
   const el = $('#drawer');
   if (!t) return drawerId && closeDrawer();
+  if (!menuWired) {
+    menuWired = true;
+    // A click anywhere outside the "more" menu closes it.
+    document.addEventListener('click', (e) => { for (const m of document.querySelectorAll('.dmenu[open]')) if (!m.contains(e.target)) (m.open = false, dOpen.delete('menu')); });
+  }
+  const last = t.attempts.at(-1);
+  const base = S.repos?.find((r) => r.name === t.repo)?.defaultBranch || 'main';
+  const failedN = t.attempts.filter((a) => a.outcome && a.outcome !== 'delivered').length;
+
+  // Actions: the one or two that move this task forward stay in view, the rest sit in the ⋯ menu.
   const acts = [];
+  const menu = [];
   if (t.status === 'inbox') acts.push(h('button', { class: 'btn primary', onclick: () => act(`/api/tasks/${t.id}/approve`, {}, 'Approved') }, 'Approve'));
   if (t.status === 'blocked' || t.status === 'cancelled') acts.push(h('button', { class: 'btn primary', onclick: () => act(`/api/tasks/${t.id}/retry`, {}, 'Queued again') }, 'Retry'));
-  if (['inbox', 'queued', 'running', 'blocked'].includes(t.status)) acts.push(h('button', { class: 'btn danger', onclick: () => act(`/api/tasks/${t.id}/cancel`, {}, 'Cancelled') }, 'Cancel'));
-  const last = t.attempts.at(-1);
-  if (t.status === 'delivered' && !t.merged && last && (last.delivered === 'branch' || last.delivered === 'pr')) acts.push(h('button', { class: 'btn primary', title: 'Rebase on the newest default branch, run the checks again and merge', onclick: () => act(`/api/tasks/${t.id}/merge`, {}, 'Merging…') }, 'Merge to main'));
+  if (t.status === 'delivered' && !t.merged && last && (last.delivered === 'branch' || last.delivered === 'pr')) acts.push(h('button', { class: 'btn primary', title: 'Rebase on the newest default branch, run the checks again and merge', onclick: () => act(`/api/tasks/${t.id}/merge`, {}, 'Merging…') }, `Merge to ${base}`));
   if (t.merged && S.repos.find((r) => r.name === t.repo)?.deploy && !['pending', 'running'].includes(t.deploy?.state)) acts.push(h('button', { class: 'btn', onclick: () => act(`/api/tasks/${t.id}/deploy`, {}, 'Deploy queued') }, t.deploy ? 'Deploy again' : 'Deploy'));
+  const cancel = h('button', { class: 'btn danger', onclick: () => act(`/api/tasks/${t.id}/cancel`, {}, 'Cancelled') }, 'Cancel');
+  const canCancel = ['inbox', 'queued', 'running', 'blocked'].includes(t.status);
+  if (canCancel && t.status !== 'blocked') acts.push(cancel);
   if (S.hosted) acts.length = 0; // the read-only copy refuses every change, so offer none
-  acts.push(h('button', { class: 'btn', type: 'button', title: 'Copy a prompt that asks an agent to fix this issue', onclick: (e) => copyFixPrompt(t, e.currentTarget) }, 'Copy prompt'));
+  if (last?.prUrl) acts.push(h('a', { class: 'btn', href: last.prUrl, target: '_blank', rel: 'noreferrer', title: last.prUrl }, 'Open PR'));
+  const promptBtn = (cls) => h('button', { class: cls, type: 'button', title: 'Copy a prompt that asks an agent to fix this issue', onclick: (e) => copyFixPrompt(t, e.currentTarget) }, 'Copy prompt');
+  // Copy prompt is the way out of a stuck task, so it stays in view there; otherwise it moves into the menu.
+  if (['blocked', 'cancelled'].includes(t.status)) acts.push(promptBtn('btn'));
+  else menu.push(promptBtn('dmenu-i'));
+  menu.push(h('button', { class: 'dmenu-i', type: 'button', title: 'Copy the task id', onclick: async (e) => { const b = e.currentTarget; try { await navigator.clipboard.writeText(t.id); relabel(b, 'Copied!'); } catch { relabel(b, 'Copy failed'); } setTimeout(() => relabel(b, 'Copy task id'), 1500); } }, 'Copy task id'));
+  if (canCancel && t.status === 'blocked' && !S.hosted) menu.push(h('button', { class: 'dmenu-i danger', type: 'button', onclick: () => act(`/api/tasks/${t.id}/cancel`, {}, 'Cancelled') }, 'Cancel task'));
+  menu.push(h('div', { class: 'dmenu-m' }, h('span', { class: 'mono' }, t.id), ' · from ', t.source));
+  const more = h('details', { class: 'dmenu', open: dOpen.has('menu') || null, ontoggle: (e) => (e.currentTarget.open ? dOpen.add('menu') : dOpen.delete('menu')) },
+    h('summary', { class: 'btn icon', 'aria-label': 'More actions', title: 'More actions' }, ico('more', '', 16)),
+    h('div', { class: 'dmenu-p', onclick: (e) => { const d = e.currentTarget.parentNode; if (e.target.closest('.dmenu-i')) setTimeout(() => (d.open = false), 900); } }, menu));
+
+  // What happened, in a few lines: the note first, then the facts of the latest attempt.
+  const problem = last && last.outcome && last.outcome !== 'delivered' ? [last.reason || (last.detail || '').trim().split('\n').find((l) => l.trim())].filter(Boolean).map((s) => (s.length > 220 ? s.slice(0, 220) + '…' : s)) : [];
+  const facts = [];
+  if (t.merged) facts.push(['Merged', [`into ${t.merged.branch} · `, h('span', { class: 'mono' }, (t.merged.commit || '').slice(0, 7)), ' · ', when(t.merged.at)], 's-delivered']);
+  if (last?.prUrl) facts.push(['Pull request', [h('a', { href: last.prUrl, target: '_blank', rel: 'noreferrer' }, '#' + (last.prUrl.match(/\/pull\/(\d+)/)?.[1] || last.prUrl.split('/').pop())), ' ', copyBtn(() => last.prUrl)]]);
+  if (last?.files) facts.push(['Changes', [`${last.files} file${last.files > 1 ? 's' : ''}`, last.commit ? [' · ', h('span', { class: 'mono' }, last.commit.slice(0, 7))] : null]]);
+  if (last?.outcome === 'delivered' || last?.verified != null) facts.push(['Checks', last.verified != null ? (last.verified ? 'Passed' : 'Failed') : 'Not run: this repo has no checks', last.verified === true ? 's-delivered' : last.verified === false ? 's-blocked' : 'muted']);
+  if (problem.length) facts.push(['Error', problem.map((p, i) => h('div', { class: i ? 'mono sm' : '' }, p)), 's-blocked']);
+  if (last) facts.push(['Attempt', [`${last.n} of ${t.attempts.length} · ${engineName(last.engine)}`, last.endedAt ? [' · ', when(last.endedAt)] : null]]);
+  const summary = facts.length ? h('dl', { class: 'dfacts' }, facts.map(([k, v, c]) => [h('dt', null, k), h('dd', { class: c || null }, v)])) : null;
+
   const tl = t.attempts.map((a) => h('div', null,
     ico(a.outcome === 'delivered' ? 'delivered' : a.outcome ? 'blocked' : 'running', `${a.outcome === 'delivered' ? 's-delivered' : a.outcome ? 's-blocked' : 's-running spin'}`, 14),
     h('b', null, `Attempt ${a.n}`), ' · ', engineName(a.engine), ' · ', a.outcome || 'running', a.endedAt ? [' · ', when(a.endedAt)] : null,
@@ -2663,17 +3691,27 @@ function renderDrawer() {
     a.prUrl ? h('div', { class: 'meta' }, h('a', { href: a.prUrl, target: '_blank', rel: 'noreferrer' }, a.prUrl), copyBtn(() => a.prUrl)) : null,
     a.detail ? h('div', null, copyBtn(() => a.detail), h('pre', { class: 'log mono', style: 'max-height:160px;margin-top:6px' }, a.detail)) : null,
   ));
+  const noteCls = t.status === 'blocked' ? 's-blocked' : 'muted';
+  const note = t.status === 'blocked' && t.ask ? h('div', { class: 's-blocked dnote' }, h('b', null, askLine(t)), h('div', { class: 'muted' }, t.ask.why)) : t.note ? h('div', { class: noteCls + ' dnote' }, t.note) : null;
+
   el.replaceChildren(
-    h('div', { class: 'dh' }, h('div', { class: 'dtags' }, taskBadge(t), repoTag(t.repo), h('span', { class: 'label' }, t.source), h('span', { class: 'mono muted' }, t.id), copyBtn(() => t.id), h('span', { class: 'grow' }), h('button', { class: 'btn sm icon', onclick: closeDrawer, 'aria-label': 'Close' }, '✕')), h('div', { class: 'title', style: 'font-size:16px;margin-top:8px' }, t.title), last?.branch || t.status === 'running' ? h('div', { class: 'meta agent-m', style: 'margin-top:6px' }, branchChip(last?.branch || `autobots/${t.id}`), h('span', { class: 'muted' }, '→ ', S.repos?.find((r) => r.name === t.repo)?.defaultBranch || 'main')) : null, h('div', { class: 'dact' }, acts), t.phase && t.status === 'running' ? h('div', { class: 'shimmer' }) : null, t.phase ? h('div', { class: 'meta' }, t.phase) : null),
+    h('div', { class: 'dh' },
+      h('div', { class: 'dtags' }, taskBadge(t), repoTag(t.repo), h('span', { class: 'grow' }), h('button', { class: 'btn sm icon', onclick: closeDrawer, 'aria-label': 'Close' }, ico('close'))),
+      h('div', { class: 'title dtitle' }, t.title),
+      last?.branch || t.status === 'running' ? h('div', { class: 'meta agent-m', style: 'margin-top:6px' }, branchChip(last?.branch || `autobots/${t.id}`), h('span', { class: 'muted' }, '→ ', base)) : null,
+      h('div', { class: 'dact' }, acts, h('span', { class: 'grow' }), more),
+      t.phase && t.status === 'running' ? h('div', { class: 'shimmer' }) : null,
+      t.phase ? h('div', { class: 'meta' }, t.phase) : null),
     h('div', { class: 'db' },
-      t.status === 'blocked' && t.ask ? h('div', { class: 's-blocked dnote' }, h('b', null, askLine(t)), h('div', { class: 'muted' }, t.ask.why)) : t.note ? h('div', { class: (t.status === 'blocked' ? 's-blocked' : 'muted') + ' dnote' }, t.note) : null,
+      note,
+      summary,
       t.evidence?.length ? [h('h3', null, 'Screenshot'), t.evidence.map((f) => h('a', { href: `evidence/${f}`, target: '_blank' }, h('img', { class: 'shot', src: `evidence/${f}`, alt: 'Result screenshot' })))] : null,
-      t.merged ? h('div', { class: 's-delivered' }, `Merged to ${t.merged.branch} · ${t.merged.commit.slice(0, 7)} · `, when(t.merged.at)) : null,
       t.deploy ? deploySection(t.deploy) : null,
-      chatSection(),
-      h('h3', null, 'Request'), t.prompt ? h('div', { class: 'prompt' }, t.prompt) : h('div', { class: 'muted dempty' }, 'No request text was saved for this task.'),
-      t.attempts.length ? [h('h3', null, 'Attempts'), h('div', { class: 'tl' }, tl)] : [h('h3', null, 'Attempts'), h('div', { class: 'muted dempty' }, 'No attempts yet. Progress shows up here once work starts.')],
-      h('h3', null, 'Live output', copyBtn(() => logEl?.plain() || '')), logEl),
+      h('div', { class: 'dfolds' },
+        chatSection(),
+        fold('request', 'Request', t.prompt ? null : 'not saved', t.prompt ? h('div', { class: 'prompt' }, t.prompt) : h('div', { class: 'muted dempty' }, 'No request text was saved for this task.')),
+        fold('attempts', 'Attempts', t.attempts.length ? `${t.attempts.length}${failedN ? ` · ${failedN} failed` : ''}` : 'none yet', t.attempts.length ? h('div', { class: 'tl' }, tl) : h('div', { class: 'muted dempty' }, 'No attempts yet. Progress shows up here once work starts.')),
+        fold('output', 'Live output', logEl?.meta, h('div', { class: 'dfold-tools' }, copyBtn(() => logEl?.plain() || '')), logEl))),
   );
 }
 
@@ -2817,7 +3855,7 @@ function showConnHelp() {
 
   const paintCmd = () => {
     const c = cmds[pick];
-    const btn = h('button', { class: 'btn sm primary', type: 'button', onclick: async () => { btn.textContent = (await copyText(c.cmd)) ? 'Copied!' : 'Select and copy it'; setTimeout(() => (btn.textContent = 'Copy'), 1500); } }, 'Copy');
+    const btn = h('button', { class: 'btn sm primary', type: 'button', onclick: async () => { relabel(btn, (await copyText(c.cmd)) ? 'Copied!' : 'Select and copy it'); setTimeout(() => relabel(btn, 'Copy'), 1500); } }, 'Copy');
     fill(cmdBox, 
       cmds.length > 1 ? h('div', { class: 'ch-tabs', role: 'tablist' }, cmds.map((x, i) => h('button', { type: 'button', role: 'tab', class: 'chip', 'aria-selected': i === pick ? 'true' : 'false', onclick: () => { pick = i; paintCmd(); } }, x.label))) : null,
       h('div', { class: 'ch-cmd' }, h('code', { class: 'mono', title: 'Click to select' , onclick: (e) => getSelection().selectAllChildren(e.currentTarget) }, c.cmd), btn),
@@ -2847,14 +3885,14 @@ function showConnHelp() {
       barFill.style.width = `${probing ? 100 : ((RETRY_EVERY - next) / RETRY_EVERY) * 100}%`;
       retryBtn.hidden = pauseBtn.hidden = false;
       retryBtn.disabled = probing;
-      pauseBtn.textContent = paused ? 'Resume auto-retry' : 'Pause auto-retry';
+      relabel(pauseBtn, paused ? 'Resume auto-retry' : 'Pause auto-retry');
     }
     diagEl.hidden = ok || !last || last.ok;
     if (!diagEl.hidden) {
       fill(diagEl, h('b', null, 'Most likely: '), (DIAGNOSIS[last.kind] || DIAGNOSIS.down)(hst),
         last.kind === 'auth' ? [' ', h('button', { class: 'btn sm primary', type: 'button', onclick: () => (hst ? location.reload() : (d.close(), showLogin())) }, 'Sign in')] : null);
     }
-    triesEl.replaceChildren(...connTries.map((t) => h('li', { class: t.ok ? 's-delivered' : 's-blocked' }, h('span', { class: 'mono' }, new Date(t.at).toLocaleTimeString()), ' ', t.ok ? '✓ ' : '✕ ', t.msg, t.ok ? '' : h('span', { class: 'muted' }, ` (${t.ms} ms)`))));
+    triesEl.replaceChildren(...connTries.map((t) => h('li', { class: t.ok ? 's-delivered' : 's-blocked' }, h('span', { class: 'mono' }, new Date(t.at).toLocaleTimeString()), ' ', ico(t.ok ? 'check' : 'close', '', 14), ' ', t.msg, t.ok ? '' : h('span', { class: 'muted' }, ` (${t.ms} ms)`))));
     triesEl.parentElement.hidden = !connTries.length;
   };
 
@@ -2891,7 +3929,7 @@ function showConnHelp() {
   const li = (title, ...text) => h('li', null, h('b', null, title), ' ', ...text);
   const where = l?.name ? h('b', null, l.name) : 'your computer';
   d.replaceChildren(h('div', { class: 'ch' },
-    h('div', { class: 'ch-h' }, h('b', { style: 'font-size:16px' }, hst ? 'Connection to the hosted copy' : 'Connection to the runner'), h('span', { class: 'grow' }), h('button', { class: 'btn sm icon', type: 'button', onclick: () => d.close(), 'aria-label': 'Close' }, '✕')),
+    h('div', { class: 'ch-h' }, h('b', { style: 'font-size:16px' }, hst ? 'Connection to the hosted copy' : 'Connection to the runner'), h('span', { class: 'grow' }), h('button', { class: 'btn sm icon', type: 'button', onclick: () => d.close(), 'aria-label': 'Close' }, ico('close'))),
     h('div', { class: 'ch-card' }, statusEl, bar, h('div', { class: 'ch-acts' }, retryBtn, pauseBtn, h('button', { class: 'btn', type: 'button', title: 'Reload the whole page (F5)', onclick: () => location.reload() }, 'Reload page'))),
     diagEl,
     h('div', null, h('h3', { class: 'ch-t' }, hst ? ['Start autobots on ', where, ' again'] : 'Start autobots again'),
@@ -2915,9 +3953,152 @@ function showConnHelp() {
   retryBtn.focus();
 }
 
+// ───────── drafts ─────────
+// Text you are typing is copied to this browser as you type. The page is rebuilt whenever the runner pushes news
+// (and when the connection drops), which would otherwise empty the box; this puts it back, and it survives a reload.
+const DRAFTS_KEY = 'ab-drafts';
+const DRAFT_MAX_AGE = 7 * 86400000;
+const DRAFT_SKIP = /token|cookie|secret|password|key/i; // never copy anything that looks like a credential
+const draftStore = {
+  read() { try { return JSON.parse(localStorage.getItem(DRAFTS_KEY) || '{}'); } catch { return {}; } },
+  write(all) { try { Object.keys(all).length ? localStorage.setItem(DRAFTS_KEY, JSON.stringify(all)) : localStorage.removeItem(DRAFTS_KEY); } catch { /* storage full or blocked */ } },
+};
+const draftName = (el) => el.id || el.name || el.getAttribute('aria-label') || el.placeholder || el.tagName;
+/** A key that names the same box again after the page is rebuilt: where it is, what it is called, and which of its kind. */
+function draftKey(el) {
+  if (!el || !(el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && el.type === 'text')) || el.readOnly || el.closest('.cmd-q, dialog, [data-nodraft]')) return null;
+  const root = el.closest('#cmd') || el.closest('#view');
+  if (!root) return null;
+  const name = draftName(el);
+  if (DRAFT_SKIP.test(`${name} ${el.placeholder || ''}`)) return null;
+  const scope = root.id === 'cmd' ? 'cmd' : view.name === 'project' ? `project:${view.project || ''}` : view.name;
+  const same = [...root.querySelectorAll(el.tagName)].filter((x) => draftName(x) === name);
+  return `${scope}|${name}|${same.indexOf(el)}`;
+}
+function saveDraft(el) {
+  const k = draftKey(el);
+  if (!k) return;
+  const all = draftStore.read();
+  if (el.value.trim()) all[k] = { v: el.value, t: Date.now() };
+  else delete all[k];
+  draftStore.write(all);
+}
+/** Call after you clear a box on purpose (sent, queued), so the old text does not come back. */
+function forgetDraft(el) {
+  const k = draftKey(el);
+  if (!k) return;
+  const all = draftStore.read();
+  if (k in all) (delete all[k], draftStore.write(all));
+}
+/** Put saved text back into any matching box in `root` that is empty. */
+function restoreDrafts(root) {
+  if (!root) return;
+  const all = draftStore.read();
+  if (!Object.keys(all).length) return;
+  for (const el of root.querySelectorAll('textarea, input[type=text]')) {
+    const d = all[draftKey(el)];
+    if (d && !el.value) { el.value = d.v; el.dispatchEvent(new Event('input', { bubbles: true })); }
+  }
+}
+/** Every non-empty saved draft, newest first, for the lost-connection screen. */
+function savedDrafts() {
+  const all = draftStore.read();
+  const old = Object.keys(all).filter((k) => !(Date.now() - all[k].t < DRAFT_MAX_AGE));
+  if (old.length) (old.forEach((k) => delete all[k]), draftStore.write(all));
+  return Object.entries(all).filter(([, d]) => d.v?.trim()).sort((a, b) => b[1].t - a[1].t).map(([k, d]) => ({ label: k.startsWith('cmd|goal') ? 'Your prompt' : k.split('|')[1], text: d.v }));
+}
+document.addEventListener('input', (e) => saveDraft(e.target));
+
+// ───────── lost connection ─────────
+// A full-screen, blurred notice instead of a thin banner: nothing on the page is live, so nothing should look usable.
+// It is a modal dialog, so it also sits above any other open dialog and keeps the keyboard out of the page behind it.
+const LOST_GRACE_MS = 3000; // a blip shorter than this never shows it
+let lostEl = null; // { d, status, since } while shown
+let lostTimer = null;
+let lostGrace = null;
+let lostNext = RETRY_EVERY;
+let lostBusy = false;
+let lostHidden = null; // the outage (its start time) the user chose to hide this screen for
+
+function syncLost() {
+  clearTimeout(lostGrace);
+  const since = lostAt ?? pageStart;
+  if (live || !S) return closeLost();
+  if (lostHidden === since) return closeLost(true);
+  const wait = LOST_GRACE_MS - (Date.now() - since);
+  if (wait > 0 && !lostEl) return void (lostGrace = setTimeout(syncLost, wait));
+  if (!lostEl) openLost(since);
+}
+function closeLost(quiet) {
+  clearInterval(lostTimer);
+  lostTimer = null;
+  if (!lostEl) return;
+  const { d } = lostEl;
+  lostEl = null;
+  d.close();
+  d.remove();
+  if (!quiet && live) toast('Reconnected. Everything is live again.');
+}
+async function retryLost() {
+  if (lostBusy || !lostEl) return;
+  lostBusy = true;
+  paintLost();
+  const t = await retryConnection(); // on success this re-renders, which closes the screen
+  lostBusy = false;
+  lostNext = RETRY_EVERY;
+  paintLost();
+  return t;
+}
+function paintLost() {
+  if (!lostEl) return;
+  const last = connTries[0];
+  const hst = hosted || !!S?.hosted;
+  fill(lostEl.status,
+    h('div', null, lostBusy ? [spinner(12, 'Trying'), ` Trying to reach ${hst ? 'the hosted copy' : 'the runner'}…`] : ['Retrying automatically in ', h('b', null, `${lostNext}s`), '…']),
+    last && !last.ok ? h('div', { class: 'muted sm' }, `Last try ${new Date(last.at).toLocaleTimeString()}: ${last.msg}.`) : null);
+  lostEl.retry.disabled = lostBusy;
+}
+function openLost(since) {
+  const hst = hosted || !!S?.hosted;
+  const target = hst ? 'the hosted copy' : 'the runner';
+  const d = h('dialog', { class: 'lost', 'aria-label': `Lost connection to ${target}` });
+  d.addEventListener('cancel', (e) => e.preventDefault()); // Escape must not dismiss it
+  const status = h('div', { class: 'lost-status', role: 'status', 'aria-live': 'polite' });
+  const retry = h('button', { class: 'btn primary', type: 'button', title: 'Try to reach it right now', onclick: () => { retryLost().then((t) => t && !t.ok && toast(`Still no connection: ${t.msg}`, true)); } }, 'Retry now');
+  const drafts = savedDrafts();
+  d.append(h('div', { class: 'lost-card' },
+    h('div', { class: 'lost-h' }, h('span', { class: 'lost-ico', 'aria-hidden': 'true' }, ico('bolt', '', 20)), h('h2', null, lastOkAt ? `Lost connection to ${target}` : `Cannot reach ${target}`)),
+    h('p', { class: 'muted' }, lastOkAt ? ['The last update came ', when(lastOkAt), '. '] : ['Nothing has connected since this page opened ', when(since), '. '], hst ? 'This copy updates again once autobots is back on that computer.' : 'The page will catch up by itself when it is back.'),
+    status,
+    h('div', { class: 'lost-acts' }, retry,
+      h('button', { class: 'btn', type: 'button', onclick: showConnHelp, title: 'Possible causes, the restart command, and the tries so far' }, 'Why? How to fix'),
+      h('button', { class: 'btn', type: 'button', title: 'Reload the whole page. Text you were typing is kept.', onclick: () => location.reload() }, 'Reload page')),
+    h('div', { class: 'lost-keep' },
+      h('div', null, h('b', null, ico('check'), 'Nothing you typed is lost.'), ' ', 'Text in boxes is kept on this device and comes back after a reload or restart.'),
+      drafts.length ? h('div', { class: 'lost-drafts' }, drafts.slice(0, 4).map((x) => h('div', { class: 'lost-draft' }, h('span', { class: 'lost-dl muted sm' }, x.label), h('span', { class: 'lost-dt' }, x.text.length > 120 ? x.text.slice(0, 120) + '…' : x.text), copyBtn(() => x.text)))) : null),
+    h('button', { class: 'lost-hide', type: 'button', onclick: () => { lostHidden = since; closeLost(true); } }, 'Hide this and look at the page anyway')));
+  document.body.append(d);
+  lostEl = { d, status, retry };
+  lostNext = RETRY_EVERY;
+  d.showModal();
+  paintLost();
+  retry.focus();
+  clearInterval(lostTimer);
+  lostTimer = setInterval(() => {
+    if (!lostEl) return;
+    if (live) return syncLost();
+    if (!lostBusy && --lostNext <= 0) return void retryLost();
+    paintLost();
+  }, 1000);
+}
+
 // ───────── shell ─────────
 const view ={ name: 'home' };
-const TABS = [['home', 'Overview'], ['team', 'Agents'], ['tasks', 'Tasks'], ['projects', 'Projects'], ['branches', 'Branches'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['stats', 'Stats'], ['computers', 'Computers'], ['activity', 'Activity'], ['settings', 'Settings']];
+const TABS = [['home', 'Overview'], ['team', 'Agents'], ['tasks', 'Tasks'], ['projects', 'Projects'], ['branches', 'Branches'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['stats', 'Stats'], ['computers', 'Computers'], ['activity', 'Activity'], ['onboarding', 'Setup'], ['settings', 'Settings']];
+/** Once setup is finished (or on the read-only copy, which has none) the Setup tab goes away; Settings links to it instead. */
+const setupHidden = () => !S.onboarding || S.onboarding.done;
+/** The tabs to list in the sidebar, the More sheet and the Go to menu. The Setup page itself stays reachable at #onboarding. */
+const navTabs = () => TABS.filter(([k]) => k !== 'onboarding' || !setupHidden());
 // Themes. 'system' follows the OS; 'dark'/'light' are built in; the rest are custom (CSS in app.css).
 const THEMES = [
   { id: 'system', name: 'Match my computer', note: 'Light or dark, whichever your system uses' },
@@ -2946,11 +4127,19 @@ function settingsView() {
     return h('button', { type: 'button', class: 'theme-opt', 'aria-pressed': cur === t.id ? 'true' : 'false', title: t.note, onclick: () => applyTheme(t.id) },
       sw, h('b', null, t.name), h('span', { class: 'muted sm' }, t.note));
   }));
+  const ob = S.onboarding;
   return h('div', null,
     h('h2', null, 'Settings'),
     h('h3', null, 'Theme'),
     h('p', { class: 'muted sm' }, 'Pick a look. It is saved in this browser only.'),
-    grid);
+    grid,
+    ob && !S.hosted ? [
+      h('h3', null, 'Setup'),
+      h('p', { class: 'muted sm' }, ob.done ? 'Setup is finished. Come back to change your project folders, sign in an engine or add API keys.' : 'Setup is not finished yet.'),
+      h('div', { class: 'box' }, ob.steps.map((s) => h('div', { class: 'row', style: 'padding:8px 16px;align-items:center;flex-wrap:wrap;row-gap:2px' },
+        h('span', { class: `dot ${SU_DOT[s.status]}`, style: 'margin-top:0' }), h('b', { style: 'min-width:110px' }, s.label), h('span', { class: 'meta', style: 'margin:0;flex:1 1 220px;min-width:0;overflow-wrap:anywhere' }, s.detail)))),
+      h('div', { style: 'margin-top:10px' }, h('a', { class: 'btn', href: '#onboarding' }, ob.done ? 'Open setup' : 'Continue setup')),
+    ] : null);
 }
 // Inline SVG icons for the header tabs (static strings, stroke uses currentColor).
 const TAB_ICONS = {
@@ -2968,45 +4157,322 @@ const TAB_ICONS = {
   providers: '<path d="M6 2v3M10 2v3M4 5h8v2.5a4 4 0 0 1-8 0zM8 11.5V14"/>',
   computers: '<rect x="2" y="2.5" width="12" height="8.5" rx="1.5"/><path d="M6 14h4M8 11v3"/>',
   activity: '<path d="M1.5 8h3l2-4.5 3 9 2-4.5h3"/>',
+  onboarding: '<path d="M2.5 4.2l1.2 1.2 2-2.2M2.5 9.2l1.2 1.2 2-2.2M8 4.5h5.5M8 9.5h5.5M2.5 13h11"/>',
   settings: '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.3 3.3l1.4 1.4M11.3 11.3l1.4 1.4M3.3 12.7l1.4-1.4M11.3 4.7l1.4-1.4"/>',
 };
 const tabIcon = (k) => {
   const s = document.createElement('span');
   s.className = 'ico';
   s.setAttribute('aria-hidden', 'true');
-  s.innerHTML = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${TAB_ICONS[k]}</svg>`;
+  for (const [n, d] of Object.entries(TAB_ICONS)) ICONS[n] ??= d;
+  s.append(ico(k, '', 16));
   return s;
 };
-const VIEWS = { home: homeView, team: teamView, project: projectView, tasks: tasksView, projects: projectsView, branches: branchesView, ideas: ideasView, providers: providersView, stats: statsView, computers: computersView, activity: activityView, settings: settingsView };
+// ───────── first-run setup ─────────
+// The Setup tab: pick the folders that hold your git projects (with a scan of this computer), get the engines
+// signed in, and add API keys. Everything the user types or finds lives in SU, so the page can be rebuilt
+// by a state push without losing a half-typed key or a finished scan.
+const SU = { scan: null, scanId: 0, picked: new Set(), preselected: 0, path: '', keys: {}, busy: new Set(), results: {}, allKeys: false, timer: 0 };
+const SU_DOT = { ok: 'ok', warn: 'unchecked', todo: 'error' };
+
+function suRepaint() { if (view.name === 'onboarding') render(true); }
+
+function suPoll() {
+  clearTimeout(SU.timer);
+  if (!SU.scanId) return;
+  api(`/api/onboarding/scan?id=${SU.scanId}`).then(({ scan }) => {
+    if (!scan) return;
+    SU.scan = scan;
+    if (scan.state !== 'running' && SU.preselected !== scan.id) {
+      // First look at a finished scan: tick the folders that hold the most projects, so one click is enough.
+      SU.preselected = scan.id;
+      SU.picked = new Set(scan.suggestions.filter((s) => s.count >= 2).slice(0, 5).map((s) => s.dir));
+      if (!SU.picked.size && scan.suggestions[0]) SU.picked.add(scan.suggestions[0].dir);
+    }
+    suRepaint();
+    if (scan.state === 'running') SU.timer = setTimeout(suPoll, 700);
+  }).catch(() => { SU.timer = setTimeout(suPoll, 2000); });
+}
+async function suScan(mode, path = '') {
+  try {
+    const { id } = await api('/api/onboarding/scan', { mode, path });
+    SU.scanId = id;
+    SU.scan = { id, mode, state: 'running', dirs: 0, repos: [], suggestions: [], truncated: false, from: [] };
+    SU.picked = new Set();
+    suRepaint();
+    suPoll();
+  } catch (e) { toast(e.message, true); }
+}
+async function suSaveRoots(roots, msg) {
+  try {
+    const r = await api('/api/onboarding/roots', { roots });
+    toast(msg || `Saved. ${r.repos} project${r.repos === 1 ? '' : 's'} found.`);
+    SU.picked = new Set();
+  } catch (e) { toast(e.message, true); }
+  suRepaint();
+}
+async function suSaveKey(p, name) {
+  const k = `${p.id}:${name}`;
+  const value = (SU.keys[k] || '').trim();
+  if (!value) return toast(`Paste the ${name} first`, true);
+  SU.busy.add(p.id);
+  suRepaint();
+  try {
+    const r = await api(`/api/providers/${p.id}/key`, { var: name, value });
+    delete SU.keys[k];
+    const hl = r.health;
+    SU.results[p.id] = hl?.status === 'ok' ? { ok: true, text: `works, ${hl.latencyMs} ms` } : r.missing?.length ? { ok: true, text: `saved; still needs ${r.missing.join(', ')}` } : { ok: false, text: hl?.lastError?.message || hl?.status || 'no answer' };
+    if (hl?.status === 'ok') toast(`${p.name} works`);
+    else if (!r.missing?.length) toast(`${p.name}: saved, but the test failed (${SU.results[p.id].text})`, true);
+  } catch (e) { toast(e.message, true); }
+  SU.busy.delete(p.id);
+  suRepaint();
+}
+
+function suCard(step, title, ...kids) {
+  return h('div', { class: 'box', 'data-step': step?.id || null },
+    h('div', { class: 'box-h' }, step ? h('span', { class: `dot ${SU_DOT[step.status]}`, style: 'margin-top:0', title: step.status === 'ok' ? 'Done' : step.status === 'warn' ? 'Optional' : 'To do' }) : null, h('span', { class: 'grow' }, title), step ? h('span', { class: `pill ${step.status === 'ok' ? 'ok' : step.status === 'todo' ? 'bad' : 'warn'}` }, step.status === 'ok' ? 'Done' : step.status === 'todo' ? 'To do' : 'Optional') : null),
+    h('div', { class: 'stack', style: 'padding:12px 16px' }, ...kids));
+}
+
+function suFolders(ob) {
+  const sc = SU.scan;
+  const roots = ob.roots;
+  const current = h('div', { class: 'stack' }, roots.map((d) => h('div', { class: 'row', style: 'align-items:center;border:0;padding:0' },
+    h('span', { class: 'mono grow', style: 'overflow-wrap:anywhere' }, d),
+    h('button', { class: 'btn sm', type: 'button', disabled: roots.length < 2 || null, title: roots.length < 2 ? 'Keep at least one folder' : 'Stop looking for projects here', onclick: () => suSaveRoots(roots.filter((x) => x !== d), 'Folder removed') }, 'Remove'))));
+  const path = h('input', { type: 'text', placeholder: 'C:\\Users\\you\\code', 'aria-label': 'Folder path', value: SU.path, style: 'flex:1;min-width:180px', oninput: (e) => { SU.path = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') suScan('folder', SU.path); } });
+  const scanning = sc?.state === 'running';
+  const sug = sc?.suggestions || [];
+  const pickedList = [...SU.picked];
+  const results = !sc ? null : h('div', { class: 'stack', 'aria-live': 'polite' },
+    h('div', { class: 'meta' }, scanning ? [spinner(13, 'Scanning'), ` Looking… ${sc.repos.length} project${sc.repos.length === 1 ? '' : 's'} so far in ${sc.dirs} folders`] : `Found ${sc.repos.length} project${sc.repos.length === 1 ? '' : 's'} in ${sc.dirs} folders${sc.truncated ? ' (stopped at the time limit; scan a smaller folder for the rest)' : ''}.`),
+    sug.length ? h('div', { class: 'box' }, sug.slice(0, 40).map((s) => {
+      const id = `su-${btoa(unescape(encodeURIComponent(s.dir))).replace(/\W/g, '').slice(0, 24)}`;
+      const known = roots.includes(s.dir);
+      return h('label', { class: 'row', for: id, style: 'padding:8px 12px;align-items:center;font-weight:400;display:flex;gap:10px' },
+        h('input', { id, type: 'checkbox', style: 'width:auto', checked: known || SU.picked.has(s.dir) || null, disabled: known || null, onchange: (e) => { if (e.target.checked) SU.picked.add(s.dir); else SU.picked.delete(s.dir); suRepaint(); } }),
+        h('div', { class: 'grow' }, h('div', { class: 'mono', style: 'overflow-wrap:anywhere' }, s.dir), h('div', { class: 'meta' }, `${s.count} project${s.count === 1 ? '' : 's'}: ${s.sample.join(', ')}${s.count > s.sample.length ? ', …' : ''}`)),
+        known ? h('span', { class: 'pill ok' }, 'In use') : null);
+    })) : (scanning ? null : h('div', { class: 'meta' }, 'No git projects found there. Try another folder, or scan the whole computer.')),
+    pickedList.length ? h('div', null, h('button', { class: 'btn primary', type: 'button', onclick: () => suSaveRoots([...new Set([...roots, ...pickedList])]) }, `Add ${pickedList.length} folder${pickedList.length === 1 ? '' : 's'}`), ' ',
+      h('button', { class: 'btn', type: 'button', title: 'Use only the ticked folders and stop looking in the current ones', onclick: () => suSaveRoots(pickedList) }, 'Use only these')) : null);
+  return [
+    h('div', { class: 'meta' }, 'Autobots works on the git projects inside these folders (each project is a folder that has a .git inside, up to two levels down).'),
+    current,
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' },
+      h('button', { class: 'btn primary', type: 'button', disabled: scanning || null, onclick: () => suScan('common') }, 'Scan this computer for git projects'),
+      h('button', { class: 'btn', type: 'button', disabled: scanning || null, title: 'Walks every drive: can take a few minutes', onclick: () => suScan('drive') }, 'Scan every drive (slow)'),
+      scanning ? h('button', { class: 'btn', type: 'button', onclick: () => api('/api/onboarding/scan/cancel', {}).then(suPoll) }, 'Stop') : null),
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' }, path,
+      h('button', { class: 'btn', type: 'button', disabled: scanning || !SU.path.trim() || null, onclick: () => suScan('folder', SU.path) }, 'Scan this folder'),
+      h('button', { class: 'btn', type: 'button', disabled: !SU.path.trim() || null, title: 'Add it as a project folder without scanning', onclick: () => suSaveRoots([...new Set([...roots, SU.path.trim()])]).then(() => { SU.path = ''; suRepaint(); }) }, 'Add this folder')),
+    results,
+  ];
+}
+
+function suEngines() {
+  const claude = S.engines.find((e) => e.name === 'claude');
+  return [
+    h('div', { class: 'meta' }, 'Engines are the tools that write the code. One ready engine is enough to start. Install one, then sign in to it in a terminal (Claude Code: run claude; Codex: run codex login; Antigravity: run agy once).'),
+    S.engines.map((e) => h('div', { class: 'row', style: 'align-items:center;border:0;padding:0' }, engineHead(e))),
+    claude && !claude.ready && !claude.installable ? h('div', { class: 'meta' }, 'Not installed? Run setup.bat (Windows) or npm i -g @anthropic-ai/claude-code, then reload this page.') : null,
+    h('div', { class: 'meta' }, 'Subscription accounts (optional): link Claude or ChatGPT so the dashboard shows how much of the plan is used, and can pause an engine at a spend cap.'),
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center' },
+      h('button', { class: 'btn', type: 'button', onclick: () => addAccount('claude') }, 'Sign in to Claude'),
+      h('button', { class: 'btn', type: 'button', onclick: () => addAccount('codex') }, 'Sign in to ChatGPT (Codex)'),
+      (S.accounts || []).length ? h('span', { class: 'muted sm' }, `Linked: ${S.accounts.map((a) => a.label).slice(0, 4).join(', ')}`) : null),
+  ];
+}
+
+function suKeys() {
+  const need = S.providers.filter((p) => p.health.status === 'no-key');
+  const have = S.providers.filter((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled');
+  const shown = SU.allKeys ? need : need.slice(0, 5);
+  const row = (p) => {
+    const res = SU.results[p.id];
+    const busy = SU.busy.has(p.id);
+    return h('div', { class: 'box', 'data-provider': p.id }, h('div', { class: 'stack', style: 'padding:10px 14px' },
+      h('div', { class: 'row', style: 'align-items:center;border:0;padding:0' }, h('b', { class: 'grow' }, p.name), p.limits ? h('span', { class: 'muted sm' }, p.limits) : null,
+        p.signup ? h('a', { class: 'btn sm', href: p.signup, target: '_blank', rel: 'noopener noreferrer' }, 'Get a key') : null),
+      p.missing.map((v) => h('form', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center', onsubmit: (e) => { e.preventDefault(); suSaveKey(p, v); } },
+        h('span', { class: 'mono muted sm', style: 'min-width:120px' }, v),
+        h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', 'data-nodraft': '', placeholder: 'paste it here', 'aria-label': `${p.name} ${v}`, value: SU.keys[`${p.id}:${v}`] || '', style: 'flex:1;min-width:160px', oninput: (e) => { SU.keys[`${p.id}:${v}`] = e.target.value; } }),
+        h('button', { class: 'btn sm primary', type: 'submit', disabled: busy || null }, busy ? 'Testing…' : 'Save and test'))),
+      res ? h('div', { class: `meta ${res.ok ? 's-ok' : 's-failed'}`, role: 'status' }, `${p.name}: ${res.text}`) : null));
+  };
+  return [
+    h('div', { class: 'meta' }, 'A key lets autobots plan work and answer questions through that provider. Several have a free tier. Keys are saved only in data/keys.json on this computer, and tested right away.'),
+    have.length ? h('div', { class: 'meta' }, h('b', { class: 's-ok' }, 'With a key: '), have.map((p) => p.name).join(', ')) : null,
+    shown.map(row),
+    need.length > 5 ? h('div', null, h('button', { class: 'btn sm', type: 'button', onclick: () => { SU.allKeys = !SU.allKeys; suRepaint(); } }, SU.allKeys ? 'Show fewer providers' : `Show all ${need.length} providers`)) : null,
+    !need.length ? h('div', { class: 'meta' }, 'Every provider already has its key.') : null,
+  ];
+}
+
+function setupView() {
+  const ob = S.onboarding;
+  if (!ob) return h('div', { class: 'box' }, h('div', { class: 'empty' }, 'Setup is not available on this copy.'));
+  const by = Object.fromEntries(ob.steps.map((s) => [s.id, s]));
+  const todo = ob.steps.filter((s) => s.status === 'todo').length;
+  return h('div', { class: 'stack' },
+    h('h2', null, 'Setup'),
+    h('p', { class: 'muted sm' }, ob.done ? 'Setup was finished. You can come back here any time to change folders or add keys.' : 'Three things get autobots working: where your projects are, a coding engine, and optionally API keys. Nothing here is permanent.'),
+    h('div', { class: 'box' }, ob.steps.map((s) => h('div', { class: 'row', style: 'padding:8px 16px;align-items:center;flex-wrap:wrap;row-gap:2px' },
+      h('span', { class: `dot ${SU_DOT[s.status]}`, style: 'margin-top:0' }), h('b', { style: 'min-width:110px' }, s.label), h('span', { class: 'meta', style: 'margin:0;flex:1 1 220px;min-width:0;overflow-wrap:anywhere' }, s.detail)))),
+    suCard(by.folders, '1. Your project folders', ...suFolders(ob)),
+    suCard(by.engines, '2. Engines and accounts', ...suEngines()),
+    suCard(by.providers, '3. API keys', ...suKeys()),
+    h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap' },
+      h('button', { class: 'btn primary', type: 'button', onclick: async () => { try { if (!ob.done) { await api('/api/onboarding/done', {}); toast('Setup finished. You can find it again in Settings.'); } location.hash = ob.done ? '#settings' : '#home'; } catch (e) { toast(e.message, true); } } }, ob.done ? 'Back to settings' : todo ? 'Skip for now' : 'Finish setup'),
+      h('span', { class: 'muted sm' }, 'Prefer the terminal? Run "npm run onboard".')));
+}
+
+const VIEWS = { home: homeView, team: teamView, project: projectView, tasks: tasksView, projects: projectsView, branches: branchesView, ideas: ideasView, providers: providersView, stats: statsView, computers: computersView, activity: activityView, onboarding: setupView, settings: settingsView };
 let lastSig = '';
 let cmdBuilt = false;
 
+// The top box. It works on ONE project (chosen in the box, never "all" unless you pick it): queue work for it, or ask about it.
+// Queued work may come back with a few questions from the AI first. "All projects" plans a goal across every repo.
+const CMD = { repo: '', mode: 'work', sig: '', set: null, paint: null };
+const CMD_ALL = '*';
 function buildCmd() {
   if (cmdBuilt) return;
   cmdBuilt = true;
-  const ta = h('textarea', { id: 'goal', rows: 2, placeholder: 'Tell the bots what to do across all your projects… e.g. "Ensure all projects have a version defined like V1.0.0"', 'aria-label': 'Describe a goal' });
-  const btn = h('button', { class: 'btn primary', type: 'submit' }, 'Plan it');
+  try {
+    CMD.repo = localStorage.getItem('ab-cmd-repo') || '';
+    CMD.mode = localStorage.getItem('ab-cmd-mode') === 'ask' ? 'ask' : 'work';
+  } catch { /* ignore */ }
+  const scope = h('select', { id: 'cmd-scope', 'aria-label': 'Which project is this for?' });
+  const seg = h('div', { class: 'ask-seg', role: 'group', 'aria-label': 'What to do' });
+  const ta = h('textarea', { id: 'goal', rows: 2, 'aria-label': 'Describe what you want' });
+  const btn = h('button', { class: 'btn primary', type: 'submit' });
+  const qbox = h('div', { class: 'cmd-q', hidden: true });
+  const chipsEl = h('div', { class: 'chips' });
   const fit = () => ((ta.style.height = 'auto'), (ta.style.height = Math.min(180, ta.scrollHeight) + 'px'));
-  ta.addEventListener('input', fit);
+  const clear = () => ((ta.value = ''), forgetDraft(ta)); // sent on purpose: the saved copy must not come back
+  const all = () => CMD.repo === CMD_ALL;
+  let pending = null; // questions the AI asked: { repo, text, qs }
+
+  const paint = () => {
+    const repos = (S?.repos || []).map((r) => r.name);
+    if (CMD.repo && CMD.repo !== CMD_ALL && S && !repos.includes(CMD.repo)) CMD.repo = '';
+    if (CMD.repo === CMD_ALL && !pending && !CMD.keepAll) CMD.repo = ''; // "all projects" is never the starting point
+    const sig = repos.join('|');
+    if (sig !== CMD.sig) {
+      CMD.sig = sig;
+      scope.replaceChildren(h('option', { value: '', disabled: true }, 'Choose a project…'), ...repos.map((n) => h('option', { value: n }, n)), h('option', { value: CMD_ALL }, 'All projects (plan across every repo)'));
+    }
+    scope.value = CMD.repo;
+    seg.replaceChildren(...[['work', 'Queue work'], ['ask', 'Ask']].map(([k, label]) => h('button', { type: 'button', 'aria-pressed': CMD.mode === k ? 'true' : 'false', onclick: () => { CMD.mode = k; try { localStorage.setItem('ab-cmd-mode', k); } catch { /* ignore */ } pending = null; paint(); ta.focus(); } }, label)));
+    seg.hidden = all() || !CMD.repo;
+    const name = CMD.repo && !all() ? CMD.repo : '';
+    ta.placeholder = !CMD.repo ? 'Choose a project first, then tell the bots what to do or ask a question.' : all() ? 'Tell the bots what to do across all your projects… e.g. "Ensure all projects have a version defined like V1.0.0"' : CMD.mode === 'ask' ? `Ask about ${name}… e.g. "How does login work here?"` : `What should the bots do in ${name}?`;
+    btn.textContent = all() ? 'Plan it' : CMD.mode === 'ask' ? 'Ask' : 'Queue it';
+    ta.disabled = btn.disabled = !CMD.repo;
+    chipsEl.hidden = !all();
+    qbox.hidden = !pending;
+    if (pending) drawQuestions();
+  };
+  CMD.set = (repo) => {
+    if (!repo || repo === CMD.repo) return;
+    CMD.repo = repo;
+    pending = null;
+    paint();
+  };
+  CMD.paint = paint;
+  // Picking "All projects" is a deliberate choice for this visit only; it is not remembered.
+  scope.onchange = () => {
+    CMD.repo = scope.value;
+    CMD.keepAll = CMD.repo === CMD_ALL;
+    pending = null;
+    try { if (CMD.repo !== CMD_ALL) localStorage.setItem('ab-cmd-repo', CMD.repo); } catch { /* ignore */ }
+    paint();
+    ta.focus();
+  };
+
+  const queued = (r) => toast(`Queued: ${r.title}`, false, { label: 'Open', run: () => openTask(r.id) });
+  function drawQuestions() {
+    const inputs = pending.qs.map((q) => h('label', { class: 'cmd-qi' }, h('span', null, q), h('input', { type: 'text', placeholder: 'Your answer' })));
+    const go = async (skip) => {
+      const answers = pending.qs.map((q, i) => ({ q, a: inputs[i].querySelector('input').value.trim() })).filter((x) => x.a);
+      qbox.querySelectorAll('button').forEach((b) => (b.disabled = true));
+      try {
+        const r = await api('/api/intake', { repo: pending.repo, text: pending.text, answers, skip });
+        pending = null;
+        clear();
+        fit();
+        paint();
+        queued(r);
+      } catch (x) {
+        toast(x.message, true);
+        qbox.querySelectorAll('button').forEach((b) => (b.disabled = false));
+      }
+    };
+    qbox.replaceChildren(
+      h('div', { class: 'cmd-qh' }, h('b', { class: 'ico-l' }, ico('sparkle'), `A few questions before this is queued for ${pending.repo}`), h('span', { class: 'muted sm' }, 'Answer what you can; blank ones are skipped.')),
+      ...inputs,
+      h('div', { class: 'cmd-qa' },
+        h('button', { type: 'button', class: 'btn primary sm', onclick: () => go(false) }, 'Send answers & queue'),
+        h('button', { type: 'button', class: 'btn sm', title: 'Queue exactly what you wrote, without the questions', onclick: () => go(true) }, 'Skip, queue as written'),
+        h('button', { type: 'button', class: 'btn sm', onclick: () => { pending = null; paint(); ta.focus(); } }, 'Cancel')));
+    qbox.querySelectorAll('input').forEach((i) => i.addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), go(false))));
+  }
+
   const submit = async (e) => {
     e?.preventDefault();
     const text = ta.value.trim();
-    if (!text) return;
+    if (!text || !CMD.repo || pending) return;
     btn.disabled = true;
     try {
-      await api('/api/goals', { text });
-      ta.value = '';
+      if (all()) {
+        await api('/api/goals', { text });
+        toast('Planning across your repos…');
+        clear();
+      } else if (CMD.mode === 'ask') {
+        clear();
+        askToggle(true);
+        askSend(`About the "${CMD.repo}" project: ${text}`);
+      } else {
+        btn.textContent = `Reading ${CMD.repo}…`;
+        const r = await api('/api/intake', { repo: CMD.repo, text });
+        if (r.questions) pending = { repo: CMD.repo, text, qs: r.questions };
+        else (clear(), queued(r));
+      }
       fit();
-      toast('Planning across your repos…');
     } catch (x) {
       toast(x.message, true);
     } finally {
-      btn.disabled = false;
+      paint();
     }
   };
+  ta.addEventListener('input', fit);
   ta.addEventListener('keydown', (e) => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), submit()));
-  const chips = ['Ensure all projects have a version defined like V1.0.0', 'Add a README to every repo that lacks one', 'Add a LICENSE file where missing', 'Fix any failing CI'].map((c) => h('button', { type: 'button', class: 'chip', onclick: () => ((ta.value = c), fit(), ta.focus()) }, c));
-  $('#cmd').replaceChildren(h('form', { onsubmit: submit }, h('div', { class: 'grow' }, ta), btn), h('div', { class: 'chips' }, chips));
+  for (const c of ['Ensure all projects have a version defined like V1.0.0', 'Add a README to every repo that lacks one', 'Add a LICENSE file where missing', 'Fix any failing CI']) chipsEl.append(h('button', { type: 'button', class: 'chip', onclick: () => ((ta.value = c), fit(), ta.focus()) }, c));
+  $('#cmd').replaceChildren(h('div', { class: 'cmd-top' }, scope, seg), h('form', { onsubmit: submit }, h('div', { class: 'grow' }, ta), btn), qbox, chipsEl);
+  paint();
+}
+
+// The sidebar sticks just under the header, so tell the CSS how tall the header is right now.
+function sizeHeader() {
+  const hh = $('.hdr')?.offsetHeight;
+  if (hh) document.documentElement.style.setProperty('--hdr-h', `${hh}px`);
+}
+addEventListener('resize', sizeHeader);
+
+// Show or hide the sidebar (desktop); the choice is remembered on this device.
+function initSidebar() {
+  const btn = $('#sidebtn');
+  const set = (off) => {
+    document.body.classList.toggle('side-off', off);
+    btn.setAttribute('aria-expanded', String(!off));
+    try { localStorage.setItem('ab-side-off', off ? '1' : '0'); } catch { /* ignore */ }
+  };
+  let off = false;
+  try { off = localStorage.getItem('ab-side-off') === '1'; } catch { /* ignore */ }
+  document.body.classList.toggle('side-off', off);
+  btn.setAttribute('aria-expanded', String(!off));
+  btn.onclick = () => set(!document.body.classList.contains('side-off'));
 }
 
 function render(force) {
@@ -3015,17 +4481,24 @@ function render(force) {
   const sig = sigOf(S, view.name + (view.filter || '') + (view.q || '') + '|' + (view.repo || '') + '|' + (view.name === 'project' ? view.project : ''));
   const changed = force || sig !== lastSig;
   lastSig = sig;
-  $('#cmd').hidden = view.name !== 'home' || !!S.hosted; // the hosted copy cannot plan goals
+  $('#cmd').hidden = (view.name !== 'home' && view.name !== 'project') || !!S.hosted; // the hosted copy cannot plan goals
+  CMD.paint?.();
+  restoreDrafts($('#cmd')); // the command box keeps its text across a reload
   // header
   const open = S.tasks.filter(isOpen).length;
   const blocked = S.tasks.filter((t) => t.status === 'blocked').length;
   const okP = S.providers.filter((p) => p.health.status === 'ok').length;
-  const counts = { tasks: open, projects: (S.repos || []).length, ideas: S.ideas.filter((i) => !i.vetoed).length, providers: `${okP}/${S.providers.filter((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled').length}`, computers: S.computers.filter((c) => c.online).length, home: blocked || '', team: allAgents().length };
-  const navCur = view.name === 'project' ? 'projects' : view.name;
+  const counts = { tasks: open, projects: (S.repos || []).length, ideas: S.ideas.filter((i) => !i.vetoed).length, providers: `${okP}/${S.providers.filter((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled').length}`, computers: S.computers.filter((c) => c.online).length, home: blocked || '', team: allAgents().length, onboarding: (S.onboarding?.steps || []).filter((s) => s.status === 'todo').length || '' };
+  // The finished Setup page lives under Settings, so Settings is the tab that lights up while it is open.
+  const navCur = view.name === 'project' ? 'projects' : view.name === 'onboarding' && setupHidden() ? 'settings' : view.name;
   paintTabbar(counts);
-  $('#nav').replaceChildren(...TABS.map(([k, label]) => h('a', { href: `#${k}`, 'aria-current': navCur === k ? 'page' : null }, tabIcon(k), label, counts[k] || counts[k] === 0 ? h('span', { class: `cnt${k === 'home' && blocked ? ' attn' : ''}` }, counts[k]) : null)));
+  $('#nav').replaceChildren(...navTabs().flatMap(([k, label]) => [
+    k === 'providers' ? h('div', { class: 'nav-sep', role: 'separator' }) : null,
+    h('a', { href: `#${k}`, 'aria-current': navCur === k ? 'page' : null }, tabIcon(k), label, counts[k] || counts[k] === 0 ? h('span', { class: `cnt${k === 'home' && blocked ? ' attn' : ''}` }, counts[k]) : null),
+  ]).filter(Boolean));
+  sizeHeader();
   const pause = $('#pause');
-  pause.textContent = S.computer.paused ? 'Resume' : 'Pause';
+  relabel(pause, S.computer.paused ? 'Resume' : 'Pause');
   pause.className = `btn sm${S.computer.paused ? ' primary' : ''}`;
   const stalled = S.hosted ? Date.now() - (S.pushedAt ?? 0) > HOSTED_STALE_MS : Date.now() - S.computer.tickAt > 30000 && S.computer.tickAt > 0;
   pause.style.display = S.hosted ? 'none' : ''; // the hosted copy cannot pause the runner
@@ -3040,22 +4513,31 @@ function render(force) {
   pill.tabIndex = 0;
   pill.title = !live ? 'Connection lost: click for causes and how to fix' : running ? 'Show the running tasks' : S.computer.paused && live ? 'Work is paused. Press Resume in the header to continue.' : 'Show recent activity';
   const b = [];
+  syncLost(); // while disconnected this is the full-screen notice; the thin banner is only for the other states
   if (!live) {
-    const since = lostAt ?? pageStart;
-    b.push(h('div', { class: 'bn' }, lastOkAt ? 'Lost connection to the runner ' : 'Cannot reach the runner (no connection since this page opened ', when(since), lastOkAt ? '. ' : '). ', 'Retrying automatically… ', h('button', { class: 'btn sm', type: 'button', title: 'Try to reach the runner now', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; b.textContent = 'Trying…'; const t = await retryConnection(); if (!t.ok) { b.disabled = false; b.textContent = 'Retry now'; toast(`Still no connection: ${t.msg}`, true); } else toast('Reconnected'); } }, 'Retry now'), ' ', h('button', { class: 'btn sm', type: 'button', onclick: showConnHelp, title: 'Possible causes, the restart command, and automatic retries' }, 'ⓘ Why? How to fix')));
+    if (lostHidden === (lostAt ?? pageStart)) b.push(h('div', { class: 'bn' }, lastOkAt ? 'Lost connection to the runner ' : 'Cannot reach the runner ', when(lostAt ?? pageStart), '. Retrying automatically… ', h('button', { class: 'btn sm', type: 'button', onclick: () => { lostHidden = null; syncLost(); } }, 'Show full screen notice')));
   }
   else if (S.hosted) b.push(h('div', { class: `bn${stalled ? ' warn' : ''}` }, 'Read-only copy of ', h('b', null, S.computer.name), ', updated ', when(S.pushedAt), '. ', stalled ? 'Autobots may be off or not publishing. ' : '', 'Make changes from the dashboard on the computer itself.'));
   else if (stalled) b.push(h('div', { class: 'bn' }, 'The runner loop has not ticked for over 30 s. It may be stuck: check the terminal running autobots.'));
-  if (live && !S.providers.some((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled') && !S.engines.some((e) => e.ready)) b.push(h('div', { class: 'bn warn' }, 'No engine or AI provider is ready, so nothing can run. See the Providers tab.'));
+  if (live && !S.hosted && S.onboarding?.needs && view.name !== 'onboarding') b.push(h('div', { class: 'bn warn' }, 'Welcome to Autobots. A few things are left before it can work: ', h('a', { href: '#onboarding' }, 'finish setup'), '.'));
+  else if (live && !S.providers.some((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled') && !S.engines.some((e) => e.ready)) b.push(h('div', { class: 'bn warn' }, 'No engine or AI provider is ready, so nothing can run. See the Providers tab.'));
   else if (S.computer.paused) b.push(h('div', { class: 'bn warn' }, 'All work is paused. Press Resume in the header to continue.'));
   $('#banner').replaceChildren(...b);
   if (!changed || dragging) return; // a drag in progress re-renders when it ends
   const root = $('#view');
   const y = scrollY;
+  // Rebuilding the view empties every text box in it. Remember what was being typed and where the cursor was.
+  const ae = document.activeElement;
+  const typing = root.contains(ae) && draftKey(ae) ? { key: draftKey(ae), from: ae.selectionStart, to: ae.selectionEnd } : null;
   // Keep keyboard focus on the same control across a rebuild, so ↑ ↓ on a project keep working.
   const fe = document.activeElement?.closest?.('.proj-row') && document.activeElement;
   const keep = fe && { name: fe.closest('.proj-row').dataset.name, title: fe.classList.contains('grip') ? null : fe.title };
   root.replaceChildren(VIEWS[view.name]());
+  restoreDrafts(root);
+  if (typing) {
+    const el = [...root.querySelectorAll('textarea, input[type=text]')].find((x) => draftKey(x) === typing.key);
+    if (el) { el.focus({ preventScroll: true }); try { el.setSelectionRange(typing.from, typing.to); } catch { /* not selectable */ } }
+  }
   scrollTo(0, y);
   if (keep) {
     const btn = keep.title && $(`.proj-row[data-name="${CSS.escape(keep.name)}"] [title="${CSS.escape(keep.title)}"]`);
@@ -3070,6 +4552,7 @@ function route() {
   view.name = name;
   watchBranches();
   if (project) view.project = project;
+  if (name === 'project' && project) CMD.set?.(project);
   document.title = `${name === 'project' ? project : TABS.find((t) => t[0] === view.name)[1]} · Autobots`;
   render(true);
   if (!S) return; // boot calls route again once the state has loaded
@@ -3086,9 +4569,82 @@ function showLogin() {
   );
 }
 
+// ───────── first-load screen ─────────
+// Shown until the first state arrives: a skeleton shaped like the page, with a card on top that says which step the
+// runner is on, how long it has taken, and a progress bar. Steps are real: they move when the request does.
+const BOOT_STEPS = [
+  ['Contacting the runner', 'Asking autobots for its current state.'],
+  ['Receiving your projects, tasks and providers', 'Downloading the state from the runner.'],
+  ['Building the dashboard', 'Drawing the sidebar and the page.'],
+];
+const BOOT_CAP = [26, 72, 96]; // the bar creeps toward this while a step runs, and never claims to be finished early
+function bootLoader() {
+  const t0 = Date.now();
+  let step = 0;
+  let pct = 2;
+  let detail = '';
+  const bar = h('i');
+  const top = h('div', { class: 'boot-top', role: 'progressbar', 'aria-label': 'Loading Autobots', 'aria-valuemin': 0, 'aria-valuemax': 100 }, h('i'));
+  const pctEl = h('span', { class: 'boot-pct' });
+  const timeEl = h('span', { class: 'boot-time' });
+  const title = h('div', { class: 'boot-title' });
+  const sub = h('div', { class: 'muted sm boot-sub' });
+  const list = h('ol', { class: 'boot-steps' }, BOOT_STEPS.map(([label]) => h('li', null, h('span', { class: 'boot-mark', 'aria-hidden': 'true' }), label)));
+  const slow = h('div', { class: 'boot-slow', hidden: true });
+  const card = h('div', { class: 'boot-card box', role: 'status', 'aria-live': 'polite' },
+    h('div', { class: 'boot-head' }, spinner(16, 'Loading'), title, h('span', { class: 'boot-meta' }, pctEl, timeEl)),
+    h('div', { class: 'boot-bar' }, bar), sub, list, slow);
+  const row = (w) => h('div', { class: 'sk-row' }, h('i', { class: 'sk sk-dot' }), h('div', { class: 'sk-col' }, h('i', { class: 'sk', style: `width:${w}%` }), h('i', { class: 'sk sk-sm', style: `width:${Math.max(18, w - 28)}%` })), h('i', { class: 'sk sk-pill' }));
+  const skeleton = h('div', { class: 'sk-page', 'aria-hidden': 'true' },
+    h('i', { class: 'sk sk-h' }),
+    h('div', { class: 'box' }, [62, 48, 70, 54, 66, 42].map(row)));
+  const el = h('div', { class: 'boot' }, skeleton, card);
+  const navSkeleton = [58, 72, 50, 66, 44, 62, 54].map((w) => h('i', { class: 'sk sk-nav', style: `width:${w}%` }));
+  const paint = () => {
+    const total = BOOT_STEPS.length;
+    title.textContent = BOOT_STEPS[step][0] + '…';
+    sub.textContent = BOOT_STEPS[step][1] + (detail ? ' ' + detail : '');
+    [...list.children].forEach((li, i) => { li.className = i < step ? 'done' : i === step ? 'now' : ''; });
+    const p = Math.round(pct);
+    bar.style.width = top.firstChild.style.width = p + '%';
+    top.setAttribute('aria-valuenow', p);
+    pctEl.textContent = `${p}%`;
+    timeEl.textContent = `${((Date.now() - t0) / 1000).toFixed(1)}s`;
+    const secs = (Date.now() - t0) / 1000;
+    slow.hidden = secs < 6;
+    if (secs >= 6) slow.textContent = step === 0 ? 'Still waiting for the runner. It may be starting up or busy. If this lasts, check the terminal running autobots.' : 'This is taking longer than usual. The runner may be busy reading your projects.';
+  };
+  const timer = setInterval(() => { pct += (BOOT_CAP[step] - pct) * 0.07; paint(); }, 120);
+  document.body.append(top);
+  $('#nav')?.replaceChildren(...navSkeleton);
+  paint();
+  return {
+    el,
+    /** Move to a step (0-based), with an optional detail like "42 KB so far". */
+    set(i, d = '') {
+      if (i > step) pct = Math.max(pct, [2, 28, 74][i] ?? pct);
+      step = Math.max(step, i);
+      detail = d;
+      paint();
+    },
+    stop(ok = true) {
+      clearInterval(timer);
+      if (ok) {
+        pct = 100;
+        top.firstChild.style.width = '100%';
+        top.classList.add('end');
+        setTimeout(() => top.remove(), 400);
+      } else top.remove();
+    },
+  };
+}
+const fmtKB = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+
 function boot() {
   $('#app').replaceChildren(h('section', { id: 'cmd', class: 'cmd' }), h('div', { id: 'view', style: 'margin-top:4px' }));
   buildCmd();
+  initSidebar();
+  sizeHeader();
   $('#pause').onclick = () => act('/api/runner', { paused: !S.computer.paused });
   $('#scrim').onclick = closeDrawer;
   $('#askbtn').onclick = () => askToggle();
@@ -3116,10 +4672,14 @@ function boot() {
     if (e.key === 'g') { location.hash = '#home'; setTimeout(() => $('#goal')?.focus(), 0); e.preventDefault(); }
   });
   const apply = (s) => { S = s; render(); };
-  $('#view').replaceChildren(h('div', { class: 'box' }, h('div', { class: 'empty loading' }, 'Loading…')));
+  const loader = bootLoader();
+  $('#cmd').hidden = true; // render() shows it again, for the pages that have it, once the state is in
+  $('#view').replaceChildren(loader.el);
   const failed = (e) => {
+    loader.stop(false);
     // 401 swaps in the login form (no #view), so only show the error when the page is still there.
-    if ($('#view') && !S) $('#view').replaceChildren(h('div', { class: 'box' }, h('div', { class: 'empty err' }, `Could not load the runner state (${e.message}). Retrying as the connection comes back… `, h('button', { class: 'btn sm', type: 'button', onclick: showConnHelp }, 'ⓘ Why? How to fix'))));
+    if ($('#view') && !S) $('#nav')?.replaceChildren();
+    if ($('#view') && !S) $('#view').replaceChildren(h('div', { class: 'box' }, h('div', { class: 'empty err' }, `Could not load the runner state (${e.message}). Retrying as the connection comes back… `, h('button', { class: 'btn sm', type: 'button', onclick: showConnHelp }, 'Why? How to fix'))));
   };
   const listen = () => {
     // The hosted copy has no live stream: it reloads the last pushed state every 30 s instead.
@@ -3138,7 +4698,16 @@ function boot() {
     // The browser stops retrying for good after some failures (a 5xx, a wrong content type): open a fresh stream then.
     reopenStream = () => { if (es.readyState === EventSource.CLOSED) es = open(); };
   };
-  api('/api/state').then((s) => { S = s; if (hosted) { live = true; lastOkAt = Date.now(); } route(); listen(); }, (e) => { failed(e); listen(); });
+  api('/api/state', undefined, (what, n) => (what === 'headers' ? loader.set(1) : loader.set(1, `${fmtKB(n)} so far.`))).then((s) => {
+    loader.set(2);
+    S = s;
+    if (hosted) { live = true; lastOkAt = Date.now(); }
+    // A first-time user lands on Setup, once per browser session (the banner keeps pointing at it after that).
+    try { if (!hosted && s.onboarding?.needs && !location.hash && !sessionStorage.getItem('ab-setup-seen')) { sessionStorage.setItem('ab-setup-seen', '1'); location.hash = '#onboarding'; } } catch { /* no sessionStorage: no redirect */ }
+    route();
+    loader.stop();
+    listen();
+  }, (e) => { failed(e); listen(); });
 }
 // ───────── global context menu (self-contained) ─────────
 // Items: { label, icon, run, hint, danger, checked, current, sub: [items] } or { sep: true }.
@@ -3175,7 +4744,8 @@ function boot() {
     s.className = cls;
     s.setAttribute('aria-hidden', 'true');
     // Static, trusted strings only.
-    if (MENU_ICONS[k]) s.innerHTML = `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${MENU_ICONS[k]}</svg>`;
+    for (const [n, d] of Object.entries(MENU_ICONS)) if (n !== 'more') ICONS[n] ??= d;
+    if (ICONS[k]) s.append(ico(k, '', 16));
     return s;
   };
   // One entry per open panel: the root menu, then each open submenu.
@@ -3248,7 +4818,7 @@ function boot() {
       if (S && !S.hosted) items.push({ label: 'Ask AI', icon: 'text', hint: 'A', run: () => askToggle(true) });
       // The read-only hosted copy hides the header's pause button, so the menu leaves it out too.
       if (S && !S.hosted) items.push({ label: S.computer.paused ? 'Resume work' : 'Pause work', icon: S.computer.paused ? 'play' : 'pause', run: () => $('#pause')?.click() });
-      items.push({ label: 'Go to', icon: 'goto', sub: TABS.map(([k, label]) => ({ label, icon: k, current: view.name === k, run: () => (location.hash = `#${k}`) })) });
+      items.push({ label: 'Go to', icon: 'goto', sub: navTabs().map(([k, label]) => ({ label, icon: k, current: view.name === k, run: () => (location.hash = `#${k}`) })) });
       const cur = currentTheme();
       items.push({
         label: 'Theme',
@@ -3282,7 +4852,7 @@ function boot() {
       const ic = svg(it.icon, 'ctx-ico');
       if (it.swatch) ic.style.color = it.swatch;
       b.append(ic, h('span', { class: 'ctx-label' }, it.label));
-      if (it.sub) b.append(svg('more', 'ctx-end'));
+      if (it.sub) b.append(svg('chevron', 'ctx-end'));
       else if (it.checked || it.current) b.append(svg('check', 'ctx-end'));
       else if (it.hint) b.append(h('kbd', { class: 'ctx-end ctx-kbd', 'aria-hidden': 'true' }, it.hint));
       b._item = it;

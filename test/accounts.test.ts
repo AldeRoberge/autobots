@@ -155,6 +155,50 @@ describe('accounts watcher', () => {
     assert.equal(calls.some((u) => u.includes('cursor.com')), false, 'no cookie, no Cursor call');
   });
 
+  test('adds, lists, dedupes and removes Cursor accounts saved from the dashboard', async () => {
+    const home = join(dir, 'cursor-home');
+    mkdirSync(home, { recursive: true });
+    const seen: string[] = [];
+    const f = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      const cookie = ((init?.headers ?? {}) as Record<string, string>).Cookie ?? '';
+      seen.push(cookie);
+      if (!cookie.includes('good')) return new Response('{}', { status: 401 });
+      if (u.endsWith('/api/usage-summary')) return new Response(JSON.stringify({ serverPercentUsed: 12, plan: 'pro' }), { status: 200 });
+      if (u.endsWith('/api/auth/me')) return new Response(JSON.stringify({ email: cookie.includes('good2') ? 'two@example.com' : 'one@example.com' }), { status: 200 });
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+    const a = new Accounts({ home, userHome: join(dir, 'nobody'), fetch: f, env: {}, now: () => NOW });
+    await assert.rejects(a.addCursor('bad=1'), /did not accept/);
+    assert.equal(readTokens(join(home, 'tokens.json')).cursor.length, 0, 'a rejected cookie is never saved');
+    assert.equal(await a.addCursor('Cookie: good=1'), 'one@example.com');
+    assert.equal(await a.addCursor('good2=1'), 'two@example.com');
+    assert.equal(readTokens(join(home, 'tokens.json')).cursor[0]!.cookie, 'good=1', 'the Cookie: prefix is dropped');
+    assert.deepEqual(a.list().map((x) => [x.id, x.label, x.provider]), [['cursor:0', 'one@example.com', 'cursor'], ['cursor:1', 'two@example.com', 'cursor']]);
+    await a.remove('cursor:0');
+    assert.deepEqual(a.list().map((x) => [x.id, x.label]), [['cursor:0', 'two@example.com']]);
+    await assert.rejects(a.remove('claude:cli'), /only accounts added here/);
+    await assert.rejects(a.remove('cursor:5'), /already removed/);
+  });
+
+  test('the same login from the CLI and from sign-in is listed once', async () => {
+    const home = join(dir, 'dupe-home');
+    const user = join(dir, 'dupe-user');
+    mkdirSync(join(user, '.claude'), { recursive: true });
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(user, '.claude', '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'cli-tok', expiresAt: NOW + 3_600_000 } }));
+    writeFileSync(join(home, 'tokens.json'), JSON.stringify({ claude: [{ refreshToken: 'r', accessToken: 'api-tok', expiresAt: NOW + 3_600_000 }] }));
+    const f = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith('/api/oauth/usage')) return new Response(JSON.stringify({ five_hour: { utilization: 1 } }), { status: 200 });
+      if (u.endsWith('/api/oauth/profile')) return new Response(JSON.stringify({ account: { email: ((init?.headers ?? {}) as Record<string, string>).Authorization === 'Bearer cli-tok' ? 'Same@example.com' : 'same@example.com' } }), { status: 200 });
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+    const a = new Accounts({ home, userHome: user, fetch: f, env: {}, now: () => NOW });
+    await a.poll();
+    assert.deepEqual(a.list().map((x) => x.id), ['claude:cli']);
+  });
+
   test('the hosted copy hides account emails', () => {
     const out = sanitize({ computers: [], accounts: [acct({})] }) as { accounts: AccountSnapshot[] };
     assert.equal(out.accounts[0]!.label, 'claude');
