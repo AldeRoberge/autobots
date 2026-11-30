@@ -13,8 +13,8 @@ const sb = () => {
 };
 after(() => sandboxes.forEach(cleanup));
 
-const allThere: BasicCheck[] = checkBasics({ nodeVersion: '24.0.0', find: (c) => `/usr/bin/${c}` });
-const noGit: BasicCheck[] = checkBasics({ nodeVersion: '24.0.0', find: (c) => (c === 'git' ? null : `/usr/bin/${c}`) });
+const allThere: BasicCheck[] = checkBasics({ platform: 'linux', nodeVersion: '24.0.0', find: (c) => `/usr/bin/${c}` });
+const noGit: BasicCheck[] = checkBasics({ platform: 'linux', nodeVersion: '24.0.0', find: (c) => (c === 'git' ? null : `/usr/bin/${c}`) });
 
 /** A terminal that answers from a script and records everything said. Throws if asked more than the script holds. */
 function scripted(answers: string[]): OnboardIO & { lines: string[]; asked: string[] } {
