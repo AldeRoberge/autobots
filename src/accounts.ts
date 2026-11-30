@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import http from 'node:http';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { recordHistory, transitions, type Alert } from './history.ts';
 
 /**
  * Usage of the AI subscriptions behind the CLI engines (Claude, Codex) and of Cursor and Antigravity.
@@ -287,6 +288,8 @@ export interface AccountsOptions {
   pollMs?: number;
   now?: () => number;
   onChange?: () => void;
+  /** Told when a window crosses 90%, reaches 100% or resets. */
+  onAlert?: (a: Alert) => void;
 }
 
 const MAX_BACKOFF = 30 * 60_000;
@@ -304,6 +307,7 @@ export class Accounts {
   private fails = new Map<string, { n: number; at: number }>();
   private timer?: NodeJS.Timeout;
   private polling?: Promise<void>;
+  private seen: AccountSnapshot[] = [];
   readonly tokensFile: string;
   readonly manualFile: string;
   private readonly f: Fetch;
@@ -425,7 +429,17 @@ export class Accounts {
         changed = true;
       }),
     );
-    if (changed) this.o.onChange?.();
+    if (changed) {
+      const now = this.list();
+      for (const a of transitions(this.seen, now, this.now())) this.o.onAlert?.(a);
+      this.seen = now;
+      try {
+        recordHistory(this.o.home, now, this.now());
+      } catch {
+        // history is a convenience: polling goes on without it
+      }
+      this.o.onChange?.();
+    }
   }
 }
 

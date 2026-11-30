@@ -497,6 +497,16 @@ Register-ScheduledTask -TaskName 'autobots' -Action $action -Trigger $trigger -S
 
 Replace the path with your own. If `node` is not on the PATH for scheduled tasks, use its full path. Run the task as the user who owns the repos, because git credentials, `gh` and the engine CLIs are per user. Keep the machine awake (power settings) or the runner pauses with it.
 
+## Ported from management
+
+- **Usage history.** Every account poll is sampled into `data/history.json` (14 days). Trends and "full around" times are estimates (`autobots usage`).
+- **Windows toasts** when an account window crosses 90%, reaches 100% or resets. `NOTIFY=off` turns them off.
+- **LM Studio** is a provider (`lmstudio`, `http://localhost:1234/v1`; `LMSTUDIO_BASE_URL`, `LMSTUDIO_MODEL`).
+- **Other agents** running on this computer: `autobots agents`.
+- **Read-only commands** against the running server: `why <id>`, `runs [n]`, `repos`, `spend`, `usage`, `ai`.
+- **Start at logon:** `powershell -ExecutionPolicy Bypass -File scriptsinstall-autostart.ps1` (`-Remove` undoes it).
+- **Tray icon:** `powershell -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File scripts	ray.ps1`.
+
 ## CLI
 
 Run from the project root, using `node src/cli.ts` (or the npm scripts where one exists):
