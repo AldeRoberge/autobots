@@ -1,7 +1,7 @@
 import { readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { deployConfig, type Config } from './config.ts';
+import { deployConfig, envRoots, type Config } from './config.ts';
 import { defaultBranch, gitRaw } from './git.ts';
 import type { Repo } from './types.ts';
 
@@ -130,7 +130,7 @@ export function candidateScanRoots(extra: string[] = []): string[] {
   const home = homedir();
   const names = ['GitHub', 'Documents/GitHub', 'Documents/Projects', 'Documents/Code', 'Documents', 'Desktop', 'source', 'source/repos', 'code', 'Code', 'dev', 'Dev', 'projects', 'Projects', 'repos', 'Repos', 'src', 'work', 'workspace', 'git', 'OneDrive/Documents', 'OneDrive/Documents/GitHub', 'OneDrive/Desktop'];
   const out = new Set<string>();
-  for (const p of [...extra, ...names.map((n) => join(home, n))]) if (isDir(p)) out.add(resolve(p));
+  for (const p of [...extra, ...(envRoots() ?? []), ...names.map((n) => join(home, n))]) if (isDir(p)) out.add(resolve(p));
   if (process.platform === 'win32') {
     for (const drive of 'CDEFGH') for (const n of ['dev', 'code', 'repos', 'projects', 'git', 'GitHub', 'source']) if (isDir(`${drive}:\\${n}`)) out.add(`${drive}:\\${n}`);
   }

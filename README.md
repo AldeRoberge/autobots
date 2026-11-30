@@ -16,6 +16,10 @@ npm run up
 
 Then open http://127.0.0.1:4790.
 
+### Docker
+
+Prefer a container? `cp .env.docker.example .env`, set `REPOS_DIR`, then `docker compose up -d --build`. It runs the same on Windows, macOS and Linux. See [docs/docker.md](docs/docker.md) ([français](docs/docker.fr.md)) for volumes, engine sign-ins, and what works inside a container.
+
 ### First-run setup
 
 The first time you open the dashboard it lands on the **Setup** tab (it stays in the sidebar, and a banner points at it until you finish or skip). Three steps, none of them permanent:
