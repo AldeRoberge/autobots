@@ -125,6 +125,9 @@ Files are flat on purpose (one module per concern, no barrels). Grouped by role:
 | File | Role |
 | --- | --- |
 | `server.ts` | The HTTP API and static UI. `/api/state` is the full view, `/api/events` is an SSE stream of changes; writes need the `x-autobots: 1` header and, off loopback, the token. |
+| `routes/*.ts` | The API's route tables, one per area (core, tasks, repos, accounts, onboarding, peers). `server.ts` does auth and dispatch; `http.ts` holds the shared helpers. |
+| `views.ts` | Pure builders for what the server shows: the computer summary peers read, goal rollups, delivery stats, trimmed tasks. |
+| `peers.ts`, `session.ts` | Other computers (polling, adding, network discovery) and the signed sign-in cookie. |
 | `report.ts` | Pure formatting for the read-only CLI commands. |
 | `publish.ts` | Pushes a sanitized `/api/state` to the hosted Worker when `publish` is configured. |
 
