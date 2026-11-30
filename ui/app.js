@@ -4380,7 +4380,7 @@ const tabIcon = (k) => {
 // The Setup tab: pick the folders that hold your git projects (with a scan of this computer), get the engines
 // signed in, and add API keys. Everything the user types or finds lives in SU, so the page can be rebuilt
 // by a state push without losing a half-typed key or a finished scan.
-const SU = { scan: null, scanId: 0, picked: new Set(), preselected: 0, path: '', keys: {}, busy: new Set(), results: {}, allKeys: false, timer: 0 };
+const SU = { scan: null, scanId: 0, picked: new Set(), preselected: 0, path: '', keys: {}, busy: new Set(), results: {}, allKeys: false, timer: 0, repo: '', task: '', queued: null };
 const SU_DOT = { ok: 'ok', warn: 'unchecked', todo: 'error' };
 
 function suRepaint() { if (view.name === 'onboarding') render(true); }
@@ -4449,7 +4449,7 @@ function suFolders(ob) {
   const current = h('div', { class: 'stack' }, roots.map((d) => h('div', { class: 'row', style: 'align-items:center;border:0;padding:0' },
     h('span', { class: 'mono grow', style: 'overflow-wrap:anywhere' }, d),
     h('button', { class: 'btn sm', type: 'button', disabled: roots.length < 2 || null, title: roots.length < 2 ? 'Keep at least one folder' : 'Stop looking for projects here', onclick: () => suSaveRoots(roots.filter((x) => x !== d), 'Folder removed') }, 'Remove'))));
-  const path = h('input', { type: 'text', placeholder: (launchInfo()?.os ?? (/Windows/i.test(navigator.userAgent) ? 'win32' : '')) === 'win32' ? 'C:\\Users\\you\\code' : '~/code', 'aria-label': 'Folder path', value: SU.path, style: 'flex:1;min-width:180px', oninput: (e) => { SU.path = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') suScan('folder', SU.path); } });
+  const path = h('input', { type: 'text', placeholder: ob.platform === 'win32' ? 'C:\\Users\\you\\code' : '/home/you/code', 'aria-label': 'Folder path', value: SU.path, style: 'flex:1;min-width:180px', oninput: (e) => { SU.path = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') suScan('folder', SU.path); } });
   const scanning = sc?.state === 'running';
   const sug = sc?.suggestions || [];
   const pickedList = [...SU.picked];
@@ -4479,17 +4479,64 @@ function suFolders(ob) {
   ];
 }
 
-function suEngines() {
-  const claude = S.engines.find((e) => e.name === 'claude');
+/** A shell command the user can copy, with its button. */
+function suCmd(text) {
+  return h('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' }, h('code', { class: 'mono', style: 'overflow-wrap:anywhere;flex:1;min-width:0' }, text), copyBtn(() => text));
+}
+
+function suBasics(ob) {
   return [
-    h('div', { class: 'meta' }, 'Engines are the tools that write the code. One ready engine is enough to start. Install one, then sign in to it in a terminal (Claude Code: run claude; Codex: run codex login; Antigravity: run agy once).'),
+    h('div', { class: 'meta' }, `Checked on this computer (${ob.os}). Node.js and Git are required; the GitHub CLI lets autobots open pull requests and read CI results.`),
+    (ob.basics || []).map((b) => h('div', { class: 'stack', style: 'gap:4px' },
+      h('div', { class: 'row', style: 'align-items:center;border:0;padding:0' }, h('span', { class: `dot ${b.ok ? 'ok' : b.required ? 'error' : 'unchecked'}`, style: 'margin-top:0' }), h('b', { style: 'min-width:110px' }, b.label), h('span', { class: 'meta', style: 'margin:0' }, b.detail)),
+      b.ok ? null : suCmd(b.fix))),
+  ];
+}
+
+function suEngines(ob) {
+  const help = ob.engineHelp || [];
+  return [
+    h('div', { class: 'meta' }, 'Engines are the coding agent CLIs that write the code. One ready engine is enough to start. After installing, sign in once in a terminal, then reload this page.'),
     S.engines.map((e) => h('div', { class: 'row', style: 'align-items:center;border:0;padding:0' }, engineHead(e))),
-    claude && !claude.ready && !claude.installable ? h('div', { class: 'meta' }, 'Not installed? Run setup.bat (Windows) or ./setup.sh (Linux, macOS), then reload this page.') : null,
+    help.map((g) => h('div', { class: 'box', 'data-engine-help': g.name }, h('div', { class: 'stack', style: 'padding:10px 14px' },
+      h('div', { class: 'row', style: 'align-items:center;border:0;padding:0' }, h('b', { class: 'grow' }, g.label), h('a', { class: 'btn sm', href: g.docs, target: '_blank', rel: 'noopener noreferrer' }, 'Docs')),
+      g.install ? [h('div', { class: 'meta' }, `1. Install it on ${ob.os}:`), suCmd(g.install)] : null,
+      h('div', { class: 'meta' }, `${g.install ? '2. ' : ''}Sign in: ${g.signIn}.`)))),
     h('div', { class: 'meta' }, 'Subscription accounts (optional): link Claude or ChatGPT so the dashboard shows how much of the plan is used, and can pause an engine at a spend cap.'),
     h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center' },
       h('button', { class: 'btn', type: 'button', onclick: () => addAccount('claude') }, 'Sign in to Claude'),
       h('button', { class: 'btn', type: 'button', onclick: () => addAccount('codex') }, 'Sign in to ChatGPT (Codex)'),
       (S.accounts || []).length ? h('span', { class: 'muted sm' }, `Linked: ${S.accounts.map((a) => a.label).slice(0, 4).join(', ')}`) : null),
+  ];
+}
+
+async function suQueue() {
+  const prompt = SU.task.trim();
+  if (!SU.repo) return toast('Pick a project first', true);
+  if (!prompt) return toast('Pick an idea or describe the task', true);
+  try {
+    const { id } = await api('/api/tasks', { repo: SU.repo, prompt });
+    SU.queued = { id, repo: SU.repo };
+    SU.task = '';
+    toast(`Queued on ${SU.repo}`);
+  } catch (e) { toast(e.message, true); }
+  suRepaint();
+}
+
+function suFirstTask(ob) {
+  const repos = S.repos || [];
+  if (!repos.length) return [h('div', { class: 'meta' }, 'Pick a project folder in step 2 first; then give autobots something small to do here.')];
+  if (!SU.repo || !repos.some((r) => r.name === SU.repo)) SU.repo = repos[0].name;
+  return [
+    h('div', { class: 'meta' }, 'Start small to see the whole loop: autobots works in its own branch, runs the project\'s checks, and shows every attempt. Nothing lands without passing.'),
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center' },
+      h('label', { class: 'muted sm', for: 'su-repo' }, 'Project'),
+      h('select', { id: 'su-repo', onchange: (e) => { SU.repo = e.target.value; } }, repos.map((r) => h('option', { value: r.name, selected: r.name === SU.repo || null }, r.name)))),
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' }, (ob.starters || []).map((t) => h('button', { class: `btn sm${SU.task === t.prompt ? ' primary' : ''}`, type: 'button', title: t.prompt, onclick: () => { SU.task = t.prompt; suRepaint(); } }, t.title))),
+    h('textarea', { rows: 3, 'aria-label': 'First task', placeholder: 'Pick an idea above, or describe what you want done', value: SU.task, oninput: (e) => { SU.task = e.target.value; } }),
+    h('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' },
+      h('button', { class: 'btn primary', type: 'button', onclick: suQueue }, 'Queue this task'),
+      SU.queued ? h('span', { class: 'meta s-ok', role: 'status' }, `Queued on ${SU.queued.repo}. `, h('a', { href: '#tasks' }, 'Watch it on the Tasks tab')) : null),
   ];
 }
 
@@ -4525,12 +4572,15 @@ function setupView() {
   const todo = ob.steps.filter((s) => s.status === 'todo').length;
   return h('div', { class: 'stack' },
     h('h2', null, 'Setup'),
-    h('p', { class: 'muted sm' }, ob.done ? 'Setup was finished. You can come back here any time to change folders or add keys.' : 'Three things get autobots working: where your projects are, a coding engine, and optionally API keys. Nothing here is permanent.'),
+    h('p', { class: 'muted sm' }, ob.done ? 'Setup was finished. You can come back here any time to change folders or add keys.' : 'A few steps get autobots working: where your projects are, a coding engine, optionally API keys, and a first task. Nothing here is permanent.'),
+    ob.next ? h('div', { class: 'bn warn', role: 'status', 'data-next': '' }, h('b', null, 'Next: '), ob.next) : null,
     h('div', { class: 'box' }, ob.steps.map((s) => h('div', { class: 'row', style: 'padding:8px 16px;align-items:center;flex-wrap:wrap;row-gap:2px' },
       h('span', { class: `dot ${SU_DOT[s.status]}`, style: 'margin-top:0' }), h('b', { style: 'min-width:110px' }, s.label), h('span', { class: 'meta', style: 'margin:0;flex:1 1 220px;min-width:0;overflow-wrap:anywhere' }, s.detail)))),
+    by.basics && by.basics.status !== 'ok' ? suCard(by.basics, 'Before you start', ...suBasics(ob)) : null,
     suCard(by.folders, '1. Your project folders', ...suFolders(ob)),
-    suCard(by.engines, '2. Engines and accounts', ...suEngines()),
+    suCard(by.engines, '2. Engines and accounts', ...suEngines(ob)),
     suCard(by.providers, '3. API keys', ...suKeys()),
+    suCard(by.firstTask, '4. A first task', ...suFirstTask(ob)),
     h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap' },
       h('button', { class: 'btn primary', type: 'button', onclick: async () => { try { if (!ob.done) { await api('/api/onboarding/done', {}); toast('Setup finished. You can find it again in Settings.'); } location.hash = ob.done ? '#settings' : '#home'; } catch (e) { toast(e.message, true); } } }, ob.done ? 'Back to settings' : todo ? 'Skip for now' : 'Finish setup'),
       h('span', { class: 'muted sm' }, 'Prefer the terminal? Run "npm run onboard".')));

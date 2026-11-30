@@ -247,7 +247,7 @@ describe('onboarding routes', () => {
     try {
       const o = (await (await get(r, '/api/onboarding')).json()) as any;
       assert.equal(o.needs, true);
-      assert.deepEqual(o.steps.map((s: any) => s.id), ['folders', 'engines', 'providers', 'accounts']);
+      assert.deepEqual(o.steps.map((s: any) => s.id), ['basics', 'folders', 'engines', 'providers', 'accounts', 'firstTask']);
       const st = (await (await get(r, '/api/state')).json()) as any;
       assert.equal(st.onboarding.needs, true);
     } finally {

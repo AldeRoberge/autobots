@@ -42,6 +42,8 @@ Usage:
   autobots <command> [options]
 
 Commands:
+  start                  The one command to run: first-run setup if needed, then the runner, then the dashboard in your browser
+                         (--no-setup skips setup, --no-open does not open the browser)
   up                     Start the runner and its dashboard server
   add <repo> "<task>"    Queue a task for a repo; the task text may be given as several words
   goal "<goal>"          Ask autobots to plan a goal across your repos (watch progress in the dashboard)
@@ -60,10 +62,12 @@ Commands:
   search "<query>"      Search the local code index (indexes first if needed); --repo <name> limits it to one repo
   signin <claude|codex>  Sign in to a Claude or ChatGPT account in the browser so its usage is tracked (saved in data/tokens.json)
   mcp                    Serve the code search tools over MCP (stdio); the claude and codex engines start this themselves
-  onboard [--check]      First-run setup: find your git projects, set the project folders, add API keys (--check only prints the checklist)
+  onboard [--check]      First-run setup: check node and git, get a coding engine, pick your projects, add keys,
+                         queue a first task (--check only prints the checklist)
   doctor                 Check node, git, gh, engines, providers, plugins and repo roots, then exit
 
 npm scripts (run from the autobots folder):
+  npm start              Same as "start"
   npm run up             Same as "up"
   npm run dev            Like "up", restarting when source files change
   npm run onboard        Same as "onboard"
@@ -76,6 +80,7 @@ Options:
   --port <n>             Use this port for the dashboard server instead of the configured one
 
 Examples:
+  npm start
   autobots up
   autobots add my-app "fix the failing login test"
   autobots goal "keep all dependencies up to date"
@@ -110,6 +115,62 @@ function openBrowser(url: string) {
   void run(cmd as string, args as string[], { timeoutMs: 10_000 }).catch(() => {});
 }
 
+type Booted = Awaited<ReturnType<typeof boot>>;
+
+/** Is an autobots dashboard already answering on this port? */
+function serverUp(port: number): Promise<boolean> {
+  return fetch(`http://127.0.0.1:${port}/api/summary`, { signal: AbortSignal.timeout(1500) }).then((r) => r.status > 0, () => false);
+}
+
+/** Start the runner and its dashboard, and stop both cleanly on Ctrl+C. */
+async function startUp({ cfg, runner }: Booted, o: { open: boolean }) {
+  // Started from a desktop launcher, a service or an old terminal, PATH may miss the folders the engine installers use.
+  addInstallDirsToPath();
+  let srv;
+  try {
+    srv = await startServer(runner);
+  } catch (e) {
+    const err = e as NodeJS.ErrnoException;
+    if (err.code === 'EADDRINUSE') throw new Error(`port ${cfg.port} is already in use by another program. Close it, or start autobots on another port: npm start -- --port 4791`);
+    throw e;
+  }
+  runner.start();
+  const url = `http://${cfg.host === '0.0.0.0' ? '127.0.0.1' : cfg.host}:${srv.port}`;
+  console.log(`autobots · ${cfg.name} · ${url}${cfg.token ? '  (token required)' : ''}`);
+  console.log(`Dashboard: ${url}   Press Ctrl+C to stop.`);
+  if (!cfg.onboarding.done) console.log('First time here? The dashboard opens on its Setup tab; or run "npm run onboard" in another terminal.');
+  if (o.open) openBrowser(url);
+  const bye = async () => {
+    console.log('stopping, finishing the state write…');
+    await runner.stop();
+    await srv.close();
+    process.exit(0);
+  };
+  process.on('SIGINT', bye);
+  process.on('SIGTERM', bye);
+}
+
+/**
+ * First-run setup. It looks around with throwaway state like doctor, so booting cannot queue anything; config and keys
+ * go to the real data folder, and the first task goes through the running server or straight into the real state.
+ */
+async function runOnboard({ cfg, registry }: Booted, o: { serverRunning: boolean; interactive: boolean; startHint?: string | null }): Promise<boolean> {
+  const runner = new Runner(cfg, new Store(mkdtempSync(join(tmpdir(), 'ab-onboard-'))), new Log(), registry);
+  await runner.boot();
+  const queueTask = async (repo: string, prompt: string) => {
+    if (o.serverRunning) return ((await api('/api/tasks', { repo, prompt })) as { id: string }).id;
+    const store = new Store(cfg.home);
+    const real = new Runner(cfg, store, new Log(cfg.home), registry);
+    real.repos = runner.repos;
+    const t = real.add({ repo, prompt });
+    store.flush();
+    if (!t) throw new Error('that task is already queued');
+    return t.id;
+  };
+  const tasksSoFar = new Store(cfg.home).state.tasks.length;
+  return onboard(runner, { ...o, queueTask, tasksSoFar });
+}
+
 async function api(path: string, body?: unknown) {
   const { cfg } = await boot();
   const url = `http://127.0.0.1:${cfg.port}${path}`;
@@ -136,22 +197,27 @@ async function main() {
 
   switch (cmd) {
     case 'up': {
-      // Started from a desktop launcher, a service or an old terminal, PATH may miss the folders the engine installers use.
-      addInstallDirsToPath();
-      const { cfg, runner } = await boot();
-      const srv = await startServer(runner);
-      runner.start();
-      console.log(`autobots · ${cfg.name} · http://${cfg.host === '0.0.0.0' ? '127.0.0.1' : cfg.host}:${srv.port}${cfg.token ? '  (token required)' : ''}`);
-console.log('Dashboard started at http://127.0.0.1:4790');
-      if (!cfg.onboarding.done) console.log('First time here? Open the dashboard\'s Setup tab, or run "npm run onboard" in another terminal, to pick your project folders and add keys.');
-      const bye = async () => {
-        console.log('stopping, finishing the state write…');
-        await runner.stop();
-        await srv.close();
-        process.exit(0);
-      };
-      process.on('SIGINT', bye);
-      process.on('SIGTERM', bye);
+      await startUp(await boot(), { open: false });
+      break;
+    }
+    case 'start': {
+      // The one command a new user runs: setup the first time (in a terminal), then the runner, then the dashboard in the browser.
+      const b = await boot();
+      const url = `http://127.0.0.1:${b.cfg.port}`;
+      if (await serverUp(b.cfg.port)) {
+        console.log(`autobots is already running: ${url}`);
+        if (!rest.includes('--no-open')) openBrowser(url);
+        return;
+      }
+      if (!b.cfg.onboarding.done && process.stdin.isTTY && !rest.includes('--no-setup')) {
+        const ok = await runOnboard(b, { serverRunning: false, interactive: true, startHint: null });
+        if (!ok) {
+          process.exitCode = 1;
+          return;
+        }
+        console.log('\nStarting autobots…');
+      }
+      await startUp(b, { open: !rest.includes('--no-open') });
       break;
     }
     case 'add': {
@@ -246,12 +312,9 @@ console.log('Dashboard started at http://127.0.0.1:4790');
       return;
     }
     case 'onboard': {
-      // First-run setup. Throwaway state like doctor: nothing gets queued. Config and keys are written to the real data folder.
-      const { cfg, registry } = await boot();
-      const runner = new Runner(cfg, new Store(mkdtempSync(join(tmpdir(), 'ab-onboard-'))), new Log(), registry);
-      await runner.boot();
-      const serverRunning = await fetch(`http://127.0.0.1:${cfg.port}/api/summary`, { signal: AbortSignal.timeout(1500) }).then((r) => r.status > 0, () => false);
-      await onboard(runner, { interactive: !!process.stdin.isTTY && !rest.includes('--check'), serverRunning });
+      const b = await boot();
+      const ok = await runOnboard(b, { serverRunning: await serverUp(b.cfg.port), interactive: !!process.stdin.isTTY && !rest.includes('--check') });
+      if (!ok) process.exitCode = 1;
       return;
     }
     case 'doctor': {
