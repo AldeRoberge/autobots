@@ -27,7 +27,7 @@ describe('install now: which engines can be installed', () => {
     assert.equal(installable('some-custom-cli', 'win32', empty), false);
     const dir = mkdtempSync(join(tmpdir(), 'autobots-inst-'));
     try {
-      writeFileSync(join(dir, 'agy.EXE'), ''); // as PATHEXT spells it, so a case-sensitive file system finds it too
+      writeFileSync(join(dir, 'agy.EXE'), ''); // PATHEXT case, so it matches on case-sensitive file systems too
       assert.equal(installable('agy', 'win32', { PATH: dir, PATHEXT: '.EXE;.CMD' }), false);
     } finally {
       rmSync(dir, { recursive: true, force: true });

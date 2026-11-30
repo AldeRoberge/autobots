@@ -625,8 +625,7 @@ Errors return `{ "error": { "code", "message" } }`.
 ## Development
 
 ```sh
-npm run typecheck
-npm test
+npm run check   # typecheck, then the tests
 ```
 
-`npm test` runs `test/*.test.ts` with the Node test runner.
+`npm test` runs `test/*.test.ts` with the Node test runner. [ARCHITECTURE.md](ARCHITECTURE.md) maps the code: what each module does, how a task flows through them, and where state lives.
