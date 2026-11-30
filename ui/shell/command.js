@@ -24,9 +24,12 @@ export function buildCmd() {
     CMD.mode = localStorage.getItem('ab-cmd-mode') === 'ask' ? 'ask' : 'work';
   } catch { /* ignore */ }
   const scope = h('select', { id: 'cmd-scope', 'aria-label': 'Which project is this for?' });
-  const seg = h('div', { class: 'ask-seg', role: 'group', 'aria-label': 'What to do' });
+  const scopeWrap = h('label', { class: 'cmd-scope', title: 'Which project this is for. Leave on Auto-detect and name the project in your text.' }, ico('repo'), scope, ico('chev', 'cmd-caret'));
+  const seg = h('div', { class: 'cmd-mode', role: 'group', 'aria-label': 'What to do' });
   const ta = h('textarea', { id: 'goal', rows: 2, 'aria-label': 'Describe what you want' });
-  const btn = h('button', { class: 'btn primary', type: 'submit' });
+  const btn = h('button', { class: 'btn primary cmd-send', type: 'submit' });
+  const hint = h('span', { class: 'cmd-hint muted' }, h('kbd', null, 'Enter'), ' to send · ', h('kbd', null, 'Shift'), '+', h('kbd', null, 'Enter'), ' for a new line');
+  const label = (t) => btn.replaceChildren(ico('send'), h('span', null, t));
   const qbox = h('div', { class: 'cmd-q', hidden: true });
   const chipsEl = h('div', { class: 'chips' });
   const fit = () => ((ta.style.height = 'auto'), (ta.style.height = Math.min(180, ta.scrollHeight) + 'px'));
@@ -41,14 +44,16 @@ export function buildCmd() {
     const sig = repos.join('|');
     if (sig !== CMD.sig) {
       CMD.sig = sig;
-      scope.replaceChildren(h('option', { value: '' }, 'Project: detect from what I write'), ...repos.map((n) => h('option', { value: n }, n)), h('option', { value: CMD_ALL }, 'All projects (plan across every repo)'));
+      scope.replaceChildren(h('option', { value: '' }, 'Auto-detect project'), ...repos.map((n) => h('option', { value: n }, n)), h('option', { value: CMD_ALL }, 'All projects'));
     }
     scope.value = CMD.repo;
-    seg.replaceChildren(...[['work', 'Queue work'], ['ask', 'Ask']].map(([k, label]) => h('button', { type: 'button', 'aria-pressed': CMD.mode === k ? 'true' : 'false', onclick: () => { CMD.mode = k; try { localStorage.setItem('ab-cmd-mode', k); } catch { /* ignore */ } pending = null; paint(); ta.focus(); } }, label)));
+    seg.replaceChildren(...[['work', 'Task', 'bolt', 'Queue work for the bots to do'], ['ask', 'Question', 'sparkle', 'Ask about the code; nothing is changed']].map(([k, text, icon, tip]) => h('button', { type: 'button', title: tip, 'aria-pressed': CMD.mode === k ? 'true' : 'false', onclick: () => { CMD.mode = k; try { localStorage.setItem('ab-cmd-mode', k); } catch { /* ignore */ } pending = null; paint(); ta.focus(); } }, ico(icon), text)));
     seg.hidden = all();
     const name = CMD.repo && !all() ? CMD.repo : '';
-    ta.placeholder = !CMD.repo ? 'Tell the bots what to do or ask a question. Name the project, e.g. "In Hexalt, add a dark mode toggle"' : all() ? 'Tell the bots what to do across all your projects… e.g. "Ensure all projects have a version defined like V1.0.0"' : CMD.mode === 'ask' ? `Ask about ${name}… e.g. "How does login work here?"` : `What should the bots do in ${name}?`;
-    btn.textContent = all() ? 'Plan it' : CMD.mode === 'ask' ? 'Ask' : 'Queue it';
+    ta.placeholder = all() ? 'What should change across all your projects? e.g. "Make sure every project has a version like v1.0.0"'
+      : CMD.mode === 'ask' ? (name ? `Ask anything about ${name}, e.g. "How does login work here?"` : 'Ask about a project, e.g. "In Hexalt, how does login work?"')
+      : name ? `What should the bots do in ${name}? e.g. "Add a dark mode toggle"` : 'What should the bots do? Start with the project, e.g. "In Hexalt, add a dark mode toggle"';
+    label(all() ? 'Plan it' : CMD.mode === 'ask' ? 'Ask' : 'Queue task');
     btn.disabled = false;
     chipsEl.hidden = !all();
     qbox.hidden = !pending;
@@ -137,7 +142,7 @@ export function buildCmd() {
         askToggle(true);
         askSend(`About the "${repo}" project: ${text}`);
       } else {
-        btn.textContent = `Reading ${repo}…`;
+        label(`Reading ${repo}…`);
         const r = await api('/api/intake', { repo, text });
         if (r.questions) pending = { repo, text, qs: r.questions };
         else (clear(), queued(r));
@@ -165,6 +170,8 @@ export function buildCmd() {
   ta.addEventListener('input', fit);
   ta.addEventListener('keydown', (e) => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), submit()));
   for (const c of ['Ensure all projects have a version defined like V1.0.0', 'Add a README to every repo that lacks one', 'Add a LICENSE file where missing', 'Fix any failing CI']) chipsEl.append(h('button', { type: 'button', class: 'chip', onclick: () => ((ta.value = c), fit(), ta.focus()) }, c));
-  $('#cmd').replaceChildren(h('div', { class: 'cmd-top' }, scope, seg), h('form', { onsubmit: submit }, h('div', { class: 'grow' }, ta), btn), qbox, chipsEl);
+  $('#cmd').replaceChildren(
+    h('form', { class: 'cmd-box', onsubmit: submit }, ta, h('div', { class: 'cmd-bar' }, seg, scopeWrap, h('span', { class: 'grow' }), hint, btn)),
+    qbox, chipsEl);
   paint();
 }
