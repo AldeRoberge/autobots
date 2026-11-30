@@ -24,7 +24,9 @@
     "signin": "node src/cli.ts signin",
     "test": "node --test \"test/*.test.ts\"",
     "typecheck": "tsc -p . && tsc -p tsconfig.ui.json",
-    "check": "npm run typecheck && npm test"
+    "lint": "node scripts/lint.mjs",
+    "check": "npm run lint && npm run typecheck && npm test",
+    "setup": "node scripts/setup.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
