@@ -8,6 +8,7 @@ import { ask, codeHitsFor, codeTools, type AskEvent, type AskTurn } from './ask.
 import { createGoal, intakeTask, type IntakeAnswer } from './brain.ts';
 import { draftCommitMessage, draftCommitMessages } from './commitmsg.ts';
 import { PROJECT_ROOT } from './config.ts';
+import { isNonce, newNonce, proofFor, proofOk, startDiscovery, type Discovery, type Found } from './lan.ts';
 import { gitJobBusy, gitJobView, moveOrigin, projectDetail, projectOp, projectStatus, startGitJob, type GitOp } from './projectstatus.ts';
 import type { MachineStats } from './machine.ts';
 import type { Runner } from './runner.ts';
@@ -226,6 +227,10 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       pluginErrors: r.registry.loadErrors,
       activity: r.log.ring.slice(-120),
       computers: [{ name: cfg.name, self: true, online: true, seenAt: t0, data: summary() }, ...[...peers.values()].map((p) => ({ name: p.name, self: false, url: p.url, online: p.online, seenAt: p.seenAt, error: p.error, data: p.data }))],
+      /** Computers heard on the network that could not be added by themselves (still announcing in the last minute). */
+      nearby: [...nearby.entries()].filter(([, n]) => t0 - n.at < 60_000 && !peers.has(n.name)).map(([url, n]) => ({ url, ...n })),
+      /** Whether this computer announces itself and looks for others; false says why in `why`. */
+      finding: discovering ? { on: true } : { on: false, why: !cfg.discovery ? 'off in the config file' : !cfg.token ? 'needs a token' : 'only this computer can reach it (host is loopback)' },
     };
   };
 
@@ -271,7 +276,76 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       throw new HttpError(500, 'config_unreadable', 'config.json is not valid JSON, so the list of computers could not be saved');
     }
     file.peers = peerCfg;
+    file.ignoredPeers = [...ignored];
     writeFileSync(f, JSON.stringify(file, null, 2) + '\n');
+  };
+
+  // ── finding computers by themselves (see lan.ts): added once they prove they know the same token ──
+  const LOOPBACK = ['127.0.0.1', 'localhost', '[::1]', '::1'];
+  let discovery: Discovery | undefined;
+  let discovering = false;
+  const ignored = new Set(cfg.ignoredPeers);
+  const nearby = new Map<string, { name: string; ip: string; port: number; why: 'token' | 'unreachable'; at: number }>();
+  const lastTry = new Map<string, number>();
+  const joining = new Set<string>();
+  const joiningIds = new Set<string>();
+  const joinedIds = new Map<string, string>();
+  /** Asks a computer to prove it knows our token. Resolves false for a different token; rejects when it cannot be reached. */
+  const sameToken = async (url: string): Promise<boolean> => {
+    const nonce = newNonce();
+    const res = await fetch(`${url}/api/hello?nonce=${nonce}`, { signal: AbortSignal.timeout(3000) });
+    if (!res.ok) return false; // an older autobots has no /api/hello: it can still be added by typing its address
+    const j = (await res.json().catch(() => ({}))) as { proof?: unknown };
+    return proofOk(cfg.token, nonce, j.proof);
+  };
+  const onFound = async ({ beacon, ip }: Found) => {
+    const url = `http://${ip.includes(':') ? `[${ip}]` : ip}:${beacon.port}`;
+    const known = [...peers.values()].find((p) => p.url === url);
+    if (known) {
+      nearby.delete(url);
+      return;
+    }
+    // One computer announces from every network adapter it has: act on the first address that works, once.
+    if (ignored.has(beacon.name) || joining.has(url) || joiningIds.has(beacon.id) || peers.get(joinedIds.get(beacon.id) ?? '')?.online || now() - (lastTry.get(url) ?? 0) < 30_000) return;
+    // Same name as a computer we already list, listed offline: it moved to a new address, so follow it.
+    const moved = peers.get(joinedIds.get(beacon.id) ?? '') ?? [...peers.values()].find((p) => p.name === beacon.name && !p.online);
+    if (!moved && [...peers.values()].some((p) => p.name === beacon.name && p.online)) return;
+    joining.add(url);
+    joiningIds.add(beacon.id);
+    lastTry.set(url, now());
+    try {
+      if (!(await sameToken(url))) {
+        nearby.set(url, { name: beacon.name, ip, port: beacon.port, why: 'token', at: now() });
+        push();
+        return;
+      }
+      const data = await fetchSummary(url);
+      nearby.delete(url);
+      if (moved) {
+        joinedIds.set(beacon.id, moved.name);
+        moved.url = url;
+        const c = peerCfg.find((x) => x.name === moved.name);
+        if (c) c.url = url;
+        savePeers();
+        r.log.add('info', `${moved.name} is now at ${url}`);
+        void pollPeers();
+        return;
+      }
+      let name = data.name || beacon.name || ip;
+      for (let i = 2; peers.has(name); i++) name = `${data.name || 'computer'} ${i}`;
+      joinedIds.set(beacon.id, name);
+      peerCfg.push({ name, url, auto: true });
+      peers.set(name, { name, url, online: true, seenAt: now(), data });
+      savePeers();
+      r.log.add('info', `found ${name} on the network and added it`);
+      push();
+    } catch {
+      nearby.set(url, { name: beacon.name, ip, port: beacon.port, why: 'unreachable', at: now() });
+      push();
+    } finally {
+      joining.delete(url);
+      joiningIds.delete(beacon.id);
+    }
   };
   /** "192.168.1.20", "desktop:4790" or a full URL → a base URL (port defaults to 4790). */
   const peerUrl = (raw: string) => {
@@ -369,6 +443,12 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       }
       fails.delete(ip);
       return json(res, 200, { ok: true }, { 'set-cookie': `ab_token=${encodeURIComponent(cfg.token)}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict` });
+    }
+    // Open on purpose: it proves this computer knows the token (HMAC of a nonce) without revealing it, so a computer found on the network can be vetted before it is sent the token.
+    if (path === '/api/hello' && req.method === 'GET') {
+      const nonce = url.searchParams.get('nonce') ?? '';
+      if (!cfg.token || !isNonce(nonce)) throw new HttpError(404, 'not_found', 'no route for GET /api/hello');
+      return json(res, 200, { proof: proofFor(cfg.token, nonce), name: cfg.name });
     }
     const isStatic = !path.startsWith('/api/') && !path.startsWith('/evidence/');
     if (!isStatic && !authed(req)) throw new HttpError(401, 'auth_required', 'token required');
@@ -651,7 +731,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const missing = names.filter((_, i) => !picked[i]);
         if (missing.length) throw new HttpError(404, 'no_project', `no project named "${missing[0]}"`);
         try {
-          return json(res, 200, await draftCommitMessages(r.registry, picked as Repo[], AbortSignal.timeout(120_000)));
+          return json(res, 200, await draftCommitMessages(r.registry, picked as Repo[], AbortSignal.timeout(60_000)));
         } catch (e) {
           throw new HttpError(502, 'draft_failed', `could not write the messages: ${oneLine(String((e as Error).message), 200)}`);
         }
@@ -776,6 +856,9 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         let name = String(b.name ?? '').trim() || data.name || new URL(url).hostname;
         for (let i = 2; peers.has(name); i++) name = `${data.name || 'computer'} ${i}`;
         peerCfg.push({ name, url, ...(token ? { token } : {}) });
+        ignored.delete(name);
+        if (data.name) ignored.delete(data.name);
+        nearby.delete(url);
         peers.set(name, { name, url, online: true, seenAt: now(), data });
         savePeers();
         push();
@@ -785,6 +868,10 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const name = String(b.name ?? '');
         const i = peerCfg.findIndex((p) => p.name === name);
         if (i < 0) throw new HttpError(404, 'no_such_peer', `no computer called "${name}"`);
+        // Remember it, or the next announcement from that computer would add it straight back.
+        ignored.add(name);
+        const was = peers.get(name)?.data?.name;
+        if (was) ignored.add(was);
         peerCfg.splice(i, 1);
         peers.delete(name);
         savePeers();
@@ -884,6 +971,13 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     server.listen(cfg.port, cfg.host, () => {
       const addr = server.address();
       const port = typeof addr === 'object' && addr ? addr.port : cfg.port;
+      if (cfg.discovery && cfg.token && !LOOPBACK.includes(cfg.host)) {
+        discovery = startDiscovery({ name: cfg.name, httpPort: port, onFound: (f) => void onFound(f), onError: (m) => {
+            discovering = false;
+            r.log.add('warn', m);
+          } });
+        discovering = true;
+      }
       resolve({
         server,
         port,
@@ -891,6 +985,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
           new Promise<void>((done) => {
             clearInterval(beat);
             clearInterval(peerTimer);
+            discovery?.stop();
             publisher?.stop();
             for (const c of clients) c.end();
             server.close(() => done());

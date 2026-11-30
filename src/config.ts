@@ -57,7 +57,11 @@ export interface Config {
   /** One shared secret (env AUTOBOTS_TOKEN). The browser stores it once; there is no sign-in flow. */
   token: string;
   /** Other computers running autobots; their state is merged into this dashboard. */
-  peers: { name: string; url: string; token?: string }[];
+  peers: { name: string; url: string; token?: string; /** true when it was found on the network rather than typed in */ auto?: boolean }[];
+  /** Computers you removed from the list: they are not added again when they are found on the network. */
+  ignoredPeers: string[];
+  /** Announce this computer on the local network and add the ones found there (needs a non-loopback host and a token). */
+  discovery: boolean;
   /** Provider plugin ids to leave alone. */
   disabledProviders: string[];
   engines: { order: string[]; custom: Record<string, CustomEngine> };
@@ -124,6 +128,8 @@ export function defaults(home: string): Config {
     host: '127.0.0.1',
     token: process.env.AUTOBOTS_TOKEN ?? '',
     peers: [],
+    ignoredPeers: [],
+    discovery: true,
     disabledProviders: [],
     engines: { order: ['claude', 'codex', 'antigravity', 'lmlink', 'bionic', 'api'], custom: {} },
     repos: {},
@@ -199,6 +205,8 @@ export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT
     host: m.host || base.host,
     token: m.token || base.token,
     peers: Array.isArray(m.peers) ? m.peers.filter((p) => p && p.url && p.name) : [],
+    ignoredPeers: Array.isArray(m.ignoredPeers) ? m.ignoredPeers.filter((x): x is string => typeof x === 'string') : [],
+    discovery: typeof m.discovery === 'boolean' ? m.discovery : base.discovery,
     disabledProviders: Array.isArray(m.disabledProviders) ? m.disabledProviders : [],
     engines: {
       order: m.engines?.order ?? base.engines.order,

@@ -197,13 +197,17 @@ function queuePosition(t) {
   const i = q.findIndex((x) => x.id === t.id);
   return i < 0 ? null : { at: i + 1, of: q.length };
 }
+/** A bar whose estimate ran out sweeps quickly left to right instead of sitting near the end, so you can see it is still working.
+ *  The sweep's start is tied to the clock, so a bar that is rebuilt every second keeps one steady rhythm. */
+const OVER_MS = 900;
+const overDelay = () => `animation-delay:-${Date.now() % OVER_MS}ms`;
 const ETA_HELP = 'Estimates are the average of earlier finished stages on this computer. The first runs of a stage have no estimate.';
 /** The bar and its line of numbers for one running attempt. Re-rendered every second by tickLive(). */
 function progressLine(t, a) {
   const p = analyse(a);
   const eta = !p.known ? 'estimating…' : p.over ? 'longer than usual' : p.left > 0 ? `about ${fmtDur(p.left)} left` : 'finishing';
   return h('div', { class: 'pline', 'data-live': `bar|${t.id}|${a.n}`, title: `${Math.round(p.pct * 100)}% done. ${ETA_HELP} Click for every stage.`, onclick: (e) => { e.stopPropagation(); if (drawerId === t.id) $('#ptree')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); else openTask(t.id); } },
-    h('div', { class: 'bar' }, h('i', { style: `width:${Math.round(p.pct * 100)}%` })),
+    h('div', { class: `bar${p.over ? ' over' : ''}` }, h('i', { style: p.over ? overDelay() : `width:${Math.round(p.pct * 100)}%` })),
     h('span', { class: 'muted sm nowrap' }, `${Math.round(p.pct * 100)}% · `, h('span', { 'data-t': a.startedAt, 'data-m': 'elapsed' }, fmtDur(p.elapsed)), ' elapsed · ', eta));
 }
 /** Keeps the live bars and trees moving without a server push. */
@@ -386,7 +390,12 @@ function paintJobs() {
     const bar = b.querySelector('.job-bar');
     if (t) t.textContent = fmtMs(ms);
     // expectMs is an estimate, so the bar stops at 97% until the job really ends.
-    if (bar) bar.style.width = `${Math.min(97, (ms / j.expectMs) * 100)}%`;
+    if (bar) {
+      const over = ms > j.expectMs; // past its estimate: sweep instead of waiting at 97%
+      if (over && !bar.classList.contains('over')) bar.style.animationDelay = `-${Date.now() % OVER_MS}ms`;
+      bar.classList.toggle('over', over);
+      bar.style.width = over ? '' : `${Math.min(97, (ms / j.expectMs) * 100)}%`;
+    }
   }
 }
 setInterval(paintJobs, 200);
@@ -985,62 +994,162 @@ function statusRowsView() {
     .sort((a, b) => { const A = SCOL[key](a), B = SCOL[key](b); return (A < B ? -1 : A > B ? 1 : 0) * dir || a.rank - b.rank; });
 }
 /**
- * The Commit dialog for several projects: one message box per project, each drafted by AI from that project's own changes.
+ * The Commit dialog for several projects: a table with one row per project. Each row drafts its own message with AI
+ * from that project's own changes and shows its own spinner, progress bar and time estimate while it works.
+ * Every message stays editable, and "Write again" (per row, or for all) replaces what is in the box.
  * Resolves to { projectName: message } for the projects that have changes, or null when cancelled.
  */
 function commitDialog(names, many) {
   return new Promise((resolve) => {
-    const d = h('dialog', { class: 'dlg dlg-wide', 'aria-labelledby': 'dlg-t' });
+    const PAR = 4; // drafts running at once; each one already asks two providers
+    const FIRST_GUESS = 9000; // until one draft has finished, assume this long per project
+    const d = h('dialog', { class: 'dlg dlg-xwide', 'aria-labelledby': 'dlg-t' });
     let done = false;
-    const finish = (v) => { if (done) return; done = true; d.close(); d.remove(); resolve(v); };
+    let active = 0;
+    let batchT0 = Date.now();
+    const queue = [];
+    const took = []; // how long each finished draft took, for the estimates
+    const typical = () => (took.length ? took.reduce((a, b) => a + b, 0) / took.length : FIRST_GUESS);
+    const finish = (v) => { if (done) return; done = true; clearInterval(tick); d.close(); d.remove(); resolve(v); };
     const err = h('div', { class: 'dlg-err', role: 'alert' });
-    const status = h('span', { class: 'muted sm' });
-    const rows = new Map(); // name -> { ta, note, clean }
-    const again = h('button', { type: 'button', class: 'btn sm', onclick: () => draft(true) }, 'Write all again');
-    const list = h('div', { class: 'dlg-commits' }, names.map((n) => {
-      const ta = h('textarea', { rows: 3, placeholder: 'Writing a message with AI…', 'aria-label': `Commit message for ${n}` });
+    const rows = new Map(); // name -> { tr, ta, prog, state, t0, t1, note, force, gen }
+
+    for (const n of names) {
+      const ta = h('textarea', { rows: 2, placeholder: 'What changed, in a sentence', 'aria-label': `Commit message for ${n}` });
       ta.addEventListener('input', () => (err.textContent = ''));
-      const note = h('span', { class: 'muted sm' });
-      rows.set(n, { ta, note, clean: false });
-      return h('div', { class: 'dlg-commit' }, h('div', { class: 'dlg-commit-h' }, h('span', { class: 'mono' }, n), note), ta);
-    }));
-    // AI drafts, filled in once they arrive (only into boxes you have not typed in, unless asked to write again).
-    const draft = async (force) => {
-      again.disabled = true;
-      status.textContent = 'Writing a message for each project with AI…';
-      for (const r of rows.values()) if (!r.clean && !r.ta.value.trim()) r.ta.placeholder = 'Writing a message with AI…';
-      try {
-        const res = await api('/api/repos/commit-messages', { repos: names });
-        if (done) return;
-        for (const [n, r] of rows) {
-          r.clean = res.clean.includes(n);
-          r.ta.disabled = r.clean;
-          r.ta.placeholder = r.clean ? 'Nothing to commit' : 'What changed, in a sentence';
-          if (r.clean) { r.ta.value = ''; r.note.textContent = 'nothing changed'; continue; }
-          if (res.messages[n]) {
-            if (force || !r.ta.value.trim()) r.ta.value = res.messages[n];
-            r.note.textContent = '';
-          } else r.note.textContent = res.failed[n] ? `AI could not write one: ${res.failed[n]}` : '';
-        }
-        const failed = Object.keys(res.failed).length;
-        status.textContent = failed ? `Written by AI. ${failed} could not be, type those yourself.` : 'Written by AI from each project’s changes. Edit them freely.';
-      } catch (e) {
-        if (done) return;
-        status.textContent = `${e.message} Type your own below.`;
-        for (const r of rows.values()) r.ta.placeholder = 'What changed, in a sentence';
-      } finally {
-        if (!done) again.disabled = false;
+      const prog = h('td', { class: 'cm-prog' });
+      const r = { name: n, ta, prog, state: 'queued', t0: 0, t1: 0, note: '', force: false, gen: 0 };
+      r.tr = h('tr', null, h('td', { class: 'cm-name mono' }, n), prog, h('td', { class: 'cm-msg' }, ta));
+      rows.set(n, r);
+    }
+
+    const again = (r, label) => h('button', { type: 'button', class: 'btn sm', title: 'Write this message again; it replaces what is in the box', onclick: () => write([r.name], true) }, label);
+    /** One row's status cell: waiting, working (spinner, bar, time), written, nothing to commit or failed. */
+    const paintRow = (r) => {
+      const now = Date.now();
+      const avg = typical();
+      let body;
+      if (r.state === 'queued') {
+        body = h('span', { class: 'pg-line muted' }, h('span', { class: 'pg-wait' }, ico('active', '', 14)), h('span', { class: 'pg-step' }, 'Waiting for a free slot'), h('span', { class: 'pg-time' }, `usually ~${fmtDur(avg)}`));
+      } else if (r.state === 'running') {
+        const spent = now - r.t0;
+        const pct = Math.min(95, Math.round((spent / avg) * 100));
+        const left = took.length ? (spent >= avg ? 'taking a bit longer than usual' : `about ${fmtDur(avg - spent)} left`) : 'estimating…';
+        const over = took.length > 0 && spent >= avg;
+        body = h('span', { class: 'pg-line' }, spinner(12, 'Writing'), h('span', { class: 'pg-step' }, 'Reading changes, writing'),
+          h('span', { class: `bar pg-bar${over ? ' over' : ''}`, title: over ? 'Taking longer than usual, still working' : `${pct}% of the usual time` }, h('i', { style: over ? overDelay() : `width:${pct}%` })),
+          h('span', { class: 'pg-time' }, `${fmtDur(spent)} · ${left}`));
+      } else if (r.state === 'done') {
+        body = h('span', { class: 'pg-line ok' }, h('span', { class: 'pg-wait' }, ico('check', '', 14)), h('span', { class: 'pg-step' }, 'Written by AI'), h('span', { class: 'pg-time' }, `took ${fmtDur(r.t1 - r.t0)}`), again(r, 'Write again'));
+      } else if (r.state === 'clean') {
+        body = h('span', { class: 'pg-line muted' }, h('span', { class: 'pg-wait' }, ico('check', '', 14)), h('span', { class: 'pg-step' }, 'Nothing to commit'));
+      } else {
+        body = h('span', { class: 'pg-line bad' }, h('span', { class: 'pg-wait' }, ico('close', '', 14)), h('span', { class: 'pg-step' }, `AI could not write one: ${r.note} Type your own.`), again(r, 'Try again'));
       }
+      r.prog.replaceChildren(body);
+      r.ta.placeholder = r.state === 'clean' ? 'Nothing to commit' : r.state === 'queued' || r.state === 'running' ? 'Writing a message with AI…' : 'What changed, in a sentence';
     };
+
+    // The strip above the table: counts, time elapsed, time left, one overall bar.
+    const ico$ = h('span', { class: 'pg-wait' });
+    const title$ = h('b');
+    const text$ = h('span', { class: 'muted sm' });
+    const fill$ = h('i', { style: 'width:0' });
+    const againAll = h('button', { type: 'button', class: 'btn sm', title: 'Write every message again; it replaces what is in the boxes', onclick: () => { batchT0 = Date.now(); write(names, true); } }, 'Write all again');
+    const banner = h('div', { class: 'pjob', role: 'status' }, h('div', { class: 'pjob-h' }, ico$, title$, text$, h('span', { class: 'grow' }), againAll), h('div', { class: 'bar' }, fill$));
+    const commitBtn = h('button', { type: 'submit', class: 'btn primary' }, 'Commit');
+    const paintBanner = () => {
+      const rs = [...rows.values()];
+      const n = rs.length;
+      const now = Date.now();
+      const avg = typical();
+      const run = rs.filter((r) => r.state === 'running');
+      const wait = rs.filter((r) => r.state === 'queued');
+      const bad = rs.filter((r) => r.state === 'failed').length;
+      const fin = n - run.length - wait.length;
+      const busyNow = run.length + wait.length > 0;
+      const share = (fin + run.reduce((a, r) => a + Math.min(0.95, (now - r.t0) / avg), 0)) / n;
+      let etaMs = null;
+      if (busyNow && took.length) {
+        const rem = run.map((r) => Math.max(0, avg - (now - r.t0)));
+        etaMs = Math.round(Math.max(0, ...rem, (rem.reduce((a, b) => a + b, 0) + wait.length * avg) / Math.min(PAR, run.length + wait.length)));
+      }
+      ico$.replaceChildren(busyNow ? spinner(14, 'Writing') : ico(bad ? 'attention' : 'check', '', 14));
+      title$.textContent = busyNow ? `Writing messages for ${n} project${n === 1 ? '' : 's'}` : bad ? 'Messages written, some need you' : 'All messages written';
+      text$.textContent = `${fin} of ${n} done${bad ? `, ${bad} failed` : ''}${busyNow ? ` · ${run.length} writing · ${fmtDur(now - batchT0)} elapsed · ${leftText(etaMs)}` : ` · took ${fmtDur(now - batchT0)}`}`;
+      fill$.style.width = `${Math.round(share * 100)}%`;
+      againAll.disabled = busyNow;
+    };
+    // Only the moving parts repaint, so typing and clicking are never interrupted.
+    const tick = setInterval(() => {
+      for (const r of rows.values()) if (r.state === 'queued' || r.state === 'running') paintRow(r);
+      paintBanner();
+    }, 250);
+
+    /** Draft one project's message. A newer request for the same project (gen) makes this answer obsolete. */
+    const run = async (r) => {
+      const gen = r.gen;
+      r.state = 'running';
+      r.t0 = Date.now();
+      paintRow(r);
+      try {
+        const res = await api('/api/repos/commit-messages', { repos: [r.name] });
+        if (done || gen !== r.gen) return;
+        r.t1 = Date.now();
+        if (res.clean.includes(r.name)) {
+          r.state = 'clean';
+          r.ta.value = '';
+          r.ta.disabled = true;
+        } else if (res.messages[r.name]) {
+          r.state = 'done';
+          took.push(r.t1 - r.t0);
+          if (r.force || !r.ta.value.trim()) r.ta.value = res.messages[r.name]; // never over something you typed, unless you asked
+        } else {
+          r.state = 'failed';
+          r.note = res.failed[r.name] || 'No message came back.';
+        }
+      } catch (e) {
+        if (done || gen !== r.gen) return;
+        r.t1 = Date.now();
+        r.state = 'failed';
+        r.note = e.message.replace(/^could not write the messages: /, '');
+      }
+      paintRow(r);
+    };
+    const pump = () => {
+      while (!done && active < PAR && queue.length) {
+        const r = rows.get(queue.shift());
+        active++;
+        run(r).finally(() => { active--; pump(); });
+      }
+      paintBanner();
+    };
+    const write = (list, force) => {
+      for (const n of list) {
+        const r = rows.get(n);
+        r.state = 'queued';
+        r.force = force;
+        r.gen++;
+        r.ta.disabled = false;
+        paintRow(r);
+        if (!queue.includes(n)) queue.push(n);
+      }
+      pump();
+    };
+
     d.append(h('form', {
       method: 'dialog',
       onsubmit: (e) => {
         e.preventDefault();
         const out = {};
         for (const [n, r] of rows) {
-          if (r.clean) continue;
+          if (r.state === 'clean') continue;
           const v = r.ta.value.trim();
-          if (!v) { err.textContent = `${n} needs a commit message.`; r.ta.scrollIntoView({ block: 'center' }); return r.ta.focus(); }
+          if (!v) {
+            err.textContent = r.state === 'queued' || r.state === 'running' ? `${n} is still being written. Wait for it, or type your own message.` : `${n} needs a commit message.`;
+            r.ta.scrollIntoView({ block: 'center' });
+            return r.ta.focus();
+          }
           out[n] = v;
         }
         if (!Object.keys(out).length) { err.textContent = 'Nothing has changed in the selected projects.'; return; }
@@ -1048,25 +1157,35 @@ function commitDialog(names, many) {
       },
     },
     h('div', { class: 'dlg-head' }, h('span', { class: 'dlg-ico' }, ico('commit', '', 18)), h('h3', { id: 'dlg-t' }, `Commit changes in ${many}`)),
-    h('p', { class: 'dlg-msg' }, 'Everything that changed in each project, new files included, is staged and committed with that project’s own message. AI drafts each one from its changes; edit any before you commit.'),
-    list,
-    h('div', { class: 'dlg-sug' }, status, h('span', { class: 'grow' }), again),
+    h('p', { class: 'dlg-msg' }, 'Everything that changed in each project, new files included, is staged and committed with that project’s own message. AI drafts each one from its changes. Edit any message, or write it again to replace it.'),
+    banner,
+    h('div', { class: 'cm-wrap' }, h('table', { class: 'cm-table' },
+      h('thead', null, h('tr', null, h('th', null, 'Project'), h('th', null, 'Status'), h('th', null, 'Commit message'))),
+      h('tbody', null, [...rows.values()].map((r) => r.tr)))),
     err,
     h('p', { class: 'dlg-note' }, 'Check the rows first for files you do not want in the commit. Nothing is pushed.'),
     h('div', { class: 'dlg-acts' },
       h('button', { type: 'button', class: 'btn', onclick: () => finish(null) }, 'Cancel'),
-      h('button', { type: 'submit', class: 'btn primary' }, 'Commit'))));
+      commitBtn)));
     d.addEventListener('cancel', (e) => (e.preventDefault(), finish(null)));
     d.addEventListener('mousedown', (e) => e.target === d && finish(null));
     document.body.append(d);
     d.showModal();
+    write(names, false);
     rows.values().next().value?.ta.focus();
-    draft(false);
   });
 }
+/** The ticked projects an operation would actually change: the same ones the button's count shows. */
+const NEEDS = { pull: 'behind', push: 'ahead', commit: 'changed' };
 async function bulkOp(op) {
-  const names = [...PS.sel];
+  let names = [...PS.sel];
   if (!names.length || PS.busy) return;
+  const key = NEEDS[op];
+  if (key) {
+    const rows = new Map(statusRows().map((x) => [x.name, x]));
+    names = names.filter((n) => rows.get(n)?.[key]);
+    if (!names.length) return toast(op === 'pull' ? 'Nothing to pull in the selection as of the last fetch. Fetch first to check the remotes.' : op === 'push' ? 'No unpushed commits in the selection.' : 'No uncommitted changes in the selection.');
+  }
   const verb = { fetch: 'Fetch', pull: 'Pull (fast-forward only)', push: 'Push', commit: 'Commit all changes in' }[op];
   let message;
   let messages;
@@ -1132,8 +1251,9 @@ function progBody(r) {
   if (r.state === 'queued') return h('span', { class: 'pg-line muted' }, h('span', { class: 'pg-wait' }, ico('active', '', 14)), h('span', { class: 'pg-step' }, 'Waiting for a free slot'), r.etaMs != null ? h('span', { class: 'pg-time' }, `usually takes ${fmtDur(r.etaMs)}`) : null);
   if (jobDone(r)) return h('span', { class: `pg-line ${r.ok ? 'ok' : 'bad'}` }, h('span', { class: 'pg-wait' }, ico(r.ok ? 'check' : 'close', '', 14)), h('span', { class: 'pg-step' }, r.step), r.startedAt && r.endedAt ? h('span', { class: 'pg-time muted' }, `took ${fmtDur(r.endedAt - r.startedAt)}`) : null);
   const pct = r.pct == null ? null : Math.round(r.pct * 100);
+  const over = pct == null && r.etaMs === 0; // only a guess from earlier runs, and it has run out
   return h('span', { class: 'pg-line' }, spinner(12, 'Working'), h('span', { class: 'pg-step' }, r.step),
-    h('span', { class: `bar pg-bar${pct == null ? ' ind' : ''}`, title: pct == null ? 'git gives no numbers for this step' : `${pct}% of this step` }, h('i', { style: pct == null ? '' : `width:${pct}%` })),
+    h('span', { class: `bar pg-bar${pct == null ? (over ? ' over' : ' ind') : ''}`, title: over ? 'Taking longer than usual, still working' : pct == null ? 'git gives no numbers for this step' : `${pct}% of this step` }, h('i', { style: over ? overDelay() : pct == null ? '' : `width:${pct}%` })),
     h('span', { class: 'pg-time' }, `${fmtDur(now - (r.startedAt ?? now))} elapsed · ${leftText(r.etaMs)}`));
 }
 /** The strip above the table: how many projects are done, how long it has run and how long is left. */
@@ -1164,12 +1284,19 @@ function paintStatus() {
   buildStatus();
 }
 const orderBtn = (kind, label, onclick, disabled) => h('button', { type: 'button', class: 'btn sm icon', title: label, 'aria-label': label, disabled, onclick }, svg(ARROW[kind]));
-const COL_CHOICES = [...PS_STATUS.map(([k, l]) => [k, l]), ['open', 'Open tasks'], ...SWITCHES.map(([k, l]) => ['sw:' + k, l]), ['order', 'Order buttons']];
+const COL_GROUPS = [
+  ['Status', PS_STATUS.map(([k, l]) => [k, l])],
+  ['Tasks', [['open', 'Open tasks']]],
+  ['What autobots does on its own', SWITCHES.map(([k, l]) => ['sw:' + k, l])],
+  ['Order', [['order', 'Up / down buttons']]],
+];
+const COL_CHOICES = COL_GROUPS.flatMap(([, list]) => list);
 /** The Columns button and its list of tick boxes. The choice is kept in this browser. */
 function columnMenu() {
   const box = h('div', { class: 'colmenu', role: 'group', 'aria-label': 'Columns to show' },
-    COL_CHOICES.map(([k, label]) => h('label', null, h('input', { type: 'checkbox', checked: colOn(k), onchange: (e) => { e.target.checked ? colsHidden.delete(k) : colsHidden.add(k); saveCols(); paintStatus(); } }), ' ', label)),
-    h('button', { type: 'button', class: 'linkbtn', onclick: () => { COL_CHOICES.forEach(([k]) => colsHidden.delete(k)); saveCols(); paintStatus(); } }, 'Show all'));
+    COL_GROUPS.map(([title, list]) => h('div', { class: 'colgrp' }, h('div', { class: 'colh' }, title),
+      list.map(([k, label]) => h('label', null, h('input', { type: 'checkbox', checked: colOn(k), onchange: (e) => { e.target.checked ? colsHidden.delete(k) : colsHidden.add(k); saveCols(); paintStatus(); } }), h('span', null, label))))),
+    h('div', { class: 'colfoot' }, h('button', { type: 'button', class: 'linkbtn', onclick: () => { COL_CHOICES.forEach(([k]) => colsHidden.delete(k)); saveCols(); paintStatus(); } }, 'Show all'), h('button', { type: 'button', class: 'linkbtn', onclick: () => { COL_DEFAULT_OFF.forEach((k) => colsHidden.add(k)); COL_CHOICES.forEach(([k]) => { if (!COL_DEFAULT_OFF.includes(k)) colsHidden.delete(k); }); saveCols(); paintStatus(); } }, 'Reset')));
   return h('span', { class: 'colwrap' },
     h('button', { type: 'button', class: 'btn sm', 'aria-expanded': String(colMenuOpen), title: 'Choose which columns to show', onclick: (e) => { e.stopPropagation(); colMenuOpen = !colMenuOpen; paintStatus(); } }, 'Columns'),
     colMenuOpen ? box : null);
@@ -1224,7 +1351,7 @@ function buildStatus() {
     commit: () => {
       const list = picked.filter((x) => x.changed), c = sum(list, (x) => x.changed);
       return [list.length, list.length
-        ? `Commit ${plural(list.length, 'project')}: stages and commits ${plural(c, 'changed file')} with one message (AI drafts it, you edit). Nothing is pushed.`
+        ? `Commit ${plural(list.length, 'project')}: stages and commits ${plural(c, 'changed file')} each with its own message (AI drafts them, you edit). Nothing is pushed.`
         : 'No uncommitted changes in the selection.'];
     },
     push: () => {
@@ -1297,7 +1424,7 @@ function buildStatus() {
       h('span', { class: 'grow muted sm' }, n ? `${n} selected` : `${rows.length} of ${everyone.length} projects`),
       opBtn('fetch', 'Fetch', 'Ask the remotes for news. Changes no file in your working folders.'),
       opBtn('pull', 'Pull', 'Fast-forward each selected project to its remote. Refuses if it would need a merge.'),
-      opBtn('commit', 'Commit', 'Stage and commit every change in each selected project, with one message you type.'),
+      opBtn('commit', 'Commit', 'Stage and commit every change in each selected project, each with its own message that AI drafts and you can edit.'),
       opBtn('push', 'Push', 'Push each selected project’s unpushed commits. Never forces.'),
       columnMenu(),
       h('button', { type: 'button', class: 'btn sm', disabled: PS.loading, title: 'Read git and GitHub again', onclick: () => loadStatus(true) }, PS.loading ? 'Refreshing…' : 'Refresh')),
@@ -2575,7 +2702,13 @@ function computersView() {
     relabel(go, 'Add');
   } },
     h('b', null, 'Add a computer'),
-    h('div', { class: 'meta', style: 'margin:4px 0 8px' }, 'Run autobots on the other computer, then type its address. Its name and status fill in by themselves.'),
+    S.finding?.on
+      ? h('div', { class: 'meta', style: 'margin:4px 0 8px' }, ico('running', 'spin s-running', 12), ' Looking for other computers on this network. Any computer running autobots with the same token shows up here by itself.')
+      : h('div', { class: 'meta', style: 'margin:4px 0 8px' }, `Computers are not found automatically here (${S.finding?.why || 'unknown'}). Run autobots on the other computer, then type its address.`),
+    (S.nearby || []).map((n) => h('div', { class: 'meta s-failed', style: 'margin:4px 0 8px' },
+      n.why === 'token' ? `${n.name || n.ip} (${n.ip}) is on the network but uses a different token. ` : `${n.name || n.ip} (${n.ip}) answered but could not be reached over HTTP; a firewall may be blocking port ${n.port}. `,
+      n.why === 'token' ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); addr.value = n.ip; tok.style.display = 'block'; tok.focus(); } }, 'Add it with its token') : null)),
+    h('div', { class: 'meta', style: 'margin:8px 0 4px' }, 'Or type its address:'),
     h('div', { style: 'display:flex;gap:8px' }, addr, go),
     tok,
     h('a', { href: '#', class: 'sm', style: 'display:inline-block;margin-top:6px', onclick: (e) => { e.preventDefault(); tok.style.display = 'block'; e.target.remove(); } }, 'It uses a different token'),
@@ -2583,7 +2716,7 @@ function computersView() {
   return h('div', { class: 'grid' }, S.computers.map((c) => {
     const d = c.data;
     return h('div', { class: 'box', style: 'padding:12px 16px' },
-      h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('span', { class: `dot ${c.online ? 'ok' : 'error'}`, style: 'margin:0' }), h('b', { class: 'grow' }, c.name, c.self ? ' (this computer)' : ''), c.url ? h('a', { href: c.url, target: '_blank', rel: 'noreferrer', class: 'sm' }, 'open') : null, c.self || S.hosted ? null : h('button', { class: 'btn sm', title: 'Stop showing this computer', onclick: async () => (await askDialog({ title: `Remove ${c.name}?`, icon: 'trash', tone: 'danger', message: 'This computer stops showing in the list and its tasks and projects disappear from this dashboard.', note: 'Nothing is deleted on that computer. Use “Add a computer” on this tab to bring it back.', confirmLabel: 'Remove' })) && act('/api/peers/remove', { name: c.name }, `Removed ${c.name}`) }, 'Remove')),
+      h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('span', { class: `dot ${c.online ? 'ok' : 'error'}`, style: 'margin:0' }), h('b', { class: 'grow' }, c.name, c.self ? ' (this computer)' : ''), c.url ? h('a', { href: c.url, target: '_blank', rel: 'noreferrer', class: 'sm' }, 'open') : null, c.self || S.hosted ? null : h('button', { class: 'btn sm', title: 'Stop showing this computer', onclick: async () => (await askDialog({ title: `Remove ${c.name}?`, icon: 'trash', tone: 'danger', message: 'This computer stops showing in the list and its tasks and projects disappear from this dashboard.', note: 'Nothing is deleted on that computer. It is not added again by itself; type its address under “Add a computer” to bring it back.', confirmLabel: 'Remove' })) && act('/api/peers/remove', { name: c.name }, `Removed ${c.name}`) }, 'Remove')),
       c.online && d
         ? [h('div', { class: 'meta' }, h('span', { class: d.paused ? 's-running' : 's-ok', style: 'font-weight:600' }, d.paused ? 'Paused' : 'Running'), ' · loop ', when(d.tickAt), ' · up ', when(d.startedAt, 'elapsed')),
            h('div', { class: 'meta' }, ...(c.self
@@ -3394,7 +3527,7 @@ function openMore() {
     h('div', { class: 'sheet-bg', onclick: close }),
     h('div', { class: 'sheet-in', role: 'dialog', 'aria-label': 'More' },
       h('div', { class: 'grab' }),
-      TABS.filter(([k]) => !BAR.some(([b]) => b === k)).map(([k, label]) => h('button', { type: 'button', class: 'li', onclick: go(k) }, h('span', { class: 'li-i' }, tabIcon(k)), h('span', { class: 'grow' }, label), ico('chev', 'muted'))),
+      navTabs().filter(([k]) => !BAR.some(([b]) => b === k)).map(([k, label]) => h('button', { type: 'button', class: 'li', onclick: go(k) }, h('span', { class: 'li-i' }, tabIcon(k)), h('span', { class: 'grow' }, label), ico('chev', 'muted'))),
       S && !S.hosted ? h('button', { type: 'button', class: 'li', onclick: () => { close(); askToggle(true); } }, h('span', { class: 'li-i' }, ico('sparkle')), h('span', { class: 'grow' }, 'Ask AI'), ico('chev', 'muted')) : null,
       S && !S.hosted ? h('button', { type: 'button', class: 'li', onclick: () => { close(); act('/api/runner', { paused: !S.computer.paused }); } }, h('span', { class: 'li-i' }, tabIcon(S.computer.paused ? 'play' : 'pause')), h('span', { class: 'grow' }, S.computer.paused ? 'Resume all work' : 'Pause all work')) : null,
       h('button', { type: 'button', class: 'li', onclick: () => { close(); $('#theme').click(); } }, h('span', { class: 'li-i' }, tabIcon('theme')), h('span', { class: 'grow' }, 'Toggle light or dark'))));
@@ -3962,6 +4095,10 @@ function openLost(since) {
 // ───────── shell ─────────
 const view ={ name: 'home' };
 const TABS = [['home', 'Overview'], ['team', 'Agents'], ['tasks', 'Tasks'], ['projects', 'Projects'], ['branches', 'Branches'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['stats', 'Stats'], ['computers', 'Computers'], ['activity', 'Activity'], ['onboarding', 'Setup'], ['settings', 'Settings']];
+/** Once setup is finished (or on the read-only copy, which has none) the Setup tab goes away; Settings links to it instead. */
+const setupHidden = () => !S.onboarding || S.onboarding.done;
+/** The tabs to list in the sidebar, the More sheet and the Go to menu. The Setup page itself stays reachable at #onboarding. */
+const navTabs = () => TABS.filter(([k]) => k !== 'onboarding' || !setupHidden());
 // Themes. 'system' follows the OS; 'dark'/'light' are built in; the rest are custom (CSS in app.css).
 const THEMES = [
   { id: 'system', name: 'Match my computer', note: 'Light or dark, whichever your system uses' },
@@ -3990,11 +4127,19 @@ function settingsView() {
     return h('button', { type: 'button', class: 'theme-opt', 'aria-pressed': cur === t.id ? 'true' : 'false', title: t.note, onclick: () => applyTheme(t.id) },
       sw, h('b', null, t.name), h('span', { class: 'muted sm' }, t.note));
   }));
+  const ob = S.onboarding;
   return h('div', null,
     h('h2', null, 'Settings'),
     h('h3', null, 'Theme'),
     h('p', { class: 'muted sm' }, 'Pick a look. It is saved in this browser only.'),
-    grid);
+    grid,
+    ob && !S.hosted ? [
+      h('h3', null, 'Setup'),
+      h('p', { class: 'muted sm' }, ob.done ? 'Setup is finished. Come back to change your project folders, sign in an engine or add API keys.' : 'Setup is not finished yet.'),
+      h('div', { class: 'box' }, ob.steps.map((s) => h('div', { class: 'row', style: 'padding:8px 16px;align-items:center;flex-wrap:wrap;row-gap:2px' },
+        h('span', { class: `dot ${SU_DOT[s.status]}`, style: 'margin-top:0' }), h('b', { style: 'min-width:110px' }, s.label), h('span', { class: 'meta', style: 'margin:0;flex:1 1 220px;min-width:0;overflow-wrap:anywhere' }, s.detail)))),
+      h('div', { style: 'margin-top:10px' }, h('a', { class: 'btn', href: '#onboarding' }, ob.done ? 'Open setup' : 'Continue setup')),
+    ] : null);
 }
 // Inline SVG icons for the header tabs (static strings, stroke uses currentColor).
 const TAB_ICONS = {
@@ -4179,7 +4324,7 @@ function setupView() {
     suCard(by.engines, '2. Engines and accounts', ...suEngines()),
     suCard(by.providers, '3. API keys', ...suKeys()),
     h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap' },
-      h('button', { class: 'btn primary', type: 'button', onclick: async () => { try { await api('/api/onboarding/done', {}); toast('Setup finished'); location.hash = '#home'; } catch (e) { toast(e.message, true); } } }, ob.done ? 'Back to the overview' : todo ? 'Skip for now' : 'Finish setup'),
+      h('button', { class: 'btn primary', type: 'button', onclick: async () => { try { if (!ob.done) { await api('/api/onboarding/done', {}); toast('Setup finished. You can find it again in Settings.'); } location.hash = ob.done ? '#settings' : '#home'; } catch (e) { toast(e.message, true); } } }, ob.done ? 'Back to settings' : todo ? 'Skip for now' : 'Finish setup'),
       h('span', { class: 'muted sm' }, 'Prefer the terminal? Run "npm run onboard".')));
 }
 
@@ -4344,9 +4489,10 @@ function render(force) {
   const blocked = S.tasks.filter((t) => t.status === 'blocked').length;
   const okP = S.providers.filter((p) => p.health.status === 'ok').length;
   const counts = { tasks: open, projects: (S.repos || []).length, ideas: S.ideas.filter((i) => !i.vetoed).length, providers: `${okP}/${S.providers.filter((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled').length}`, computers: S.computers.filter((c) => c.online).length, home: blocked || '', team: allAgents().length, onboarding: (S.onboarding?.steps || []).filter((s) => s.status === 'todo').length || '' };
-  const navCur = view.name === 'project' ? 'projects' : view.name;
+  // The finished Setup page lives under Settings, so Settings is the tab that lights up while it is open.
+  const navCur = view.name === 'project' ? 'projects' : view.name === 'onboarding' && setupHidden() ? 'settings' : view.name;
   paintTabbar(counts);
-  $('#nav').replaceChildren(...TABS.flatMap(([k, label]) => [
+  $('#nav').replaceChildren(...navTabs().flatMap(([k, label]) => [
     k === 'providers' ? h('div', { class: 'nav-sep', role: 'separator' }) : null,
     h('a', { href: `#${k}`, 'aria-current': navCur === k ? 'page' : null }, tabIcon(k), label, counts[k] || counts[k] === 0 ? h('span', { class: `cnt${k === 'home' && blocked ? ' attn' : ''}` }, counts[k]) : null),
   ]).filter(Boolean));
@@ -4672,7 +4818,7 @@ function boot() {
       if (S && !S.hosted) items.push({ label: 'Ask AI', icon: 'text', hint: 'A', run: () => askToggle(true) });
       // The read-only hosted copy hides the header's pause button, so the menu leaves it out too.
       if (S && !S.hosted) items.push({ label: S.computer.paused ? 'Resume work' : 'Pause work', icon: S.computer.paused ? 'play' : 'pause', run: () => $('#pause')?.click() });
-      items.push({ label: 'Go to', icon: 'goto', sub: TABS.map(([k, label]) => ({ label, icon: k, current: view.name === k, run: () => (location.hash = `#${k}`) })) });
+      items.push({ label: 'Go to', icon: 'goto', sub: navTabs().map(([k, label]) => ({ label, icon: k, current: view.name === k, run: () => (location.hash = `#${k}`) })) });
       const cur = currentTheme();
       items.push({
         label: 'Theme',
