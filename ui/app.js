@@ -3601,7 +3601,7 @@ function projectView() {
       paused ? h('span', { class: 'label paused' }, 'Paused') : null,
       r.deploy ? h('span', { class: 'label' }, 'deploys') : null) : null,
     h('nav', { class: 'utabs', 'aria-label': 'Project sections' },
-      utab('repo', 'Overview', ag.length || null, null),
+      utab('repo', 'Overview', null, null),
       utab('queued', 'Open tasks', open.length + tasks.filter((t) => t.status === 'running').length, go('#tasks', 'open')),
       utab('blocked', 'Needs you', blocked.length, go('#tasks', 'blocked'), true),
       utab('idea', 'Ideas', ideas.length, go('#ideas')),
