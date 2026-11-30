@@ -6,7 +6,7 @@ import { join, normalize, sep } from 'node:path';
 import { askAssistant, type ChatTurn } from './assistant.ts';
 import { ask, codeHitsFor, codeTools, type AskEvent, type AskTurn } from './ask.ts';
 import { createGoal, intakeTask, type IntakeAnswer } from './brain.ts';
-import { draftCommitMessage } from './commitmsg.ts';
+import { draftCommitMessage, draftCommitMessages } from './commitmsg.ts';
 import { PROJECT_ROOT } from './config.ts';
 import { gitJobBusy, gitJobView, moveOrigin, projectDetail, projectOp, projectStatus, startGitJob, type GitOp } from './projectstatus.ts';
 import type { MachineStats } from './machine.ts';
@@ -16,6 +16,7 @@ import { estimateSpend } from './usage.ts';
 import { buildStats } from './stats.ts';
 import { buildHistory } from './providerhistory.ts';
 import { installBusy, installView, startInstall } from './installer.ts';
+import { applyRoots, markDone, onboardingStatus, Scans, validateRoots } from './onboarding.ts';
 import { branchesView } from './branches.ts';
 import { buildSpendReport, parseLimits, readLimits, writeLimits } from './spend.ts';
 import { stageAverages } from './progress.ts';
@@ -106,6 +107,7 @@ interface Summary {
 export function startServer(r: Runner): Promise<{ server: Server; port: number; close: () => Promise<void> }> {
   const { cfg, store } = r;
   if (cfg.host !== '127.0.0.1' && cfg.host !== 'localhost' && !cfg.token) return Promise.reject(new Error(`refusing to listen on ${cfg.host} without a token (set AUTOBOTS_TOKEN)`));
+  const scans = new Scans();
   const peerCfg = cfg.peers.map((p) => ({ ...p }));
   const peers = new Map<string, PeerInfo>(peerCfg.map((p) => [p.name, { name: p.name, url: p.url.replace(/\/$/, ''), online: false }]));
   const clients = new Set<ServerResponse>();
@@ -209,6 +211,8 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       manualOrder: !!store.state.repoOrder?.length,
       repos: r.repos.map((x) => ({ ranked: !!store.state.repoOrder?.includes(x.name), name: x.name, defaultBranch: x.defaultBranch, deliver: r.deliverFor(x), github: x.github, hasOrigin: x.hasOrigin, remote: x.remote, preview: !!cfg.repos[x.name]?.preview, deploy: !!x.deploy, open: store.state.tasks.filter((t) => t.repo === x.name && ['inbox', 'queued', 'running'].includes(t.status)).length, switches: r.projectSwitches(x.name), locked: lockedSwitches(x) })),
       engines: r.engineStatus(),
+      /** First-run setup: what is ready and what is missing (the Setup tab and the "finish setup" banner). */
+      onboarding: onboardingStatus(r),
       /** "Install now" jobs of this session, by engine name. */
       installs: installView(),
       /** The Statistics tab: quality over 7-day windows, tokens per day, engines ranked. */
@@ -388,6 +392,11 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         return json(res, 200, url.searchParams.get('since') === v.sig ? { sig: v.sig, same: true } : v);
       }
       if (path === '/api/repos/git/job') return json(res, 200, { job: gitJobView(), now: now() });
+      if (path === '/api/onboarding') return json(res, 200, onboardingStatus(r));
+      if (path === '/api/onboarding/scan') {
+        const id = url.searchParams.get('id');
+        return json(res, 200, { scan: scans.view(id ? Number(id) : undefined) });
+      }
       if (path === '/api/repos/status') {
         const list = await Promise.all(r.repos.map((x) => projectStatus(x)));
         return json(res, 200, { at: now(), repos: list });
@@ -608,9 +617,11 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       if (path === '/api/repos/git') {
         const op = String(b.op ?? '') as GitOp;
         if (!['fetch', 'pull', 'push', 'commit'].includes(op)) throw new HttpError(400, 'bad_op', 'op must be fetch, pull, push or commit');
-        const message = String(b.message ?? '');
-        if (op === 'commit' && !message.trim()) throw new HttpError(400, 'bad_message', 'a commit message is required');
         const names = Array.isArray(b.repos) ? b.repos.map(String) : [];
+        // One message for every project, or `messages`: each project's own (a project with none is committed only if it has nothing to commit).
+        const each = b.messages && typeof b.messages === 'object' && !Array.isArray(b.messages) ? (b.messages as Record<string, unknown>) : null;
+        const message: string | Record<string, string> = each ? Object.fromEntries(names.map((n) => [n, String(each[n] ?? b.message ?? '')])) : String(b.message ?? '');
+        if (op === 'commit' && !(typeof message === 'string' ? message : Object.values(message).join('')).trim()) throw new HttpError(400, 'bad_message', 'a commit message is required');
         if (!names.length || names.length > 100) throw new HttpError(400, 'bad_repos', 'repos must be a list of 1 to 100 project names');
         const picked = names.map((n) => r.repos.find((x) => x.name === n));
         const missing = names.filter((_, i) => !picked[i]);
@@ -630,6 +641,19 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
           return json(res, 200, await draftCommitMessage(r.registry, picked as Repo[], AbortSignal.timeout(45_000)));
         } catch (e) {
           throw new HttpError(502, 'draft_failed', `could not write a message: ${oneLine(String((e as Error).message), 200)}`);
+        }
+      }
+      if (path === '/api/repos/commit-messages') {
+        // One draft per project for the Commit dialog, each from that project's own changes. Nothing is staged or committed.
+        const names = Array.isArray(b.repos) ? b.repos.map(String) : [];
+        if (!names.length || names.length > 100) throw new HttpError(400, 'bad_repos', 'repos must be a list of 1 to 100 project names');
+        const picked = names.map((n) => r.repos.find((x) => x.name === n));
+        const missing = names.filter((_, i) => !picked[i]);
+        if (missing.length) throw new HttpError(404, 'no_project', `no project named "${missing[0]}"`);
+        try {
+          return json(res, 200, await draftCommitMessages(r.registry, picked as Repo[], AbortSignal.timeout(120_000)));
+        } catch (e) {
+          throw new HttpError(502, 'draft_failed', `could not write the messages: ${oneLine(String((e as Error).message), 200)}`);
         }
       }
       if (path === '/api/repos/origin') {
@@ -777,6 +801,62 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         }
         push();
         return json(res, 200, { ok: true });
+      }
+      if (path === '/api/onboarding/scan') {
+        const mode = String(b.mode ?? 'common');
+        if (mode !== 'common' && mode !== 'folder' && mode !== 'drive') throw new HttpError(400, 'bad_mode', 'mode must be "common", "folder" or "drive"');
+        try {
+          const job = scans.start(mode, { path: String(b.path ?? ''), roots: cfg.roots, onChange: push });
+          return json(res, 202, { id: job.id });
+        } catch (e) {
+          throw new HttpError(400, 'bad_path', (e as Error).message);
+        }
+      }
+      if (path === '/api/onboarding/scan/cancel') {
+        scans.cancel();
+        return json(res, 200, { ok: true });
+      }
+      if (path === '/api/onboarding/roots') {
+        let roots: string[];
+        try {
+          roots = validateRoots(b.roots);
+        } catch (e) {
+          throw new HttpError(400, 'bad_roots', (e as Error).message);
+        }
+        let repos: number;
+        try {
+          repos = await applyRoots(r, roots);
+        } catch (e) {
+          throw new HttpError(500, 'save_failed', (e as Error).message);
+        }
+        r.log.add('info', `project folders set: ${roots.join(', ')} (${repos} projects)`);
+        push();
+        return json(res, 200, { roots, repos });
+      }
+      if (path === '/api/onboarding/done') {
+        try {
+          markDone(r);
+        } catch (e) {
+          throw new HttpError(500, 'save_failed', (e as Error).message);
+        }
+        push();
+        return json(res, 200, { ok: true });
+      }
+      m = /^\/api\/providers\/([\w-]+)\/key$/.exec(path);
+      if (m) {
+        if (typeof b.var !== 'string' || typeof b.value !== 'string') throw new HttpError(400, 'bad_key', 'send {"var": "NAME", "value": "the key"}, or an empty value to remove it');
+        try {
+          r.registry.setKey(m[1]!, b.var, b.value);
+        } catch (e) {
+          throw new HttpError(400, 'bad_key', (e as Error).message);
+        }
+        r.log.add('info', `${m[1]}: ${b.value.trim() ? `${b.var} saved` : `${b.var} removed`}`); // never the value
+        // Test what was just saved, so the answer is "works" or why not, not just "saved".
+        if (b.value.trim()) await r.registry.probe(m[1]);
+        push();
+        void r.tick();
+        const p = r.registry.list().find((x) => x.id === m![1]);
+        return json(res, 200, { ok: true, health: p?.health ?? null, missing: p?.missing ?? [] });
       }
       m = /^\/api\/providers\/([\w-]+)\/probe$/.exec(path);
       if (m) {

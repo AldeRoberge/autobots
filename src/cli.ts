@@ -6,6 +6,7 @@ import { Accounts, signIn } from './accounts.ts';
 import { CodeIndex } from './codeindex.ts';
 import { loadConfig, loadEnv } from './config.ts';
 import { discoverRepos } from './discover.ts';
+import { onboard } from './onboard-cli.ts';
 import { serveMcp } from './mcp.ts';
 import { Registry } from './providers/registry.ts';
 import { Runner } from './runner.ts';
@@ -48,11 +49,13 @@ Commands:
   search "<query>"      Search the local code index (indexes first if needed); --repo <name> limits it to one repo
   signin <claude|codex>  Sign in to a Claude or ChatGPT account in the browser so its usage is tracked (saved in data/tokens.json)
   mcp                    Serve the code search tools over MCP (stdio); the claude and codex engines start this themselves
+  onboard [--check]      First-run setup: find your git projects, set the project folders, add API keys (--check only prints the checklist)
   doctor                 Check node, git, gh, engines, providers, plugins and repo roots, then exit
 
 npm scripts (run from the autobots folder):
   npm run up             Same as "up"
   npm run dev            Like "up", restarting when source files change
+  npm run onboard        Same as "onboard"
   npm run doctor         Same as "doctor"
 
 Options:
@@ -127,6 +130,7 @@ async function main() {
       runner.start();
       console.log(`autobots · ${cfg.name} · http://${cfg.host === '0.0.0.0' ? '127.0.0.1' : cfg.host}:${srv.port}${cfg.token ? '  (token required)' : ''}`);
 console.log('Dashboard started at http://127.0.0.1:4790');
+      if (!cfg.onboarding.done) console.log('First time here? Open the dashboard\'s Setup tab, or run "npm run onboard" in another terminal, to pick your project folders and add keys.');
       const bye = async () => {
         console.log('stopping, finishing the state write…');
         await runner.stop();
@@ -205,6 +209,15 @@ console.log('Dashboard started at http://127.0.0.1:4790');
         openBrowser(url);
       });
       console.log(`Signed in. Saved as ${provider} account ${slot + 1} in ${join(cfg.home, 'tokens.json')}. The dashboard shows its usage within 5 minutes.`);
+      return;
+    }
+    case 'onboard': {
+      // First-run setup. Throwaway state like doctor: nothing gets queued. Config and keys are written to the real data folder.
+      const { cfg, registry } = await boot();
+      const runner = new Runner(cfg, new Store(mkdtempSync(join(tmpdir(), 'ab-onboard-'))), new Log(), registry);
+      await runner.boot();
+      const serverRunning = await fetch(`http://127.0.0.1:${cfg.port}/api/summary`, { signal: AbortSignal.timeout(1500) }).then((r) => r.status > 0, () => false);
+      await onboard(runner, { interactive: !!process.stdin.isTTY && !rest.includes('--check'), serverRunning });
       return;
     }
     case 'doctor': {

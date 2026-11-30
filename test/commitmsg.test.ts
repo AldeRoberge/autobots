@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { cleanMessage, draftCommitMessage } from '../src/commitmsg.ts';
+import { cleanMessage, draftCommitMessage, draftCommitMessages } from '../src/commitmsg.ts';
 import type { Repo } from '../src/types.ts';
 
 const ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' };
@@ -33,6 +33,63 @@ describe('cleanMessage', () => {
   it('keeps the result under the server limit', () => {
     const long = Array.from({ length: 40 }, (_, i) => `- bullet number ${i} that is fairly long`).join('\n');
     assert.ok(cleanMessage(long).length <= 480);
+  });
+});
+
+describe('draftCommitMessages', () => {
+  it('writes one message per project from that project alone, and skips clean ones', async () => {
+    const dirs = ['a', 'b', 'c'].map(() => mkdtempSync(join(tmpdir(), 'ab-cm-')));
+    try {
+      for (const [i, dir] of dirs.entries()) {
+        git(dir, 'init', '-b', 'main');
+        writeFileSync(join(dir, 'f.txt'), 'one\n');
+        git(dir, 'add', '.');
+        git(dir, 'commit', '-m', 'init');
+        if (i < 2) writeFileSync(join(dir, 'f.txt'), `one\nchange-${i}\n`); // the third stays clean
+      }
+      const seen: string[] = [];
+      const reg = {
+        usable: () => [{ id: 'fake' }],
+        unavailable: () => null,
+        chat: async (messages: { content: string | null }[]) => {
+          const prompt = String(messages.at(-1)!.content);
+          seen.push(prompt);
+          return { message: { role: 'assistant', content: `Update ${/change-(\d)/.exec(prompt)![1]}` }, provider: 'fake' };
+        },
+      } as never;
+      const repos = dirs.map((path, i) => ({ name: `p${i}`, path }) as Repo);
+      const out = await draftCommitMessages(reg, repos, AbortSignal.timeout(5000));
+      assert.deepEqual(out.messages, { p0: 'Update 0', p1: 'Update 1' });
+      assert.deepEqual(out.clean, ['p2']);
+      assert.deepEqual(out.failed, {});
+      assert.equal(seen.length, 2);
+      assert.ok(seen.every((p) => !/change-0/.test(p) || !/change-1/.test(p)), 'each prompt covers one project');
+    } finally {
+      for (const d of dirs) rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps going when one project cannot be drafted', async () => {
+    const dirs = ['a', 'b'].map(() => mkdtempSync(join(tmpdir(), 'ab-cm-')));
+    try {
+      for (const [i, dir] of dirs.entries()) {
+        git(dir, 'init', '-b', 'main');
+        writeFileSync(join(dir, 'f.txt'), `new-${i}\n`);
+      }
+      const reg = {
+        usable: () => [{ id: 'fake' }],
+        unavailable: () => null,
+        chat: async (messages: { content: string | null }[]) => {
+          if (/PROJECT bad/.test(String(messages.at(-1)!.content))) throw new Error('model down');
+          return { message: { role: 'assistant', content: 'Add file' }, provider: 'fake' };
+        },
+      } as never;
+      const out = await draftCommitMessages(reg, [{ name: 'good', path: dirs[0]! } as Repo, { name: 'bad', path: dirs[1]! } as Repo], AbortSignal.timeout(5000));
+      assert.deepEqual(out.messages, { good: 'Add file' });
+      assert.ok(out.failed.bad);
+    } finally {
+      for (const d of dirs) rmSync(d, { recursive: true, force: true });
+    }
   });
 });
 

@@ -27,6 +27,8 @@ export interface AttemptCtx {
 export type AttemptResult = Pick<Attempt, 'reason' | 'detail' | 'branch' | 'commit' | 'verified' | 'delivered' | 'prUrl' | 'files' | 'failedCheck' | 'preexisting' | 'flaky' | 'known'> & {
   outcome: Outcome;
   limitUntil?: number;
+  /** The engine's CLI is signed out: it is paused until you sign in, which never counts against the task. */
+  loginNeeded?: boolean;
   /** Our own plumbing failed (git, disk): do not blame the engine. */
   infra?: boolean;
 };
@@ -148,7 +150,7 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
     const er = await c.engine.run({ cwd: wt, repo: repo.name, prompt: c.prompt, timeoutMs: cfg.engineTimeoutMs, signal, onData: log });
     const s1 = stopped();
     if (s1) return s1;
-    if (er.limitUntil) return { outcome: 'engine-error', reason: er.loginNeeded ? `${c.engine.name} is not signed in${c.engine.command ? ` (run \`${c.engine.command}\` once in a terminal and sign in)` : ''}` : `${c.engine.name} is at its limit`, detail: tail(er.out, 1500), limitUntil: er.limitUntil };
+    if (er.limitUntil) return { outcome: 'engine-error', reason: er.loginNeeded ? `${c.engine.name} is not signed in${c.engine.command ? ` (run \`${c.engine.command}\` once in a terminal and sign in)` : ''}` : `${c.engine.name} is at its limit`, detail: tail(er.out, 1500), limitUntil: er.limitUntil, ...(er.loginNeeded ? { loginNeeded: true } : {}) };
     if (!er.ok) return { outcome: 'engine-error', reason: er.timedOut ? `${c.engine.name} timed out` : `${c.engine.name} failed`, detail: tail(er.out, 2500) };
 
     c.phase('checking the change');

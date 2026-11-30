@@ -82,11 +82,19 @@ describe('provider history', () => {
     const hours = { a: [{ t: NOW - 20 * 3600_000, outcome: 'success' as const, latencyMs: 5 }] };
     assert.equal(buildHistory(backfill(hours), NOW, 30, hours).stepMs, 30 * 60_000);
 
-    const truncated = backfill(logs);
-    truncated['a']!['2026-11-29'] = { n: 5, ok: 5, err: 0, to: 0, latSum: 5, latN: 5, tIn: 0, tOut: 0 };
-    const d = buildHistory(truncated, NOW, 30, logs);
-    assert.equal(d.stepMs, DAY, 'the roll-up knows more than the log, so use days');
-    assert.equal(d.days.length, 7);
+    // A busy provider's log has dropped older calls: the chart starts where the log does, the totals still count every call.
+    const busy = Array.from({ length: 500 }, (_, i) => ({ t: NOW - 7200_000 + i * 14_000, outcome: 'success' as const, latencyMs: 5 }));
+    const old = { t: NOW - 10 * 3600_000, outcome: 'success' as const, latencyMs: 5 };
+    const trunc = { busy, quiet: [old] };
+    const rolls = backfill(trunc);
+    for (let i = 0; i < 100; i++) rollStat(rolls, 'busy', { t: NOW - 8 * 3600_000, outcome: 'success', latencyMs: 5 }); // 100 calls the log has forgotten
+    const d = buildHistory(rolls, NOW, 30, trunc);
+    assert.equal(d.stepMs, 300_000, 'about 2 h of complete log fits 5-minute columns');
+    assert.equal(d.starts[0], Math.floor((NOW - 7200_000) / 300_000) * 300_000, 'starts where the busy log starts, not at the 10 h old call');
+    const b = d.providers.find((p) => p.id === 'busy')!;
+    assert.equal(b.calls, 600, 'totals include the forgotten calls');
+    assert.equal(b.perDay.n.reduce((s, n) => s + n, 0), 500, 'columns only hold what the log still has');
+    assert.equal(d.providers.find((p) => p.id === 'quiet')!.calls, 1);
     assert.equal(buildHistory(backfill(logs), NOW).stepMs, DAY, 'no log given, so days');
     assert.equal(buildHistory(backfill(logs), NOW).days.length, 7, 'a day of history shows a week, not 30 mostly empty days');
 

@@ -90,26 +90,27 @@ const MIN_BUCKETS = 12;
 const MIN_DAYS = 7;
 
 /**
- * When all of the history is still in the raw request log (the daily roll-up holds no more calls than the log),
- * zoom the charts to just that span, in the finest bucket that fits in 48 columns. Null means use days.
+ * Zoom the charts to the span the raw request log still covers in full: from the first call, or from the moment
+ * a busy provider's log started dropping old calls (a call or two lost is ignored). The columns are the finest
+ * bucket that fits in 48 of them. Null means there is no raw log to zoom on, or the span is too long: use days.
  */
 export function zoomWindow(all: DailyRolls | undefined, logs: Record<string, ProviderStat[]> | undefined, now: number): { stepMs: number; start: number } | null {
-  if (!all || !logs) return null;
+  if (!logs) return null;
   let first = Infinity;
-  for (const [id, byDay] of Object.entries(all)) {
-    const days = Object.keys(byDay).filter((k) => byDay[k]!.n > 0).sort();
-    if (!days.length) continue;
-    const log = logs[id] ?? [];
-    const rolled = days.reduce((n, k) => n + byDay[k]!.n, 0);
-    // The log must reach back to the first day the roll-up has, and hold nearly every call (a call or two may have scrolled out since).
-    if (!log.length || dayKey(Math.min(...log.map((s) => s.t))) > days[0]! || rolled - log.length > Math.max(2, rolled / 100)) return null;
-    for (const s of log) first = Math.min(first, s.t);
+  let complete = 0;
+  for (const [id, log] of Object.entries(logs)) {
+    if (!log.length) continue;
+    const oldest = Math.min(...log.map((s) => s.t));
+    const rolled = Object.values(all?.[id] ?? {}).reduce((n, d) => n + d.n, 0);
+    first = Math.min(first, oldest);
+    if (rolled - log.length > Math.max(2, rolled / 100)) complete = Math.max(complete, oldest);
   }
   if (!Number.isFinite(first)) return null;
-  const stepMs = ZOOM_STEPS.find((st) => (now - first) / st <= MAX_BUCKETS - 1);
+  const from = Math.max(first, complete);
+  const stepMs = ZOOM_STEPS.find((st) => (now - from) / st <= MAX_BUCKETS - 1);
   if (!stepMs) return null;
   const end = Math.floor(now / stepMs) * stepMs;
-  return { stepMs, start: Math.min(Math.floor(first / stepMs) * stepMs, end - (MIN_BUCKETS - 1) * stepMs) };
+  return { stepMs, start: Math.min(Math.floor(from / stepMs) * stepMs, end - (MIN_BUCKETS - 1) * stepMs) };
 }
 
 export function buildHistory(all: DailyRolls | undefined, now = Date.now(), span = 30, logs?: Record<string, ProviderStat[]>): ProviderHistory {
@@ -123,7 +124,11 @@ export function buildHistory(all: DailyRolls | undefined, now = Date.now(), span
   const starts = Array.from({ length: count }, (_, i) => start + i * stepMs);
   const days = starts.map((t) => (zoom ? new Date(t).toISOString() : dayKey(t)));
   const rows: ProviderHistoryRow[] = [];
+  const lastDay = Math.floor(now / DAY) * DAY;
+  const window = Array.from({ length: span }, (_, i) => dayKey(lastDay - (span - 1 - i) * DAY));
   for (const [id, byDay] of Object.entries(all ?? {})) {
+    // The totals always cover the whole window of days; only the chart columns zoom.
+    const total = window.map((d) => byDay[d] ?? blank());
     let roll: DayRoll[];
     if (zoom) {
       roll = starts.map(blank);
@@ -132,20 +137,20 @@ export function buildHistory(all: DailyRolls | undefined, now = Date.now(), span
         if (b) addCall(b, s);
       }
     } else roll = days.map((d) => byDay[d] ?? blank());
-    const calls = roll.reduce((s, d) => s + d.n, 0);
+    const calls = total.reduce((s, d) => s + d.n, 0);
     if (!calls) continue;
-    const ok = roll.reduce((s, d) => s + d.ok, 0);
-    const latN = roll.reduce((s, d) => s + d.latN, 0);
+    const ok = total.reduce((s, d) => s + d.ok, 0);
+    const latN = total.reduce((s, d) => s + d.latN, 0);
     rows.push({
       id,
       calls,
       ok,
-      errors: roll.reduce((s, d) => s + d.err, 0),
-      timeouts: roll.reduce((s, d) => s + d.to, 0),
+      errors: total.reduce((s, d) => s + d.err, 0),
+      timeouts: total.reduce((s, d) => s + d.to, 0),
       rate: ok / calls,
       score: wilson(ok, calls),
-      avgMs: latN ? Math.round(roll.reduce((s, d) => s + d.latSum, 0) / latN) : null,
-      tokens: roll.reduce((s, d) => s + d.tIn + d.tOut, 0),
+      avgMs: latN ? Math.round(total.reduce((s, d) => s + d.latSum, 0) / latN) : null,
+      tokens: total.reduce((s, d) => s + d.tIn + d.tOut, 0),
       perDay: {
         n: roll.map((d) => d.n),
         ok: roll.map((d) => d.ok),

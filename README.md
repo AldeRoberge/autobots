@@ -16,6 +16,16 @@ npm run up
 
 Then open http://127.0.0.1:4790.
 
+### First-run setup
+
+The first time you open the dashboard it lands on the **Setup** tab (it stays in the sidebar, and a banner points at it until you finish or skip). Three steps, none of them permanent:
+
+1. **Project folders.** *Scan this computer* looks in the usual places (Documents, Desktop, GitHub, source, code, projects, …) up to three folders deep and suggests the folders that hold your git projects, biggest first. Tick the ones you want and press *Add*. You can also scan one folder you name, add a folder without scanning, or opt in to *Scan every drive* (slow, capped at five minutes). Your choice is saved to `roots` in `data/config.json` and takes effect at once, with no restart.
+2. **Engines and accounts.** Which coding engines are ready, *Install now* for the ones autobots can install (Windows), and sign-in buttons for Claude and ChatGPT subscriptions.
+3. **API keys.** Paste a key for any provider that lacks one (each row links to where to get it). The key is saved to `data/keys.json` and tested right away; it is never sent back to the browser or written to the log.
+
+Prefer a terminal? `npm run onboard` walks the same steps with prompts (typing a key is hidden); `npm run onboard -- --check` only prints the checklist. If autobots is already running, restart it afterwards so it picks up what the terminal saved. Setup is finished once you press *Finish setup* (or *Skip for now*); you can come back any time.
+
 `npm run doctor` checks Node, git, gh, each engine, each provider key, plugin load errors, the configured roots and how many repos it found.
 
 ### Windows: install the agent CLIs
@@ -28,6 +38,7 @@ Then open http://127.0.0.1:4790.
 | --- | --- | --- |
 | `npm run up` | `node src/cli.ts up` | start the runner and dashboard |
 | `npm run dev` | `node --watch src/cli.ts up` | same, restarting on source changes |
+| `npm run onboard` | `node src/cli.ts onboard` | first-run setup in the terminal: find your git projects, set `roots`, add API keys (`-- --check` only prints the checklist) |
 | `npm run doctor` | `node src/cli.ts doctor` | check the environment (uses throwaway state, queues nothing) |
 | `npm test` | `node --test "test/*.test.ts"` | run the test suite |
 | `npm run typecheck` | `tsc -p .` | type-check the project |
@@ -194,7 +205,7 @@ Keys are read from, in order: environment variables (including `.env` in the pro
 }
 ```
 
-A provider is usable when all of its `vars` are present (unless it is `keyless`). The first var in `vars` is sent as the bearer token. You can also put the variables in a `.env` file in the project root (`KEY=VALUE` lines; it never overrides a variable already set in the environment).
+The Setup tab (or `npm run onboard`) writes this file for you: paste the key, and it is saved and tested. A provider is usable when all of its `vars` are present (unless it is `keyless`). The first var in `vars` is sent as the bearer token. You can also put the variables in a `.env` file in the project root (`KEY=VALUE` lines; it never overrides a variable already set in the environment).
 
 To set keys in one step, you can use the import script. It reads a JSON file keyed by provider id, where each entry has a `vars` object:
 
@@ -351,7 +362,8 @@ Optional. Every field has a default; bad values fall back to the default. `data/
 
 | field | default | meaning |
 | --- | --- | --- |
-| `roots` | the folder that contains autobots | folders scanned for git clones (two levels deep) |
+| `roots` | the folder that contains autobots | folders scanned for git clones (two levels deep). The Setup tab can find and set these for you |
+| `onboarding` | `{ "done": false, "at": "" }` | set by the Setup tab when you finish or skip it; while `done` is false and nothing is configured, the dashboard opens on Setup |
 | `deliver` | `"merge"` | default delivery: `merge`, `pr` or `branch`; sets where each project's **Merge** switch starts, and what a project does with the switch off |
 | `concurrency` | `8` | attempts running at once (max 64) |
 | `perRepo` | `4` | attempts running at once in one repo (max 16); merges to the default branch are still one at a time per repo |
@@ -505,6 +517,7 @@ Run from the project root, using `node src/cli.ts` (or the npm scripts where one
 | --- | --- |
 | `npm run up` / `node src/cli.ts up [--home <dir>] [--port <n>]` | start the runner and dashboard |
 | `npm run dev` | same, restarting on source changes |
+| `npm run onboard` / `node src/cli.ts onboard [--check]` | first-run setup: scan for git projects, choose `roots`, add provider keys |
 | `npm run doctor` / `node src/cli.ts doctor` | check the environment and print what is ready |
 | `node src/cli.ts add <repo> "<task>"` | queue a task in a repo (the runner must be up) |
 | `node src/cli.ts goal "<text>"` | plan a goal across all repos |
@@ -541,6 +554,13 @@ Served on `cfg.host:cfg.port`. Routes marked *token* need the token (bearer head
 | POST | `/api/ideas/:id/veto` | | veto an idea; cancels its open task. Returns `{ task: "cancelled" \| "kept" \| "none" }` (token) |
 | POST | `/api/ideas/:id/restore` | | undo a veto; puts back a task it cancelled. Returns `{ task: "restored" \| "none" }` (token) |
 | POST | `/api/providers/:id/probe` | | check one provider now (token) |
+| POST | `/api/providers/:id/key` | `{ "var", "value" }` | save one credential to `data/keys.json` (empty value removes it) and test the provider; returns `{ health, missing }`, never the key (token) |
+| GET | `/api/onboarding` | | the setup checklist: `{ needs, done, steps, roots, repos }` (token) |
+| POST | `/api/onboarding/scan` | `{ "mode": "common"\|"folder"\|"drive", "path"? }` | start a background scan for git projects; `202 { id }` (token) |
+| GET | `/api/onboarding/scan?id=<n>` | | scan progress and results: `{ scan: { state, dirs, repos, suggestions } }` (token) |
+| POST | `/api/onboarding/scan/cancel` | | stop the scan (token) |
+| POST | `/api/onboarding/roots` | `{ "roots": [path, ...] }` | save the project folders, use them now and rescan; returns `{ roots, repos }` (token) |
+| POST | `/api/onboarding/done` | | mark setup finished (token) |
 | POST | `/api/orchestrate` | | run an orchestrator pass now; returns `{ decisions, suggested }` (token) |
 | POST | `/api/accounts/refresh` | | read every AI account's usage now; returns `{ accounts }` (token) |
 | POST | `/api/limits` | `{ "monthlyUsd": { "total"?, "<provider>"?: usd }, "warnPercent"? }` | replace the monthly spend caps (token) |

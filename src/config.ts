@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -75,6 +75,10 @@ export interface Config {
   mcpServers: Record<string, McpServerConfig>;
   /** Push a read-only copy of the dashboard to the hosted Worker (alderoberge.com/autobots). Empty url = off. */
   publish: PublishConfig;
+  /** First-run setup: set once the user finishes (or skips) the Setup wizard. `at` is an ISO date, '' while not done. */
+  onboarding: { done: boolean; at: string };
+  /** true when config.json has a `roots` list the user (or the Setup wizard) chose, false when roots are the built-in default. */
+  rootsChosen: boolean;
 }
 export interface PublishConfig {
   /** The Worker's base URL, e.g. https://alderoberge.com/autobots. Env AUTOBOTS_PUBLISH_URL. */
@@ -128,7 +132,31 @@ export function defaults(home: string): Config {
     outsideFixes: true,
     mcpServers: {},
     publish: { url: process.env.AUTOBOTS_PUBLISH_URL ?? '', token: process.env.AUTOBOTS_PUBLISH_TOKEN ?? '', minGapMs: 2 * 60_000 },
+    onboarding: { done: false, at: '' },
+    rootsChosen: false,
   };
+}
+
+/**
+ * Merge `patch` into `<home>/config.json` (top-level keys only), keeping everything else the user wrote.
+ * Written through a temp file and a rename, so a crash never leaves half a file. Throws when the existing file is not valid JSON.
+ */
+export function saveConfigKeys(home: string, patch: Record<string, unknown>): void {
+  mkdirSync(home, { recursive: true });
+  const f = join(home, 'config.json');
+  let file: Record<string, unknown> = {};
+  if (existsSync(f)) {
+    try {
+      const v: unknown = JSON.parse(readFileSync(f, 'utf8'));
+      if (v === null || typeof v !== 'object' || Array.isArray(v)) throw new Error('not an object');
+      file = v as Record<string, unknown>;
+    } catch {
+      throw new Error('config.json is not valid JSON, so the change could not be saved; fix or delete the file');
+    }
+  }
+  const tmp = `${f}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ ...file, ...patch }, null, 2) + '\n');
+  renameSync(tmp, f);
 }
 
 /** Load `<home>/config.json` over the defaults. Bad values fall back to defaults. */
@@ -189,6 +217,8 @@ export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT
     mcpServers: Object.fromEntries(
       Object.entries(m.mcpServers ?? {}).filter(([n, s]) => /^[\w-]+$/.test(n) && s && typeof s.command === 'string' && Array.isArray(s.args ?? [])).map(([n, s]) => [n, { ...s, args: s.args ?? [] }]),
     ),
+    onboarding: { done: m.onboarding?.done === true, at: typeof m.onboarding?.at === 'string' ? m.onboarding.at : '' },
+    rootsChosen: Array.isArray(m.roots) && m.roots.length > 0,
   };
 }
 

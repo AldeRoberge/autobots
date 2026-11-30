@@ -143,10 +143,10 @@ function gitProgress(report: Report, prefix: string) {
 export async function projectOp(repo: Repo, op: GitOp, message = '', report: Report = () => {}): Promise<OpResult> {
   const res = (ok: boolean, detail: string): OpResult => ({ name: repo.name, ok, detail });
   if (op === 'commit') {
-    if (!message.trim()) return res(false, 'a commit message is required');
     report('Looking for changes');
     const st = await gitRaw(repo.path, ['status', '--porcelain'], 30_000);
     if (!st.stdout.trim()) return res(true, 'nothing to commit');
+    if (!message.trim()) return res(false, 'a commit message is required');
     const files = st.stdout.split('\n').filter(Boolean).length;
     report(`Staging ${files} file${files === 1 ? '' : 's'}`);
     const add = await gitRaw(repo.path, ['add', '-A'], 60_000);
@@ -256,8 +256,9 @@ export function gitJobView(): GitJob | null {
 
 export const gitJobBusy = () => !!job && !job.endedAt;
 
-/** Start a bulk operation and return at once. Throws when one is already running. */
-export function startGitJob(repos: Repo[], op: GitOp, message = ''): GitJob {
+/** Start a bulk operation and return at once. Throws when one is already running.
+ *  For a commit, `message` is one message for every project, or a map from project name to its own message. */
+export function startGitJob(repos: Repo[], op: GitOp, message: string | Record<string, string> = ''): GitJob {
   if (gitJobBusy()) throw new Error('a bulk operation is already running');
   const mine: GitJob = { id: `g${++seq}`, op, startedAt: Date.now(), endedAt: null, parallel: Math.min(PARALLEL, repos.length), rows: repos.map((r) => ({ name: r.name, state: 'queued', step: 'Waiting for a free slot', pct: null, startedAt: null, endedAt: null })) };
   job = mine;
@@ -272,7 +273,7 @@ export function startGitJob(repos: Repo[], op: GitOp, message = ''): GitJob {
       row.startedAt = Date.now();
       let out: OpResult;
       try {
-        out = await projectOp(repo, op, message, (step, pct) => {
+        out = await projectOp(repo, op, typeof message === 'string' ? message : message[repo.name] ?? '', (step, pct) => {
           row.step = step;
           row.pct = pct ?? null;
         });

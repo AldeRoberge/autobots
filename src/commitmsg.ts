@@ -48,6 +48,51 @@ export function cleanMessage(text: string): string {
   return t;
 }
 
+const SYSTEM_EACH = SYSTEM.replace(/\nWhen several projects changed[^\n]*$/, '\nYou get one project: write the message for that project alone.');
+/** How many projects are drafted at once; each draft already asks two providers, so keep this low. */
+const DRAFT_PARALLEL = 4;
+
+export interface CommitDrafts {
+  /** Project name -> its own message, for each project that has changes. */
+  messages: Record<string, string>;
+  /** Projects with nothing to commit. */
+  clean: string[];
+  /** Projects that have changes but whose draft failed, with why. The caller can type those by hand. */
+  failed: Record<string, string>;
+  provider: string;
+}
+
+/** One commit message per project, each written from that project's own changes. Throws when nothing changed anywhere or every draft fails. */
+export async function draftCommitMessages(reg: Registry, repos: Repo[], signal: AbortSignal): Promise<CommitDrafts> {
+  const out: CommitDrafts = { messages: {}, clean: [], failed: {}, provider: '' };
+  let next = 0;
+  const work = async () => {
+    while (next < repos.length) {
+      const repo = repos[next++]!;
+      try {
+        const changes = await changesOf(repo, PER_REPO_DIFF);
+        if (!changes) { out.clean.push(repo.name); continue; }
+        const messages: ChatMessage[] = [
+          { role: 'system', content: SYSTEM_EACH },
+          { role: 'user', content: changes },
+        ];
+        const { message, provider } = await raceChat(reg, messages, 2, signal);
+        const text = cleanMessage(message.content ?? '');
+        if (!text) throw new Error(`no message came back (${oneLine(provider, 40)})`);
+        out.messages[repo.name] = text;
+        out.provider = provider;
+      } catch (e) {
+        out.failed[repo.name] = oneLine(String((e as Error).message ?? e), 160);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(DRAFT_PARALLEL, repos.length) }, work));
+  const changed = repos.length - out.clean.length;
+  if (!changed) throw new Error('nothing has changed in the selected projects');
+  if (!Object.keys(out.messages).length) throw new Error(Object.values(out.failed)[0] ?? 'no message came back');
+  return out;
+}
+
 /** One commit message for everything that changed in the given projects. Throws when nothing changed or no model answers. */
 export async function draftCommitMessage(reg: Registry, repos: Repo[], signal: AbortSignal): Promise<{ message: string; provider: string }> {
   const budget = Math.floor(Math.min(PER_REPO_DIFF, TOTAL_DIFF / Math.max(1, repos.length)));
