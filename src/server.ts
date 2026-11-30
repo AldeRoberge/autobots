@@ -6,6 +6,7 @@ import { join, normalize, sep } from 'node:path';
 import { askAssistant, type ChatTurn } from './assistant.ts';
 import { ask, codeHitsFor, codeTools, type AskEvent, type AskTurn } from './ask.ts';
 import { createGoal, intakeTask, type IntakeAnswer } from './brain.ts';
+import { routeText } from './route.ts';
 import { draftCommitMessage, draftCommitMessages } from './commitmsg.ts';
 import { PROJECT_ROOT } from './config.ts';
 import { isNonce, newNonce, proofFor, proofOk, startDiscovery, type Discovery, type Found } from './lan.ts';
@@ -537,6 +538,8 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         void r.tick();
         return json(res, 201, { id: t?.id });
       }
+      // Which project is this sentence about? Answers from the words alone, so the command box needs no project picked first.
+      if (path === '/api/route') return json(res, 200, routeText(String(b.text ?? ''), r.repos.map((x) => x.name)));
       if (path === '/api/intake') {
         const repo = String(b.repo ?? '');
         if (!r.repos.some((x) => x.name === repo)) throw new HttpError(404, 'not_found', `no project named "${repo}"`);

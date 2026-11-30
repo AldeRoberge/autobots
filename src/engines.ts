@@ -297,6 +297,8 @@ export function compactMessages(messages: ChatMessage[], budget: number, keep = 
 }
 
 // Characters, not tokens (about 4 per token). Start generous; every "too big" answer halves it, down to the floor.
+/** "3.2k tokens" for a character count: what the live log shows, so a run that is filling its window is visible. */
+const ktok = (chars: number) => `~${(chars / 4 / 1000).toFixed(1)}k tokens`;
 const START_BUDGET = 80_000;
 const MIN_BUDGET = 4_000;
 
@@ -357,6 +359,7 @@ function apiEngine(reg: Registry, getIndex: () => CodeIndex | null, repos: () =>
       const index = getIndex();
       const local = index ? localTools({ index, repos, ...(ctx.repo ? { defaultRepo: ctx.repo } : {}) }) : [];
       const tools = [...TOOLS, ...toFunctionDefs(local)];
+      const toolChars = JSON.stringify(tools).length; // the tool definitions ride along on every call
       let messages: ChatMessage[] = [
         {
           role: 'system',
@@ -375,7 +378,9 @@ function apiEngine(reg: Registry, getIndex: () => CodeIndex | null, repos: () =>
       let budget = START_BUDGET;
       for (let step = 0; step < 60; step++) {
         let message: ChatMessage;
+        const before = conversationSize(messages);
         messages = compactMessages(messages, budget);
+        if (conversationSize(messages) < before) log(`context compacted: ${ktok(before)} → ${ktok(conversationSize(messages))} (limit ${ktok(budget)})`);
         for (;;) {
           try {
             ({ message } = await reg.chat(messages, tools, signal, log, undefined, only));
@@ -390,7 +395,7 @@ function apiEngine(reg: Registry, getIndex: () => CodeIndex | null, repos: () =>
               if (budget > MIN_BUDGET && conversationSize(next) < before) {
                 budget = Math.max(MIN_BUDGET, Math.floor(Math.min(budget, before) / 2));
                 messages = next;
-                log(`context window exceeded: trimmed earlier output (${before} → ${conversationSize(next)} characters) and retrying`);
+                log(`context window exceeded: trimmed earlier output (${ktok(before)} → ${ktok(conversationSize(next))}) and retrying`);
                 continue;
               }
               // Nothing left to trim. This is the task's problem, not a provider outage: no hold, and the attempt counts.
@@ -413,7 +418,7 @@ function apiEngine(reg: Registry, getIndex: () => CodeIndex | null, repos: () =>
           let result: string;
           try {
             const args = JSON.parse(c.function.arguments || '{}') as Record<string, string>;
-            log(`→ ${c.function.name} ${oneLine(args.path ?? args.command ?? '', 80)}`);
+            log(`→ ${c.function.name} ${oneLine(args.path ?? args.command ?? '', 80)}${args.offset !== undefined ? ` @${args.offset}${args.limit !== undefined ? `+${args.limit}` : ''}` : ''}  [context ${ktok(conversationSize(messages) + toolChars)}]`);
             if (c.function.name === 'finish') return { ok: edits > 0, out: args.summary ?? 'done' };
             const lt = local.find((t) => t.name === c.function.name);
             result = lt ? await lt.run(args) : await runTool(ctx.cwd, c.function.name, args, signal);

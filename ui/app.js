@@ -4537,15 +4537,16 @@ const VIEWS = { home: homeView, team: teamView, project: projectView, tasks: tas
 let lastSig = '';
 let cmdBuilt = false;
 
-// The top box. It works on ONE project (chosen in the box, never "all" unless you pick it): queue work for it, or ask about it.
-// Queued work may come back with a few questions from the AI first. "All projects" plans a goal across every repo.
-const CMD = { repo: '', mode: 'work', sig: '', set: null, paint: null };
+// The top box. It works on ONE project, found from what you write ("In Hexalt, add…"), from the project page you are on, or from the
+// picker. When none is named it asks "In which project?" with suggestions. Queued work may come back with a few questions from the
+// AI first. Words like "all projects" plan a goal across every repo.
+const CMD = { repo: '', last: '', mode: 'work', sig: '', set: null, paint: null };
 const CMD_ALL = '*';
 function buildCmd() {
   if (cmdBuilt) return;
   cmdBuilt = true;
   try {
-    CMD.repo = localStorage.getItem('ab-cmd-repo') || '';
+    CMD.last = localStorage.getItem('ab-cmd-repo') || ''; // only a suggestion: a sentence that names no project is never sent to it unasked
     CMD.mode = localStorage.getItem('ab-cmd-mode') === 'ask' ? 'ask' : 'work';
   } catch { /* ignore */ }
   const scope = h('select', { id: 'cmd-scope', 'aria-label': 'Which project is this for?' });
@@ -4566,18 +4567,18 @@ function buildCmd() {
     const sig = repos.join('|');
     if (sig !== CMD.sig) {
       CMD.sig = sig;
-      scope.replaceChildren(h('option', { value: '', disabled: true }, 'Choose a project…'), ...repos.map((n) => h('option', { value: n }, n)), h('option', { value: CMD_ALL }, 'All projects (plan across every repo)'));
+      scope.replaceChildren(h('option', { value: '' }, 'Project: detect from what I write'), ...repos.map((n) => h('option', { value: n }, n)), h('option', { value: CMD_ALL }, 'All projects (plan across every repo)'));
     }
     scope.value = CMD.repo;
     seg.replaceChildren(...[['work', 'Queue work'], ['ask', 'Ask']].map(([k, label]) => h('button', { type: 'button', 'aria-pressed': CMD.mode === k ? 'true' : 'false', onclick: () => { CMD.mode = k; try { localStorage.setItem('ab-cmd-mode', k); } catch { /* ignore */ } pending = null; paint(); ta.focus(); } }, label)));
-    seg.hidden = all() || !CMD.repo;
+    seg.hidden = all();
     const name = CMD.repo && !all() ? CMD.repo : '';
-    ta.placeholder = !CMD.repo ? 'Choose a project first, then tell the bots what to do or ask a question.' : all() ? 'Tell the bots what to do across all your projects… e.g. "Ensure all projects have a version defined like V1.0.0"' : CMD.mode === 'ask' ? `Ask about ${name}… e.g. "How does login work here?"` : `What should the bots do in ${name}?`;
+    ta.placeholder = !CMD.repo ? 'Tell the bots what to do or ask a question. Name the project, e.g. "In Hexalt, add a dark mode toggle"' : all() ? 'Tell the bots what to do across all your projects… e.g. "Ensure all projects have a version defined like V1.0.0"' : CMD.mode === 'ask' ? `Ask about ${name}… e.g. "How does login work here?"` : `What should the bots do in ${name}?`;
     btn.textContent = all() ? 'Plan it' : CMD.mode === 'ask' ? 'Ask' : 'Queue it';
-    ta.disabled = btn.disabled = !CMD.repo;
+    btn.disabled = false;
     chipsEl.hidden = !all();
     qbox.hidden = !pending;
-    if (pending) drawQuestions();
+    if (pending) (pending.pick ? drawPicker : drawQuestions)();
   };
   CMD.set = (repo) => {
     if (!repo || repo === CMD.repo) return;
@@ -4591,9 +4592,13 @@ function buildCmd() {
     CMD.repo = scope.value;
     CMD.keepAll = CMD.repo === CMD_ALL;
     pending = null;
-    try { if (CMD.repo !== CMD_ALL) localStorage.setItem('ab-cmd-repo', CMD.repo); } catch { /* ignore */ }
+    if (CMD.repo && CMD.repo !== CMD_ALL) remember(CMD.repo);
     paint();
     ta.focus();
+  };
+  const remember = (repo) => {
+    CMD.last = repo;
+    try { localStorage.setItem('ab-cmd-repo', repo); } catch { /* ignore */ }
   };
 
   const queued = (r) => toast(`Queued: ${r.title}`, false, { label: 'Open', run: () => openTask(r.id) });
@@ -4624,24 +4629,43 @@ function buildCmd() {
     qbox.querySelectorAll('input').forEach((i) => i.addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), go(false))));
   }
 
-  const submit = async (e) => {
-    e?.preventDefault();
-    const text = ta.value.trim();
-    if (!text || !CMD.repo || pending) return;
+  // Projects to offer when the text names none: the ones it hints at, the one you are looking at, then the most recently used.
+  const suggest = (hints) => {
+    const names = (S?.repos || []).map((r) => r.name);
+    const recent = [...(S?.tasks || [])].sort((a, b) => b.created - a.created).map((t) => t.repo);
+    const out = [];
+    for (const n of [...hints, view.name === 'project' ? view.project : '', CMD.last, ...recent]) if (n && names.includes(n) && !out.includes(n)) out.push(n);
+    return out.slice(0, 5);
+  };
+  function drawPicker() {
+    const choose = (repo) => {
+      if (repo !== CMD_ALL) remember(repo);
+      go(repo, pending.text);
+    };
+    const pick = h('select', { 'aria-label': 'Which project?', onchange: (e) => e.target.value && choose(e.target.value) }, h('option', { value: '' }, 'Pick a project…'), ...(S?.repos || []).map((r) => h('option', { value: r.name }, r.name)), h('option', { value: CMD_ALL }, 'All projects (plan across every repo)'));
+    qbox.replaceChildren(
+      h('div', { class: 'cmd-qh' }, h('b', { class: 'ico-l' }, ico('sparkle'), 'In which project?'), h('span', { class: 'muted sm' }, 'Your text did not name one. Next time, start with it: "In Hexalt, …"')),
+      pending.suggestions.length ? h('div', { class: 'chips' }, pending.suggestions.map((n) => h('button', { type: 'button', class: 'chip', onclick: () => choose(n) }, n))) : null,
+      h('div', { class: 'cmd-qa' }, pick, h('button', { type: 'button', class: 'btn sm', onclick: () => { pending = null; paint(); ta.focus(); } }, 'Cancel')));
+  }
+
+  // Send `text` to `repo` (or, when repo is CMD_ALL, plan it across every project).
+  async function go(repo, text) {
+    pending = null;
     btn.disabled = true;
     try {
-      if (all()) {
+      if (repo === CMD_ALL) {
         await api('/api/goals', { text });
         toast('Planning across your repos…');
         clear();
       } else if (CMD.mode === 'ask') {
         clear();
         askToggle(true);
-        askSend(`About the "${CMD.repo}" project: ${text}`);
+        askSend(`About the "${repo}" project: ${text}`);
       } else {
-        btn.textContent = `Reading ${CMD.repo}…`;
-        const r = await api('/api/intake', { repo: CMD.repo, text });
-        if (r.questions) pending = { repo: CMD.repo, text, qs: r.questions };
+        btn.textContent = `Reading ${repo}…`;
+        const r = await api('/api/intake', { repo, text });
+        if (r.questions) pending = { repo, text, qs: r.questions };
         else (clear(), queued(r));
       }
       fit();
@@ -4650,6 +4674,19 @@ function buildCmd() {
     } finally {
       paint();
     }
+  }
+
+  const submit = async (e) => {
+    e?.preventDefault();
+    const text = ta.value.trim();
+    if (!text || pending) return;
+    btn.disabled = true;
+    let found = { repo: null, all: false, candidates: [] };
+    try { found = await api('/api/route', { text }); } catch { /* no answer: fall back to the picker below */ }
+    const repo = found.all ? CMD_ALL : found.repo || CMD.repo; // a project named in the text wins over the one selected above
+    if (repo) return go(repo, text);
+    pending = { pick: true, text, suggestions: suggest(found.candidates || []) };
+    paint();
   };
   ta.addEventListener('input', fit);
   ta.addEventListener('keydown', (e) => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), submit()));

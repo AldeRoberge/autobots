@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { loadConfig } from '../src/config.ts';
 import { READ_CHARS, buildEngines, compactMessages, conversationSize, readSlice } from '../src/engines.ts';
+import { builtin } from '../src/providers/builtin.ts';
 import { classify } from '../src/providers/client.ts';
 import { Registry } from '../src/providers/registry.ts';
 import type { ChatMessage } from '../src/providers/types.ts';
@@ -151,6 +152,9 @@ after(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 
+// The built-in keyless providers (LM Studio, bionic, ...) would be tried for real: switch them all off.
+const offline = builtin.map((p) => p.id);
+
 function home(providers: { id: string; scenario: string; priority: number }[]): string {
   const dir = mkdtempSync(join(tmpdir(), 'ab-ctx-'));
   dirs.push(dir);
@@ -167,7 +171,7 @@ describe('registry: a conversation that is too big is not a broken provider', ()
       { id: 'small', scenario: 'toobig', priority: 1 },
       { id: 'broke', scenario: 'quota', priority: 2 },
     ]);
-    const reg = new Registry(dir);
+    const reg = new Registry(dir, offline);
     await reg.load();
     const notes: string[] = [];
     await assert.rejects(
@@ -192,7 +196,7 @@ describe('api engine recovers from "Context size has been exceeded"', () => {
     mkdirSync(repo);
     // 100-line parts of ~9 KB each: four reads are far over the fake's limit.
     writeFileSync(join(repo, 'big.txt'), Array.from({ length: 500 }, (_, i) => `${i + 1} ${'z'.repeat(85)}`).join('\n'));
-    const reg = new Registry(dir);
+    const reg = new Registry(dir, offline);
     await reg.load();
     const cfg = loadConfig(join(dir, 'cfg'), { roots: [repo] });
     const engine = buildEngines(cfg, reg).get('api')!;
@@ -204,6 +208,10 @@ describe('api engine recovers from "Context size has been exceeded"', () => {
     assert.equal(readFileSync(join(repo, 'out.txt'), 'utf8'), 'done');
     assert.ok(seen.some((s) => s.rejected), 'the fake must have rejected an oversized request');
     assert.ok(log.join('').includes('context window exceeded: trimmed earlier output'), log.join(''));
+    // The log shows how full the window is, so a run that is filling it can be seen.
+    assert.match(log.join(''), /→ read_file big\.txt @1\+100  \[context ~\d+\.\dk tokens\]/);
+    assert.match(log.join(''), /context compacted: ~[\d.]+k tokens → ~[\d.]+k tokens \(limit ~[\d.]+k tokens\)/);
+    assert.match(log.join(''), /context window exceeded: trimmed earlier output \(~[\d.]+k tokens → ~[\d.]+k tokens\) and retrying/);
     // The retry after the trim was accepted and the run did not start over.
     const lastRejected = seen.map((s) => s.rejected).lastIndexOf(true);
     assert.equal(seen[lastRejected + 1]!.rejected, false);
@@ -216,7 +224,7 @@ describe('api engine recovers from "Context size has been exceeded"', () => {
     const dir = home([{ id: 'local', scenario: 'ok', priority: 1 }]);
     const repo = join(dir, 'repo');
     mkdirSync(repo);
-    const reg = new Registry(dir);
+    const reg = new Registry(dir, offline);
     await reg.load();
     const cfg = loadConfig(join(dir, 'cfg'), { roots: [repo] });
     const r = await buildEngines(cfg, reg).get('api')!.run({ cwd: repo, prompt: 'x', timeoutMs: 30_000, signal: new AbortController().signal, onData: () => {} });

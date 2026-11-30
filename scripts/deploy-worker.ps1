@@ -255,9 +255,16 @@ try {
   # ---- 1. tools and login -----------------------------------------------------------------------
   Step '1/5 Tools and the Cloudflare login'
   if (-not (Get-Command node -ErrorAction SilentlyContinue)) { Fail 'Node is not on PATH.' }
-  if (-not (Test-Path -LiteralPath (Join-Path $WorkerDir 'node_modules\wrangler'))) {
+  # Check the files wrangler runs from, not just the folder: an interrupted install leaves node_modules\wrangler
+  # behind without its package.json or .bin shim, and every deploy after that failed in `npx --no-install`.
+  $wranglerOk = (Test-Path -LiteralPath (Join-Path $WorkerDir 'node_modules\wrangler\package.json')) -and
+                (Test-Path -LiteralPath (Join-Path $WorkerDir 'node_modules\.bin\wrangler.cmd'))
+  if (-not $wranglerOk) {
     Push-Location -LiteralPath $WorkerDir
-    try { & npm ci --no-audit --no-fund 2>&1 | Out-Null; if ($LASTEXITCODE -ne 0) { Fail 'npm ci in worker\ failed.' } } finally { Pop-Location }
+    try {
+      if (Test-Path -LiteralPath 'node_modules') { Remove-Item -LiteralPath 'node_modules' -Recurse -Force -ErrorAction SilentlyContinue }
+      & npm ci --no-audit --no-fund 2>&1 | Out-Null; if ($LASTEXITCODE -ne 0) { Fail 'npm ci in worker\ failed.' }
+    } finally { Pop-Location }
     Ok 'installed wrangler'
   }
   $who = From-WranglerJson (Invoke-Wrangler @('whoami', '--json') -AllowFail)
