@@ -44,6 +44,7 @@ runs on your computer next to your git clones. It has five parts:
 | `src/cli.ts` | Every command. `up` builds `Config` → `Store`/`Log` → `Registry` → `Runner`, then `startServer`. Read-only commands (`tasks`, `runs`, `repos`…) call the running server and format with `src/report.ts`. `mcp` serves code search over stdio. |
 | `run.bat` → `scripts/run.ps1` | Windows launcher: stops an older instance, deploys the Worker if `ui/` or `worker/` changed, starts `cli.ts up`, opens the dashboard. |
 | `setup.bat` → `scripts/install-harnesses.ps1` | Windows first-run: installs the agent CLIs, then `npm install` and `doctor`. |
+| `scripts/harnesses.json` | The one list of agent CLIs (name, command, label, npm package, how to install, process pattern). Read by `src/harnesses.ts` (installer, first-run guide, fleet scan) and `install-harnesses.ps1`; `install-harnesses.sh` keeps a copy that `test/harnesses.test.ts` checks. |
 | `worker/src/index.ts` | The Cloudflare Worker. |
 
 ## How a task flows
@@ -125,6 +126,9 @@ Files are flat on purpose (one module per concern, no barrels). Grouped by role:
 | File | Role |
 | --- | --- |
 | `server.ts` | The HTTP API and static UI. `/api/state` is the full view, `/api/events` is an SSE stream of changes; writes need the `x-autobots: 1` header and, off loopback, the token. |
+| `routes/*.ts` | The API's route tables, one per area (core, tasks, repos, accounts, onboarding, peers). `server.ts` does auth and dispatch; `http.ts` holds the shared helpers. |
+| `views.ts` | Pure builders for what the server shows: the computer summary peers read, goal rollups, delivery stats, trimmed tasks. |
+| `peers.ts`, `session.ts` | Other computers (polling, adding, network discovery) and the signed sign-in cookie. |
 | `report.ts` | Pure formatting for the read-only CLI commands. |
 | `publish.ts` | Pushes a sanitized `/api/state` to the hosted Worker when `publish` is configured. |
 

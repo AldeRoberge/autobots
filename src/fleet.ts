@@ -1,3 +1,4 @@
+import { HARNESSES } from './harnesses.ts';
 import { run } from './util.ts';
 
 // Other AI agents running on this computer, whether or not autobots started them. Only names and counts
@@ -9,13 +10,9 @@ export interface LocalAgent {
 }
 
 const KNOWN: readonly [string, RegExp][] = [
-  ['Claude Code', /\bclaude(\.exe)?\b/i],
-  ['Codex', /\bcodex(\.exe)?\b/i],
+  // The harnesses autobots installs (scripts/harnesses.json), then other agents it only watches for.
+  ...HARNESSES.flatMap((h): [string, RegExp][] => (h.process ? [[h.process.name, new RegExp(h.process.pattern, 'i')]] : [])),
   ['Cursor', /\bcursor(-agent)?(\.exe)?\b/i],
-  ['Antigravity', /\b(agy|antigravity)(\.exe)?\b/i],
-  ['Gemini CLI', /\bgemini(\.cmd|\.exe)?\b/i],
-  ['opencode', /\bopencode(\.exe)?\b/i],
-  ['Aider', /\baider(\.exe)?\b/i],
   ['LM Studio', /\blm ?studio(\.exe)?\b/i],
   ['Bionic', /\bbionic(\.exe)?\b/i],
 ];

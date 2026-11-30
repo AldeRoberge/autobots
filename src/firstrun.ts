@@ -1,3 +1,4 @@
+import { harnessNamed } from './harnesses.ts';
 import { which } from './util.ts';
 
 /**
@@ -95,38 +96,36 @@ export interface EngineGuide {
   docs: string;
 }
 
+/** Name, label, command and npm package come from scripts/harnesses.json; the rest is advice for people. */
+function fromManifest(name: string): Pick<EngineGuide, 'name' | 'label' | 'command' | 'npm'> {
+  const h = harnessNamed(name);
+  return { name: h.name, label: h.label, command: h.command, ...(h.npm ? { npm: h.npm } : {}) };
+}
+
 /** The coding engines a new user can pick from, best first. */
 export const ENGINE_GUIDES: EngineGuide[] = [
   {
-    name: 'claude',
-    label: 'Claude Code',
-    command: 'claude',
+    ...fromManifest('claude'),
     install: {
       win32: 'npm install -g @anthropic-ai/claude-code   (or run setup.bat, which needs no admin rights)',
       darwin: 'npm install -g @anthropic-ai/claude-code   (or run ./setup.sh, which needs no sudo)',
       linux: 'npm install -g @anthropic-ai/claude-code   (or run ./setup.sh, which needs no sudo)',
     },
-    npm: '@anthropic-ai/claude-code',
     signIn: 'run "claude" once in a terminal and follow the sign-in it opens (a Claude subscription or an Anthropic API key)',
     docs: 'https://docs.anthropic.com/en/docs/claude-code',
   },
   {
-    name: 'codex',
-    label: 'Codex CLI',
-    command: 'codex',
+    ...fromManifest('codex'),
     install: {
       win32: 'npm install -g @openai/codex   (or run setup.bat)',
       darwin: 'npm install -g @openai/codex   (or: brew install codex)',
       linux: 'npm install -g @openai/codex   (or run ./setup.sh)',
     },
-    npm: '@openai/codex',
     signIn: 'run "codex login" in a terminal (a ChatGPT plan or an OpenAI API key)',
     docs: 'https://github.com/openai/codex',
   },
   {
-    name: 'antigravity',
-    label: 'Antigravity CLI',
-    command: 'agy',
+    ...fromManifest('antigravity'),
     install: { win32: 'run setup.bat (it installs agy for you)', darwin: null, linux: null },
     signIn: 'run "agy" once in a terminal and sign in with Google',
     docs: 'https://antigravity.google',
