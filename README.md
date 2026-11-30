@@ -435,7 +435,7 @@ The script finds or creates the KV namespace `autobots-snapshot` by name (the id
 - `INGEST_TOKEN`: generated, and saved with the site URL as `publish` in `data\config.json`, so the runner starts pushing.
 - `SESSION_SECRET`: generated.
 - `ALLOWED_EMAILS`: `publish.allowedEmails` in `data\config.json`, else the email of your Cloudflare login.
-- `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`: from the newest `client_secret*.json` in your Downloads folder (management's Google client works). Until one is there, the page says sign-in is not set up, and each start tries again.
+- `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`: from the newest `client_secret*.json` in your Downloads folder (management's Google client works). Until then the page says sign-in is not set up, and `run.bat` offers a guided setup (`deploy-worker.ps1 -Guide`): it opens the Google console with the redirect URI on your clipboard, says what to click, and waits for the downloaded JSON (or lets you paste the client ID and secret, since Google may show a secret only once). No answer within 20 seconds skips it for that start.
 
 It needs `wrangler login` once on the computer (management's deploy already did that). Run it by hand with `powershell -ExecutionPolicy Bypass -File scripts\deploy-worker.ps1` (`-DryRun` changes nothing, `-Rotate` replaces the secrets).
 
