@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Deliver, DeployConfig } from './types.ts';
 import { expandHome } from './util.ts';
@@ -108,10 +108,19 @@ type Partialish = Partial<Omit<Config, 'engines'>> & {
   scout?: Partial<ScoutConfig>;
 };
 
+/**
+ * Project folders from env AUTOBOTS_ROOTS (separated like PATH: `:` on Linux and macOS, `;` on Windows), or null when unset.
+ * Used by the Docker image, where the repos are mounted at a fixed place. `roots` in config.json still wins.
+ */
+export function envRoots(env: NodeJS.ProcessEnv = process.env): string[] | null {
+  const list = (env.AUTOBOTS_ROOTS ?? '').split(delimiter).map((r) => r.trim()).filter(Boolean);
+  return list.length ? list.map((r) => resolve(r)) : null;
+}
+
 export function defaults(home: string): Config {
   return {
     home,
-    roots: [dirname(PROJECT_ROOT)],
+    roots: envRoots() ?? [dirname(PROJECT_ROOT)],
     deliver: 'merge',
     concurrency: 8,
     perRepo: 4,
@@ -125,7 +134,7 @@ export function defaults(home: string): Config {
     ci: true,
     port: 4790,
     scout: { repoHours: 6, gapMin: 10, maxPerDay: 30, autoQueue: true },
-    name: hostname(),
+    name: process.env.AUTOBOTS_NAME || hostname(),
     host: '127.0.0.1',
     token: process.env.AUTOBOTS_TOKEN ?? '',
     peers: [],
@@ -203,7 +212,8 @@ export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT
       autoQueue: typeof m.scout?.autoQueue === 'boolean' ? m.scout.autoQueue : base.scout.autoQueue,
     },
     name: m.name || base.name,
-    host: m.host || base.host,
+    // env AUTOBOTS_HOST wins over the file: a container must listen on 0.0.0.0 even when it reuses a data folder written by a desktop install.
+    host: process.env.AUTOBOTS_HOST || m.host || base.host,
     token: m.token || base.token,
     peers: Array.isArray(m.peers) ? m.peers.filter((p) => p && p.url && p.name) : [],
     ignoredPeers: Array.isArray(m.ignoredPeers) ? m.ignoredPeers.filter((x): x is string => typeof x === 'string') : [],
@@ -227,7 +237,7 @@ export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT
       Object.entries(m.mcpServers ?? {}).filter(([n, s]) => /^[\w-]+$/.test(n) && s && typeof s.command === 'string' && Array.isArray(s.args ?? [])).map(([n, s]) => [n, { ...s, args: s.args ?? [] }]),
     ),
     onboarding: { done: m.onboarding?.done === true, at: typeof m.onboarding?.at === 'string' ? m.onboarding.at : '' },
-    rootsChosen: Array.isArray(m.roots) && m.roots.length > 0,
+    rootsChosen: (Array.isArray(m.roots) && m.roots.length > 0) || envRoots() !== null,
   };
 }
 

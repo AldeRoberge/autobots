@@ -6,3 +6,4 @@
 # cmd.exe reads batch files with CRLF most reliably.
 *.bat text eol=crlf
 *.cmd text eol=crlf
+Dockerfile text eol=lf

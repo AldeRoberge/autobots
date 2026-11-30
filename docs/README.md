@@ -19,6 +19,7 @@ autobots is a runner you leave on. You tell it what you want changed in your git
 | **[Configuration](configuration.md)** | Every key in `data/config.json`, per-project settings, environment variables, and the files autobots keeps. |
 | **[Engines and providers](engines-and-providers.md)** | The coding tools autobots drives (Claude Code, Codex, Antigravity, its own agent), the model providers behind them, keys, plugins, usage limits and spend caps. |
 | **[Multiple computers and running 24/7](multiple-computers.md)** | One dashboard for several computers, and starting autobots with your computer on Windows, macOS and Linux. |
+| **[Docker](docker.md)** | Run autobots in a container on Windows, macOS or Linux: volumes, engine sign-ins, and what works inside a container. |
 | **[Hosting a read-only dashboard](hosting.md)** | Publish a read-only copy of your dashboard to the web with a Cloudflare Worker, behind Google sign-in. |
 | **[Full reference](reference.md)** | Everything on one long page: every feature, tab, switch and route. |
 | **[CLI and HTTP API](cli-and-api.md)** | Every command and every route, with examples. |
