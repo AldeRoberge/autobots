@@ -5,7 +5,10 @@
   run it by hand.
 
 .DESCRIPTION
-  Every step is skipped when already done, and nothing in the repo is changed:
+  Every step is skipped when already done, and nothing in the repo is changed except by a fast-forward pull:
+    0. fetches from the remote and, when the current branch is only behind, fast-forwards it (git pull --ff-only)
+       so what gets deployed is the latest. It never pulls over uncommitted changes or a branch that has its own
+       commits (diverged): it warns, and deploys what is checked out.
     1. installs wrangler in worker\ and checks the Cloudflare login
     2. finds or creates the KV namespace "autobots-snapshot" (looked up by name each time, so no id is committed)
     3. `wrangler deploy` (route alderoberge.com/autobots), with the namespace id in worker\wrangler.local.toml (gitignored)
@@ -27,7 +30,8 @@
 .PARAMETER Auto        Never prompt and never fail loudly: for run.bat. Missing pieces are reported and skipped.
 .PARAMETER Rotate      Set the secrets again even if they exist (signs everyone out; the runner gets the new token).
 .PARAMETER ClientJson  Path to the downloaded client_secret_*.json.
-.PARAMETER DryRun      Bundle the Worker and print what would happen; change nothing.
+.PARAMETER DryRun      Bundle the Worker and print what would happen; change nothing (fetches, but never pulls).
+.PARAMETER NoPull      Deploy what is checked out without fetching or pulling.
 #>
 [CmdletBinding()]
 param(
@@ -35,7 +39,8 @@ param(
   [switch]$Auto,
   [switch]$Rotate,
   [string]$ClientJson = '',
-  [switch]$DryRun
+  [switch]$DryRun,
+  [switch]$NoPull
 )
 
 Set-StrictMode -Version 2.0
@@ -99,6 +104,64 @@ function Set-WorkerSecrets([hashtable]$Values) {
   if ($DryRun) { Ok ('would set ' + (($Values.Keys | Sort-Object) -join ', ')); return }
   Invoke-Wrangler @('secret', 'bulk', '--config', 'wrangler.local.toml') ($Values | ConvertTo-Json -Compress) | Out-Null
   Ok ('set ' + (($Values.Keys | Sort-Object) -join ', '))
+}
+
+# Runs git in the repo; returns @{ Code; Lines }. Never throws (git writes progress and hints to stderr).
+function Invoke-Git([string[]]$GitArgs) {
+  $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  try { $out = & git -C $RepoRoot @GitArgs 2>&1; $code = $LASTEXITCODE }
+  catch { $out = @("$_"); $code = 1 }
+  finally { $ErrorActionPreference = $prev }
+  return @{ Code = $code; Lines = @($out | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) }
+}
+
+# Brings the checked-out branch up to date with its upstream when that is safe: only a fast-forward, only on a clean
+# tree. Anything else is a warning (also listed at the end), and the deploy goes on with what is checked out.
+function Sync-WithRemote {
+  if ($NoPull) { Ok 'skipped (-NoPull)'; return }
+  # Unattended runs must not sit on a credential prompt.
+  if ($Auto) { $env:GIT_TERMINAL_PROMPT = '0' }
+  if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Warn 'git is not on PATH: deploying what is checked out'; return }
+  $branch = Invoke-Git @('symbolic-ref', '--quiet', '--short', 'HEAD')
+  if ($branch.Code -ne 0) { Warn 'not on a branch (detached HEAD): deploying what is checked out'; return }
+  $name = $branch.Lines[0]
+  $up = Invoke-Git @('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}')
+  if ($up.Code -ne 0) { Warn "branch $name has no upstream: deploying what is checked out"; return }
+  $upstream = $up.Lines[0]
+
+  $fetch = Invoke-Git @('fetch', '--quiet')
+  if ($fetch.Code -ne 0) {
+    $why = ($fetch.Lines | Select-Object -Last 1)
+    $script:result.notes += "could not fetch from the remote ($why); deployed $name as it was"
+    Warn "could not fetch: $why"; return
+  }
+  $counts = Invoke-Git @('rev-list', '--left-right', '--count', "HEAD...$upstream")
+  if ($counts.Code -ne 0 -or $counts.Lines.Count -eq 0) { Warn "could not compare $name with $upstream"; return }
+  $parts = $counts.Lines[0] -split '\s+'
+  $ahead = [int]$parts[0]; $behind = [int]$parts[1]
+
+  if ($behind -eq 0) {
+    if ($ahead -gt 0) { Ok "$name is up to date with $upstream ($ahead local commit(s) not pushed)" }
+    else { Ok "$name is up to date with $upstream" }
+    return
+  }
+  if ($ahead -gt 0) {
+    $msg = "$name has diverged from $upstream ($ahead local, $behind remote commit(s)): not pulled, deployed the local code. Merge or rebase it by hand"
+    $script:result.notes += $msg; Warn $msg; return
+  }
+  $dirty = Invoke-Git @('status', '--porcelain', '--untracked-files=no')
+  if ($dirty.Code -ne 0 -or $dirty.Lines.Count -gt 0) {
+    $files = ($dirty.Lines | Select-Object -First 5 | ForEach-Object { $_.Substring([Math]::Min(3, $_.Length)) }) -join ', '
+    $msg = "$name is $behind commit(s) behind $upstream, but has uncommitted changes ($files): not pulled, deployed the local code. Commit or stash them, then pull"
+    $script:result.notes += $msg; Warn $msg; return
+  }
+  if ($DryRun) { Ok "would pull $behind commit(s) from $upstream (fast-forward)"; return }
+  $pull = Invoke-Git @('pull', '--ff-only', '--quiet')
+  if ($pull.Code -ne 0) {
+    $msg = "git pull --ff-only failed (" + ($pull.Lines | Select-Object -Last 1) + "): deployed the local code"
+    $script:result.notes += $msg; Warn $msg; return
+  }
+  Ok "pulled $behind commit(s) from $upstream"
 }
 
 function Read-Config {
@@ -184,6 +247,10 @@ $result = @{ ok = $false; notes = @() }
 try {
   if (-not $Auto) { Write-Host ''; Write-Host '  autobots: deploy the read-only dashboard to alderoberge.com/autobots' -ForegroundColor White }
   if ($DryRun) { Warn 'DRY RUN: nothing will be created, written or deployed.' }
+
+  # ---- 0. latest code -----------------------------------------------------------------------------
+  Step '0/5 Latest code from the remote'
+  Sync-WithRemote
 
   # ---- 1. tools and login -----------------------------------------------------------------------
   Step '1/5 Tools and the Cloudflare login'
