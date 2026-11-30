@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { PROJECT_ROOT } from './config.ts';
+import { HARNESSES } from './harnesses.ts';
 import { now, oneLine, run, tail, which } from './util.ts';
 
 /**
@@ -12,23 +13,15 @@ import { now, oneLine, run, tail, which } from './util.ts';
  */
 
 /** Command an engine runs → the name the install scripts know the tool by (their -Only / --only value). */
-const HARNESS: Record<string, string> = {
-  claude: 'claude',
-  codex: 'codex',
-  agy: 'antigravity',
-  gemini: 'gemini',
-  qwen: 'qwen',
-  opencode: 'opencode',
-  aider: 'aider',
-};
+const HARNESS: Record<string, string> = Object.fromEntries(HARNESSES.map((h) => [h.command, h.name]));
 
-const LABEL: Record<string, string> = { claude: 'Claude Code', codex: 'Codex CLI', antigravity: 'Antigravity CLI', gemini: 'Gemini CLI', qwen: 'Qwen Code', opencode: 'opencode', aider: 'Aider' };
+const LABEL: Record<string, string> = Object.fromEntries(HARNESSES.map((h) => [h.name, h.label]));
 
 export const INSTALL_SCRIPT = join(PROJECT_ROOT, 'scripts', 'install-harnesses.ps1');
 export const INSTALL_SCRIPT_SH = join(PROJECT_ROOT, 'scripts', 'install-harnesses.sh');
 
 /** Tools install-harnesses.sh cannot install (it reports them as "install it yourself"). */
-const WINDOWS_ONLY = new Set(['antigravity']);
+const WINDOWS_ONLY = new Set(HARNESSES.filter((h) => h.windowsOnly).map((h) => h.name));
 
 /** Script name for an engine's command, or null when autobots does not know how to install it. */
 export function harnessFor(command: string | undefined): string | null {

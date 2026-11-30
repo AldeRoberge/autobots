@@ -44,6 +44,7 @@ runs on your computer next to your git clones. It has five parts:
 | `src/cli.ts` | Every command. `up` builds `Config` → `Store`/`Log` → `Registry` → `Runner`, then `startServer`. Read-only commands (`tasks`, `runs`, `repos`…) call the running server and format with `src/report.ts`. `mcp` serves code search over stdio. |
 | `run.bat` → `scripts/run.ps1` | Windows launcher: stops an older instance, deploys the Worker if `ui/` or `worker/` changed, starts `cli.ts up`, opens the dashboard. |
 | `setup.bat` → `scripts/install-harnesses.ps1` | Windows first-run: installs the agent CLIs, then `npm install` and `doctor`. |
+| `scripts/harnesses.json` | The one list of agent CLIs (name, command, label, npm package, how to install, process pattern). Read by `src/harnesses.ts` (installer, first-run guide, fleet scan) and `install-harnesses.ps1`; `install-harnesses.sh` keeps a copy that `test/harnesses.test.ts` checks. |
 | `worker/src/index.ts` | The Cloudflare Worker. |
 
 ## How a task flows

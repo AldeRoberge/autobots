@@ -211,29 +211,28 @@ function Update-Aider {
   return ($LASTEXITCODE -eq 0)
 }
 
-$harnesses = @(
-  @{ Icon = 0x1F7E0; Name = 'claude'; Cmd = 'claude'; Label = 'Claude Code'; Folders = @($localBin)
-     Install = { param($h) Install-Claude }
-     Update  = { param($h) Update-Claude $h } },
-  @{ Icon = 0x2728; Name = 'gemini'; Cmd = 'gemini'; Label = 'Gemini CLI'; Folders = @($npmBin)
-     Install = { param($h) Install-Npm '@google/gemini-cli' }
-     Update  = { param($h) Install-Npm '@google/gemini-cli@latest' } },
-  @{ Icon = 0x1F52E; Name = 'qwen'; Cmd = 'qwen'; Label = 'Qwen Code'; Folders = @($npmBin)
-     Install = { param($h) Install-Npm '@qwen-code/qwen-code' }
-     Update  = { param($h) Install-Npm '@qwen-code/qwen-code@latest' } },
-  @{ Icon = 0x1F916; Name = 'codex'; Cmd = 'codex'; Label = 'Codex CLI'; Folders = @($npmBin)
-     Install = { param($h) Install-Npm '@openai/codex' }
-     Update  = { param($h) Install-Npm '@openai/codex@latest' } },
-  @{ Icon = 0x1F680; Name = 'antigravity'; Cmd = 'agy'; Label = 'Antigravity CLI'; Folders = @($agyBin)
-     Install = { param($h) Install-Agy }
-     Update  = { param($h) Install-Agy } },
-  @{ Icon = 0x1F4BB; Name = 'opencode'; Cmd = 'opencode'; Label = 'opencode'; Folders = @($npmBin)
-     Install = { param($h) Install-Npm 'opencode-ai' }
-     Update  = { param($h) Install-Npm 'opencode-ai@latest' } },
-  @{ Icon = 0x1F527; Name = 'aider'; Cmd = 'aider'; Label = 'Aider'; Folders = @($localBin)
-     Install = { param($h) Install-Aider }
-     Update  = { param($h) Update-Aider } }
-)
+# Names, commands, labels and npm packages come from harnesses.json, the list autobots itself uses. What is only about
+# this script (icon, where the tool lands, how to install and update it) is here, by name.
+$howTo = @{
+  claude      = @{ Icon = 0x1F7E0; Folders = @($localBin); Install = { param($h) Install-Claude }; Update = { param($h) Update-Claude $h } }
+  gemini      = @{ Icon = 0x2728 }
+  qwen        = @{ Icon = 0x1F52E }
+  codex       = @{ Icon = 0x1F916 }
+  antigravity = @{ Icon = 0x1F680; Folders = @($agyBin); Install = { param($h) Install-Agy }; Update = { param($h) Install-Agy } }
+  opencode    = @{ Icon = 0x1F4BB }
+  aider       = @{ Icon = 0x1F527; Folders = @($localBin); Install = { param($h) Install-Aider }; Update = { param($h) Update-Aider } }
+}
+$harnesses = @((Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'harnesses.json') | ConvertFrom-Json).harnesses | ForEach-Object {
+  $extra = $howTo[$_.name]
+  $h = @{ Icon = $extra.Icon; Name = $_.name; Cmd = $_.command; Label = $_.label; Npm = $_.npm; Folders = $extra.Folders; Install = $extra.Install; Update = $extra.Update }
+  if ($_.install -eq 'npm') {
+    $h.Folders = @($npmBin)
+    $h.Install = { param($h) Install-Npm $h.Npm }
+    $h.Update = { param($h) Install-Npm "$($h.Npm)@latest" }
+  }
+  $h
+})
+
 
 # ---------------------------------------------------------------------------------------------------------------
 # Terminal UI: colors, icons, sections, checklists. Only used in a real interactive terminal that can do ANSI.
