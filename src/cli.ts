@@ -17,7 +17,7 @@ import { run, which } from './util.ts';
 loadEnv();
 process.on('unhandledRejection', (e) => console.error('unhandled rejection (continuing):', e));
 process.on('uncaughtException', (e) => console.error('uncaught exception (continuing):', e));
-const [cmd = 'up', ...rest] = process.argv.slice(2);
+const [cmd = 'help', ...rest] = process.argv.slice(2);
 const flag = (n: string) => {
   const i = rest.indexOf(`--${n}`);
   return i >= 0 ? rest[i + 1] : undefined;
@@ -37,7 +37,7 @@ Usage:
   autobots <command> [options]
 
 Commands:
-  up                     Start the runner and its dashboard server (default when no command is given)
+  up                     Start the runner and its dashboard server
   add <repo> "<task>"    Queue a task for a repo; the task text may be given as several words
   goal "<goal>"          Ask autobots to plan a goal across your repos (watch progress in the dashboard)
   tasks [--all]          List tasks; delivered and cancelled tasks are hidden unless --all is given
@@ -50,8 +50,13 @@ Commands:
   mcp                    Serve the code search tools over MCP (stdio); the claude and codex engines start this themselves
   doctor                 Check node, git, gh, engines, providers, plugins and repo roots, then exit
 
+npm scripts (run from the autobots folder):
+  npm run up             Same as "up"
+  npm run dev            Like "up", restarting when source files change
+  npm run doctor         Same as "doctor"
+
 Options:
-  -h, --help             Show this help and exit
+  -h, --help             Show this help and exit (also shown when no command is given)
   -v, --version          Print the version and exit
   --home <dir>           Use this data directory instead of the configured one
   --port <n>             Use this port for the dashboard server instead of the configured one
