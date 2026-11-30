@@ -130,10 +130,26 @@ Files are flat on purpose (one module per concern, no barrels). Grouped by role:
 
 ## The dashboard (`ui/`)
 
-Plain HTML, CSS and JavaScript with no framework and no build: `index.html`, `app.js`, `app.css`. It reads
-`/api/state`, subscribes to `/api/events`, and posts actions to the API. All paths are relative, so the same files
-are served by `server.ts` at `/` and by the Worker under `/autobots/`. `app.js` is large; when adding a view, keep it
-in its own section of the file and reuse the existing render helpers.
+Plain HTML, CSS and JavaScript with no framework and no build: `index.html`, `app.css`, and ES modules that the
+browser loads directly, starting from `app.js`. It reads `/api/state`, subscribes to `/api/events`, and posts actions
+to the API. All paths are relative, so the same files are served by `server.ts` at `/` and by the Worker under
+`/autobots/`.
+
+| Folder | What lives there |
+|---|---|
+| `app.js` | Entry point: installs the context menu and calls `boot()`. |
+| `lib/` | Helpers with no view of their own: `dom.js` (`h`, `sv`, `ico`, `$`), `format.js`, `api.js`, `dialog.js` (`askDialog`, `toast`), `progress.js`, `jobs.js`, `clipboard.js`, `drafts.js`, `markdown.js`, `console.js`, `highlight.js`, `context-menu.js`. |
+| `state.js` | The runner state `S`, connection status and shared labels. Other modules change `S`, `live`, `lostAt` and `lastOkAt` only through its setters, since an imported binding is read-only. |
+| `components.js` | Pieces several views share: task rows, goal cards, KPI tiles, project tags and pickers, sorting. |
+| `views/` | One module per tab (`home`, `team`, `tasks`, `ideas`, `providers`, `stats`, …); the Projects tab is split under `views/projects/`. |
+| `panels/`, `dialogs/` | The task drawer, Ask AI, the task chat; the New task, connection help and lost-connection dialogs. |
+| `shell/` | `render.js` (`render`, `route` and the view table), `boot.js`, `nav.js`, `command.js`, `tabbar.js`. |
+
+Modules import each other in a cycle through `render()`, which is fine for functions. Code that runs at load time
+(a top-level `const` built from another module's value) may only use `lib/dom.js` and `state.js`, which import
+nothing that could still be loading. Every file starts with `// @ts-check`; `npm run typecheck` checks them with
+`tsconfig.ui.json` (DOM types, not strict). To add a view, give it its own file under `views/` and add it to
+`VIEWS` in `shell/render.js`.
 
 ## The hosted copy (`worker/`)
 
