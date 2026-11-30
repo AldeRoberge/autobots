@@ -36,7 +36,7 @@ npm start
 
 Ouvrez **http://127.0.0.1:4790**. Une courte configuration trouve vos projets et vos outils d'IA. C'est tout.
 
-Vous préférez les conteneurs ? Voir [Docker](docs/fr/README.md).
+Vous préférez les conteneurs ? Voir [Docker](docs/docker.fr.md).
 
 ## Ce que ça fait
 
