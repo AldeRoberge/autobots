@@ -22,6 +22,8 @@
   not list https://alderoberge.com/autobots/auth/callback yet, this script says so (and, when run by hand, opens the
   console page with the URI on your clipboard).
 
+.PARAMETER Guide       Walk through setting up Google sign-in: opens the Google console, puts the redirect URI on the
+                       clipboard, waits for the downloaded client JSON and finishes the setup. run.bat offers this.
 .PARAMETER Auto        Never prompt and never fail loudly: for run.bat. Missing pieces are reported and skipped.
 .PARAMETER Rotate      Set the secrets again even if they exist (signs everyone out; the runner gets the new token).
 .PARAMETER ClientJson  Path to the downloaded client_secret_*.json.
@@ -29,6 +31,7 @@
 #>
 [CmdletBinding()]
 param(
+  [switch]$Guide,
   [switch]$Auto,
   [switch]$Rotate,
   [string]$ClientJson = '',
@@ -103,6 +106,79 @@ function Read-Config {
   try { return ([IO.File]::ReadAllText($ConfigPath) | ConvertFrom-Json) } catch { Fail "$ConfigPath is not valid JSON." }
 }
 function Get-Prop($obj, [string]$name) { if ($null -ne $obj -and $obj.PSObject.Properties.Name -contains $name) { return $obj.$name } return $null }
+
+# The Google client JSON with a Web application client, or $null.
+function Read-ClientJson([string]$Path) {
+  try { $c = Get-Prop ([IO.File]::ReadAllText($Path) | ConvertFrom-Json) 'web' } catch { return $null }
+  if ($null -eq $c -or -not (Get-Prop $c 'client_id') -or -not (Get-Prop $c 'client_secret')) { return $null }
+  return $c
+}
+
+# Step by step, in the console: open Google, add the redirect URI, download the JSON. Waits for the file to land in
+# Downloads and returns the client, or $null if you skip (press Q) or nothing arrives within 15 minutes.
+function Invoke-SigninGuide {
+  $dl = Join-Path $env:USERPROFILE 'Downloads'
+  $lines = @(
+    'alderoberge.com/autobots signs you in with Google. It needs an OAuth client,',
+    'and Google only lets you set that up in its console. About 2 minutes:',
+    '',
+    '  1. Your browser opens Google Cloud, APIs & Services, Credentials.',
+    '  2. Click the OAuth 2.0 client you use for management.',
+    '     (No client? Create credentials > OAuth client ID > Web application.)',
+    '  3. Under "Authorized redirect URIs" click Add URI and paste (Ctrl+V):',
+    "       $Redirect",
+    '  4. Click Save. Then click "Download JSON" (on the client page, or the',
+    '     download icon on its row) and save it to Downloads.',
+    '     Google may show the secret only once. If there is no Download JSON,',
+    '     click "Add secret" and press P here to paste the client ID and secret.',
+    '',
+    'This window waits for that file and finishes the setup by itself.'
+  )
+  $w = 0; foreach ($l in $lines) { if ($l.Length -gt $w) { $w = $l.Length } }
+  Write-Host ''
+  Write-Host ('  .-- Set up sign-in ' + ('-' * ($w - 15)) + '.') -ForegroundColor Cyan
+  foreach ($l in $lines) { Write-Host '  | ' -ForegroundColor Cyan -NoNewline; Write-Host $l.PadRight($w + 1) -NoNewline; Write-Host '|' -ForegroundColor Cyan }
+  Write-Host ("  '" + ('-' * ($w + 3)) + "'") -ForegroundColor Cyan
+  Write-Host ''
+  $null = Read-Host '  Press Enter to open the Google console (the redirect URI goes on your clipboard)'
+  try { Set-Clipboard -Value $Redirect } catch { }
+  Start-Process 'https://console.cloud.google.com/apis/credentials'
+  $since = (Get-Date).AddSeconds(-5)
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  $frames = @('|', '/', '-', '\')
+  $i = 0
+  while ($clock.Elapsed.TotalMinutes -lt 15) {
+    $f = Get-ChildItem -LiteralPath $dl -Filter 'client_secret*.json' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $since } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($f) {
+      Start-Sleep -Milliseconds 500 # let the browser finish writing it
+      $c = Read-ClientJson $f.FullName
+      Write-Host ("`r" + (' ' * 70) + "`r") -NoNewline
+      if ($null -eq $c) { Warn "$($f.Name) is not a Web application client. Download the JSON of a Web application client."; $since = $f.LastWriteTime }
+      else {
+        Ok "found $($f.Name)"
+        if (@(Get-Prop $c 'redirect_uris') -notcontains $Redirect) { Warn "It does not list $Redirect. If you saved it after downloading, that is fine; otherwise add it and press Save." }
+        return $c
+      }
+    }
+    $key = $null
+    try { if ([Console]::KeyAvailable) { $key = [Console]::ReadKey($true).Key } } catch { }
+    if ($key -eq 'Q') { Write-Host ''; Warn 'Skipped. run.bat offers this again next time.'; return $null }
+    if ($key -eq 'P') {
+      Write-Host ''
+      $id = (Read-Host '  [?]  Client ID (ends in .apps.googleusercontent.com)').Trim()
+      $ss = Read-Host '  [?]  Client secret (hidden)' -AsSecureString
+      $sec = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($ss))
+      if ($id -match '\.apps\.googleusercontent\.com$' -and $sec) { Ok 'got the client ID and secret'; return [pscustomobject]@{ client_id = $id; client_secret = $sec; redirect_uris = @($Redirect) } }
+      Warn 'That did not look like a client ID and secret. Still waiting for the JSON (P to paste again, Q to skip).'
+    }
+    Write-Host ("`r  " + $frames[$i % 4] + '  waiting for client_secret*.json in Downloads  ' + ('{0:mm\:ss}' -f $clock.Elapsed) + '  (P to paste, Q to skip)  ') -ForegroundColor Cyan -NoNewline
+    $i++
+    Start-Sleep -Milliseconds 400
+  }
+  Write-Host ''
+  Warn 'No client JSON arrived in 15 minutes. run.bat offers this again next time.'
+  return $null
+}
 
 $result = @{ ok = $false; notes = @() }
 try {
@@ -185,21 +261,22 @@ try {
       if ($found) { $ClientJson = $found.FullName }
     }
     if ($ClientJson) {
-      try { $client = Get-Prop ([IO.File]::ReadAllText($ClientJson) | ConvertFrom-Json) 'web' } catch { $client = $null }
-      if ($null -eq $client -or -not (Get-Prop $client 'client_id') -or -not (Get-Prop $client 'client_secret')) { $client = $null; Warn "$ClientJson has no Web application client" }
+      $client = Read-ClientJson $ClientJson
+      if ($null -eq $client) { Warn "$ClientJson has no Web application client" }
     }
+    if ($null -eq $client -and $Guide -and -not $DryRun) { $client = Invoke-SigninGuide }
   }
   if ((& $missing 'GOOGLE_CLIENT_ID') -or (& $missing 'GOOGLE_CLIENT_SECRET')) {
     if ($null -ne $client) {
       $set['GOOGLE_CLIENT_ID'] = [string]$client.client_id
       $set['GOOGLE_CLIENT_SECRET'] = [string]$client.client_secret
-    } elseif (-not $Auto) {
+    } elseif (-not $Auto -and -not $Guide) {
       $id = (Read-Host '  [?]  Google OAuth client ID (the one management uses is fine)').Trim()
       $ss = Read-Host '  [?]  Google OAuth client secret (hidden)' -AsSecureString
       $sec = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($ss))
       if ($id -and $sec) { $set['GOOGLE_CLIENT_ID'] = $id; $set['GOOGLE_CLIENT_SECRET'] = $sec }
     }
-    if (-not $set.ContainsKey('GOOGLE_CLIENT_ID')) { $result.notes += 'Google sign-in is not set up: put the client_secret*.json from the Google console in Downloads; the next start picks it up' }
+    if (-not $set.ContainsKey('GOOGLE_CLIENT_ID')) { $result.notes += 'Google sign-in is not set up yet, so the page cannot sign you in. run.bat offers to walk you through it.' }
   }
   Set-WorkerSecrets $set
   if ($set.ContainsKey('INGEST_TOKEN') -and -not $DryRun) {
@@ -208,11 +285,11 @@ try {
     if (-not (Test-Path -LiteralPath $DataDir)) { New-Item -ItemType Directory -Path $DataDir | Out-Null }
     [IO.File]::WriteAllText($ConfigPath, ($cfg | ConvertTo-Json -Depth 20), $Utf8NoBom)
     Ok 'saved publish.url and publish.token in data\config.json'
-    $result.notes += 'restart autobots to start publishing'
+    if (-not $Auto) { $result.notes += 'restart autobots to start publishing' }
   }
   if ($null -ne $client -and @(Get-Prop $client 'redirect_uris') -notcontains $Redirect) {
     $result.notes += "add $Redirect to the Google OAuth client's redirect URIs (Google allows this only in its console)"
-    if (-not $Auto -and -not $DryRun) {
+    if (-not $Auto -and -not $Guide -and -not $DryRun) {
       try { Set-Clipboard -Value $Redirect } catch { }
       Start-Process ('https://console.cloud.google.com/apis/credentials/oauthclient/' + $client.client_id + '?project=' + (Get-Prop $client 'project_id'))
       Warn "Opened the Google client page. The redirect URI is on your clipboard: paste it under Authorized redirect URIs and save."
