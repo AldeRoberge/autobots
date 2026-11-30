@@ -39,6 +39,28 @@ const ghCache = new Map<string, NonNullable<ProjectStatus['github']>>();
 
 const BAD = new Set(['failure', 'timed_out', 'startup_failure', 'action_required']);
 
+export interface GhRun { status: string; conclusion: string; workflowName: string; headBranch: string; url: string }
+
+/** Newest finished run per workflow on the default branch; any failing one makes the project red and links to the first failing run. */
+export function ciVerdict(all: GhRun[], branch: string): { ci: 'none' | 'success' | 'failure'; ciUrl: string | null } {
+  let ci: 'none' | 'success' | 'failure' = 'none';
+  let ciUrl: string | null = null;
+  const seen = new Set<string>();
+  for (const x of all) {
+    if (x.headBranch !== branch || x.status !== 'completed' || seen.has(x.workflowName)) continue;
+    seen.add(x.workflowName);
+    if (BAD.has(x.conclusion)) {
+      // A passing workflow listed earlier may already have set the link; the first failure replaces it.
+      if (ci !== 'failure') ciUrl = x.url;
+      ci = 'failure';
+    } else if (x.conclusion === 'success' && ci === 'none') {
+      ci = 'success';
+      ciUrl = x.url;
+    }
+  }
+  return { ci, ciUrl };
+}
+
 async function githubState(repo: Repo): Promise<ProjectStatus['github']> {
   if (!repo.github || !which('gh')) return null;
   const hit = ghCache.get(repo.path);
@@ -64,21 +86,9 @@ async function githubState(repo: Repo): Promise<ProjectStatus['github']> {
     }
     if (prs.code === 0) prCount = (JSON.parse(prs.stdout) as unknown[]).length;
     if (runs.code === 0) {
-      const all = JSON.parse(runs.stdout) as { status: string; conclusion: string; workflowName: string; headBranch: string; url: string }[];
+      const all = JSON.parse(runs.stdout) as GhRun[];
       running = all.filter((x) => x.status !== 'completed').length;
-      // Newest finished run per workflow on the default branch; any failing one makes the project red.
-      const seen = new Set<string>();
-      for (const x of all) {
-        if (x.headBranch !== repo.defaultBranch || x.status !== 'completed' || seen.has(x.workflowName)) continue;
-        seen.add(x.workflowName);
-        if (BAD.has(x.conclusion)) {
-          ci = 'failure';
-          ciUrl ??= x.url;
-        } else if (x.conclusion === 'success' && ci === 'none') {
-          ci = 'success';
-          ciUrl = x.url;
-        }
-      }
+      ({ ci, ciUrl } = ciVerdict(all, repo.defaultBranch));
       if (ci !== 'failure' && running) ci = 'running';
     }
   } catch {

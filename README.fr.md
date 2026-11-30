@@ -36,6 +36,8 @@ npm start
 
 Ouvrez **http://127.0.0.1:4790**. Une courte configuration trouve vos projets et vos outils d'IA. C'est tout.
 
+Ou double-cliquez simplement sur `run.bat` (Windows) ou `run.command` (macOS), ou lancez `./run.sh` (Linux).
+
 Vous préférez les conteneurs ? Voir [Docker](docs/docker.fr.md).
 
 ## Ce que ça fait

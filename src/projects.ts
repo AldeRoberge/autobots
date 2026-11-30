@@ -131,7 +131,7 @@ export function parseRuns(raw: unknown): Run[] {
   return out.sort((a, b) => (b.startedAt ?? b.at ?? 0) - (a.startedAt ?? a.at ?? 0));
 }
 
-/** Workflow names that count as a deploy, as in management: deploy, release, publish, production (and Pages). */
+/** Workflow names that count as a deploy: deploy, release, publish, production (and Pages). */
 export const DEPLOY_WORKFLOW = /deploy|release|publish|production|pages/i;
 
 /** Whether a run is a deploy: the repo's configured deploy workflow (name or file), else a deploy-like name. */

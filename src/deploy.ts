@@ -2,8 +2,9 @@ import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { failedLog } from './ci.ts';
 import { git, gitRaw } from './git.ts';
-import type { Deploy, DeployConfig, Repo } from './types.ts';
-import { now, run, sleep, tail, which } from './util.ts';
+import type { RunnerHost } from './runner.ts';
+import type { Deploy, DeployConfig, Repo, Task } from './types.ts';
+import { appendLog, now, run, sleep, tail, which } from './util.ts';
 import { install, linkModules, unlinkModules } from './verify.ts';
 
 export interface DeployCtx {
@@ -186,4 +187,66 @@ export function fixPrompt(repo: Repo, commit: string, title: string, r: DeployRe
     ...(url ? [`Run: ${url}`] : []),
     ...(r.detail ? ['', 'Log (tail):', tail(r.detail, 6000)] : []),
   ].join('\n');
+}
+
+type DeployHost = Pick<RunnerHost, 'cfg' | 'log' | 'deploying' | 'deployPollMs' | 'stopping' | 'set' | 'add' | 'tick'>;
+
+/** Deploy a task's merged commit in the background; a failure queues a fix task. */
+export function startDeploy(h: DeployHost, task: Task, repo: Repo & { deploy: DeployConfig }) {
+  const ac = new AbortController();
+  const dep = task.deploy!;
+  const logFile = join(h.cfg.home, 'runs', `${task.id}-deploy.log`);
+  const upd = (p: Partial<Deploy>) => h.set(task, (x) => void Object.assign(x.deploy!, p));
+  upd({ state: 'running', startedAt: now() });
+  h.log.add('info', `deploying ${repo.name} at ${dep.commit.slice(0, 7)}`, task.id);
+  const done = runDeploy({
+    home: h.cfg.home,
+    repo,
+    commit: dep.commit,
+    signal: ac.signal,
+    log: (s) => appendLog(logFile, s),
+    update: upd,
+    pollMs: h.deployPollMs,
+    ...(dep.runId ? { runId: dep.runId } : {}),
+  })
+    .then((r) => {
+      if (ac.signal.aborted) return upd({ state: 'pending', phase: 'restarted' });
+      if (r.ok) {
+        upd({ state: 'succeeded', endedAt: now(), reason: r.reason, phase: 'deployed' });
+        h.log.add('ok', `deployed ${repo.name} at ${dep.commit.slice(0, 7)}`, task.id);
+        return;
+      }
+      upd({ state: 'failed', endedAt: now(), reason: r.reason, ...(r.detail ? { detail: r.detail.slice(-6000) } : {}), phase: 'failed' });
+      onDeployFailed(h, task, repo, r);
+    })
+    .catch((e) => upd({ state: 'failed', endedAt: now(), reason: 'deploy crashed', detail: String((e as Error)?.message ?? e) }))
+    .finally(() => {
+      h.deploying.delete(repo.name);
+      if (!h.stopping) h.tick();
+    });
+  h.deploying.set(repo.name, { ac, done, task: task.id });
+}
+
+/** Queue a fix for a failed deploy, unless this is already the last fix allowed in a row. */
+function onDeployFailed(h: DeployHost, task: Task, repo: Repo & { deploy: DeployConfig }, r: { ok: boolean; reason: string; detail?: string }) {
+  const depth = task.fixDepth ?? 0;
+  const max = repo.deploy.maxFixes;
+  if (depth >= max) {
+    const msg = max === 0 ? 'automatic fixes are off for this repo' : `gave up after ${depth} fix${depth === 1 ? '' : 'es'} in a row`;
+    h.set(task, (x) => void (x.deploy!.reason = `${r.reason}; ${msg}`));
+    h.log.add('err', `deploy of ${repo.name} failed: ${r.reason}. ${msg[0]!.toUpperCase() + msg.slice(1)}; it needs you.`, task.id);
+    return;
+  }
+  const fix = h.add({
+    repo: repo.name,
+    priority: 1,
+    source: 'deploy',
+    sourceRef: `deploy:${repo.name}`,
+    key: `deploy:${task.id}:${task.deploy!.commit}`,
+    parent: task.id,
+    fixDepth: depth + 1,
+    prompt: fixPrompt(repo, task.deploy!.commit, task.title, r, task.deploy!.url),
+  });
+  if (fix) h.set(task, (x) => void (x.deploy!.fixTask = fix.id));
+  h.log.add('warn', `deploy of ${repo.name} failed: ${r.reason}. Queued fix ${depth + 1} of at most ${max}.`, task.id);
 }

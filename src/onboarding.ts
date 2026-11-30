@@ -1,8 +1,9 @@
-import { statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { saveConfigKeys } from './config.ts';
 import { candidateScanRoots, driveRoots, scanForRepos, suggestRoots, type RootSuggestion } from './discover.ts';
+import { checkBasics, engineGuide, OS_NAME, platformOf, STARTER_TASKS, type BasicCheck, type Platform, type StarterTask } from './firstrun.ts';
 import type { Runner } from './runner.ts';
+import { isDir } from './util.ts';
 
 /**
  * First-run setup, shared by the dashboard's Setup tab and `autobots onboard`:
@@ -11,10 +12,21 @@ import type { Runner } from './runner.ts';
 
 export type StepStatus = 'ok' | 'todo' | 'warn';
 export interface OnboardingStep {
-  id: 'folders' | 'engines' | 'providers' | 'accounts';
+  id: 'basics' | 'folders' | 'engines' | 'providers' | 'accounts' | 'firstTask';
   label: string;
   status: StepStatus;
   detail: string;
+}
+/** How to get one engine that is not ready yet, for this computer's operating system. */
+export interface EngineHelp {
+  name: string;
+  label: string;
+  /** Why it is not ready, in the engine's words. */
+  reason: string;
+  /** How to install it here; null when it is installed (then only sign-in is left) or has no install for this OS. */
+  install: string | null;
+  signIn: string;
+  docs: string;
 }
 export interface OnboardingView {
   /** The dashboard should send a new user to the Setup tab: setup is not finished and nothing can run yet. */
@@ -25,12 +37,27 @@ export interface OnboardingView {
   /** false while roots are only the built-in default (the folder that holds autobots). */
   rootsChosen: boolean;
   repos: number;
+  /** The operating system the advice is for. */
+  platform: Platform;
+  os: string;
+  basics: BasicCheck[];
+  engineHelp: EngineHelp[];
+  /** The one thing to do next, as a sentence; null when everything is done. */
+  next: string | null;
+  /** Small, safe first tasks to offer. */
+  starters: StarterTask[];
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-export function onboardingStatus(r: Runner): OnboardingView {
+/**
+ * `opts.tasks` overrides the number of tasks ever queued (the terminal wizard works on a throwaway state);
+ * `opts.basics` lets tests fake the installed tools.
+ */
+export function onboardingStatus(r: Runner, opts: { tasks?: number; basics?: BasicCheck[]; platform?: Platform } = {}): OnboardingView {
   const { cfg } = r;
+  const platform = opts.platform ?? platformOf();
+  const basics = opts.basics ?? checkBasics({ platform });
   const engines = r.engineStatus();
   const readyEngines = engines.filter((e) => e.ready);
   const providers = r.registry.list();
@@ -49,18 +76,58 @@ export function onboardingStatus(r: Runner): OnboardingView {
   const acc: OnboardingStep = accounts.length
     ? { id: 'accounts', label: 'Subscriptions', status: 'ok', detail: `Signed in: ${accounts.map((a) => a.label).slice(0, 4).join(', ')}` }
     : { id: 'accounts', label: 'Subscriptions', status: 'warn', detail: 'Optional: sign in to Claude or ChatGPT to track subscription usage and spend.' };
-  const steps = [folders, eng, prov, acc];
+  const missingRequired = basics.filter((b) => b.required && !b.ok);
+  const missingOptional = basics.filter((b) => !b.required && !b.ok);
+  const bas: OnboardingStep = missingRequired.length
+    ? { id: 'basics', label: 'Basics', status: 'todo', detail: missingRequired.map((b) => `${b.detail}. Fix: ${b.fix}`).join(' ') }
+    : missingOptional.length
+      ? { id: 'basics', label: 'Basics', status: 'warn', detail: `Node and git are ready. ${missingOptional.map((b) => `${b.detail}. To add it: ${b.fix}`).join(' ')}` }
+      : { id: 'basics', label: 'Basics', status: 'ok', detail: basics.map((b) => b.detail).join(', ') };
+  const taskCount = opts.tasks ?? r.store.state.tasks.length;
+  const first: OnboardingStep = taskCount
+    ? { id: 'firstTask', label: 'First task', status: 'ok', detail: `${plural(taskCount, 'task')} queued so far` }
+    : { id: 'firstTask', label: 'First task', status: 'todo', detail: r.repos.length ? 'Give autobots something small to do on one of your projects, to see it work end to end.' : 'Once a project folder is set, give autobots a small first task.' };
+  const steps = [bas, folders, eng, prov, acc, first];
   const nothingRuns = !readyEngines.length && !keyed.length;
-  return { needs: !cfg.onboarding.done && (folders.status === 'todo' || nothingRuns), done: cfg.onboarding.done, steps, roots: cfg.roots, rootsChosen: cfg.rootsChosen, repos: r.repos.length };
+  const engineHelp: EngineHelp[] = readyEngines.length
+    ? []
+    : engines.flatMap((e) => {
+        const g = engineGuide(e.name);
+        if (!g) return [];
+        const notInstalled = /not installed/.test(e.reason ?? '');
+        const install = notInstalled ? g.install[platform] : null;
+        if (notInstalled && !install) return [];
+        return [{ name: g.name, label: g.label, reason: e.reason ?? 'not ready', install, signIn: g.signIn, docs: g.docs }];
+      });
+  return {
+    needs: !cfg.onboarding.done && (folders.status === 'todo' || nothingRuns || bas.status === 'todo'),
+    done: cfg.onboarding.done,
+    steps,
+    roots: cfg.roots,
+    rootsChosen: cfg.rootsChosen,
+    repos: r.repos.length,
+    platform,
+    os: OS_NAME[platform],
+    basics,
+    engineHelp,
+    next: nextStep(steps, engineHelp),
+    starters: STARTER_TASKS,
+  };
 }
 
-function isDir(p: string): boolean {
-  try {
-    return statSync(p).isDirectory();
-  } catch {
-    return false;
+/** The single most useful thing to do now, in the order that unblocks the most. */
+export function nextStep(steps: OnboardingStep[], engineHelp: EngineHelp[] = []): string | null {
+  const by = Object.fromEntries(steps.map((s) => [s.id, s])) as Record<OnboardingStep['id'], OnboardingStep | undefined>;
+  if (by.basics?.status === 'todo') return `Install what is missing: ${by.basics.detail}`;
+  if (by.folders?.status === 'todo') return 'Tell autobots where your git projects are: scan this computer or pick the folder that holds your clones.';
+  if (by.engines?.status === 'todo' && by.providers?.status === 'todo') {
+    const h = engineHelp[0];
+    return h ? `Get a coding engine: ${h.install ? `install ${h.label} (${h.install}), then ` : ''}${h.signIn}. Or add a free API key.` : 'Get a coding engine ready, or add an API key.';
   }
+  if (by.firstTask?.status === 'todo') return 'Queue a small first task and watch it on the dashboard.';
+  return null;
 }
+
 
 /** Check a list of folders the user typed: absolute, existing directories, no duplicates. Throws a sentence for the first bad one. */
 export function validateRoots(list: unknown): string[] {

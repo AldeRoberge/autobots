@@ -2,28 +2,26 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { PROJECT_ROOT } from './config.ts';
+import { HARNESSES } from './harnesses.ts';
 import { now, oneLine, run, tail, which } from './util.ts';
 
 /**
- * "Install now" for an engine whose CLI is missing. The work is done by scripts/install-harnesses.ps1 in its
+ * "Install now" for an engine whose CLI is missing. On Windows the work is done by scripts/install-harnesses.ps1 in its
  * -UserOnly mode, which never needs admin rights: every tool goes into the user's own folders and Node.js (for the
- * npm-based tools) comes as a zip when it is missing. Windows only, like that script.
+ * npm-based tools) comes as a zip when it is missing. On Linux and macOS scripts/install-harnesses.sh does the same with
+ * --user-only: no sudo, npm tools go to ~/.local when the global npm folder is not writable.
  */
 
-/** Command an engine runs → the name install-harnesses.ps1 knows the tool by (its -Only value). */
-const HARNESS: Record<string, string> = {
-  claude: 'claude',
-  codex: 'codex',
-  agy: 'antigravity',
-  gemini: 'gemini',
-  qwen: 'qwen',
-  opencode: 'opencode',
-  aider: 'aider',
-};
+/** Command an engine runs → the name the install scripts know the tool by (their -Only / --only value). */
+const HARNESS: Record<string, string> = Object.fromEntries(HARNESSES.map((h) => [h.command, h.name]));
 
-const LABEL: Record<string, string> = { claude: 'Claude Code', codex: 'Codex CLI', antigravity: 'Antigravity CLI', gemini: 'Gemini CLI', qwen: 'Qwen Code', opencode: 'opencode', aider: 'Aider' };
+const LABEL: Record<string, string> = Object.fromEntries(HARNESSES.map((h) => [h.name, h.label]));
 
 export const INSTALL_SCRIPT = join(PROJECT_ROOT, 'scripts', 'install-harnesses.ps1');
+export const INSTALL_SCRIPT_SH = join(PROJECT_ROOT, 'scripts', 'install-harnesses.sh');
+
+/** Tools install-harnesses.sh cannot install (it reports them as "install it yourself"). */
+const WINDOWS_ONLY = new Set(HARNESSES.filter((h) => h.windowsOnly).map((h) => h.name));
 
 /** Script name for an engine's command, or null when autobots does not know how to install it. */
 export function harnessFor(command: string | undefined): string | null {
@@ -32,19 +30,31 @@ export function harnessFor(command: string | undefined): string | null {
 
 /** True when the button should show: this computer can run the installer, it knows the tool, and the command is not found. */
 export function installable(command: string | undefined, platform: string = process.platform, env: NodeJS.ProcessEnv = process.env): boolean {
-  return platform === 'win32' && !!harnessFor(command) && !which(command!, env);
+  const harness = harnessFor(command);
+  if (!harness || which(command!, env, platform)) return false;
+  return platform === 'win32' || ((platform === 'linux' || platform === 'darwin') && !WINDOWS_ONLY.has(harness));
 }
 
-/** Folders the installers write to. A running autobots has an old PATH, so these are added to it after an install. */
-export function userBinDirs(env: NodeJS.ProcessEnv = process.env): string[] {
+/**
+ * Folders the installers write to. A runner started from a desktop launcher, a service or an old terminal has a PATH
+ * without them, so the runner adds them at start and again after an install.
+ */
+export function userBinDirs(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string[] {
+  if (platform !== 'win32') {
+    const home = env.HOME || homedir();
+    // ~/.local/bin: Claude Code, uv, Aider and npm tools installed with --prefix ~/.local. The rest are common npm and Homebrew prefixes.
+    return [join(home, '.local', 'bin'), join(home, '.npm-global', 'bin'), ...(platform === 'darwin' ? ['/opt/homebrew/bin', '/usr/local/bin'] : [])];
+  }
   const home = env.USERPROFILE || homedir();
   return [join(home, '.local', 'bin'), join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'npm'), join(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'agy', 'bin'), join(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'autobots', 'node')];
 }
 
 /** Puts every existing install folder on this process's PATH (what spawned engines inherit), so a fresh install works without a restart. */
-export function addInstallDirsToPath(env: NodeJS.ProcessEnv = process.env): string[] {
-  const have = (env.PATH ?? '').split(delimiter).map((d) => d.toLowerCase());
-  const added = userBinDirs(env).filter((d) => existsSync(d) && !have.includes(d.toLowerCase()));
+export function addInstallDirsToPath(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string[] {
+  // Windows paths are case-insensitive; elsewhere two spellings are two folders.
+  const norm = (d: string) => (platform === 'win32' ? d.toLowerCase() : d);
+  const have = (env.PATH ?? '').split(delimiter).map(norm);
+  const added = userBinDirs(env, platform).filter((d) => existsSync(d) && !have.includes(norm(d)));
   if (added.length) env.PATH = [env.PATH, ...added].filter(Boolean).join(delimiter);
   return added;
 }
@@ -80,12 +90,22 @@ export function clearInstalls() {
 /** Runs the install script for one tool. Tests pass their own `exec` (and `found`, which says whether the command now resolves). */
 export type InstallExec = (harness: string, onData: (s: string) => void) => Promise<{ code: number | null; out: string; timedOut: boolean }>;
 
-const execScript: InstallExec = (harness, onData) =>
-  run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', INSTALL_SCRIPT, '-Only', harness, '-NoGuide', '-UserOnly'], { cwd: PROJECT_ROOT, timeoutMs: 15 * 60_000, onData });
+/** The command line that installs one tool on this platform, without questions or admin rights. */
+export function installCommand(harness: string, platform: string = process.platform): [string, string[]] {
+  return platform === 'win32'
+    ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', INSTALL_SCRIPT, '-Only', harness, '-NoGuide', '-UserOnly']]
+    : ['bash', [INSTALL_SCRIPT_SH, '--only', harness, '--user-only']];
+}
+
+const execScript: InstallExec = (harness, onData) => {
+  const [cmd, args] = installCommand(harness);
+  // NO_COLOR: the output is shown as plain text on the dashboard.
+  return run(cmd, args, { cwd: PROJECT_ROOT, timeoutMs: 15 * 60_000, onData, env: { ...process.env, NO_COLOR: '1' } });
+};
 
 const clean = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\r/g, '');
 const shorten = (s: string) => {
-  const home = process.env.USERPROFILE || homedir();
+  const home = (process.platform === 'win32' ? process.env.USERPROFILE : process.env.HOME) || homedir();
   return home ? s.split(home).join('~') : s;
 };
 

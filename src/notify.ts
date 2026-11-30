@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import type { Alert } from './history.ts';
 
-// Windows toast notifications for AI account usage. Off with NOTIFY=off.
+// Desktop notifications for AI account usage: a toast on Windows, Notification Center on macOS, notify-send on Linux. Off with NOTIFY=off.
 
 export function toastText(a: Alert): { title: string; body: string } {
   const who = `${a.label} · ${a.window}`;
@@ -23,14 +23,23 @@ $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powersh
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show([Windows.UI.Notifications.ToastNotification]::new($t))
 `;
 
-/** Best effort: a failed notification never affects the runner. */
+// macOS: the text reaches AppleScript as arguments (`on run argv`), never as script source, for the same reason.
+const OSASCRIPT = 'on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run';
+
+/** The command that shows a notification on this platform, or null where there is none. Text is always passed as data. */
+export function notifyCommand(title: string, body: string, platform: string = process.platform): { cmd: string; args: string[]; env?: Record<string, string> } | null {
+  if (platform === 'win32') return { cmd: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(SCRIPT, 'utf16le').toString('base64')], env: { AB_TOAST_TITLE: title, AB_TOAST_BODY: body } };
+  if (platform === 'darwin') return { cmd: 'osascript', args: ['-e', OSASCRIPT, title, body] };
+  if (platform === 'linux' || platform === 'freebsd') return { cmd: 'notify-send', args: ['--app-name=autobots', '--', title, body] };
+  return null;
+}
+
+/** Best effort: a failed notification (no notify-send, no desktop session) never affects the runner. */
 export function toast(a: Alert): void {
-  if (process.platform !== 'win32' || process.env.NOTIFY === 'off') return;
+  if (process.env.NOTIFY === 'off') return;
   const { title, body } = toastText(a);
-  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(SCRIPT, 'utf16le').toString('base64')], {
-    env: { ...process.env, AB_TOAST_TITLE: title, AB_TOAST_BODY: body },
-    stdio: 'ignore',
-    windowsHide: true,
-  });
+  const c = notifyCommand(title, body);
+  if (!c) return;
+  const child = spawn(c.cmd, c.args, { env: { ...process.env, ...c.env }, stdio: 'ignore', windowsHide: true });
   child.on('error', () => {});
 }
