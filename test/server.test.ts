@@ -563,3 +563,22 @@ describe('orchestrator summary', () => {
     }
   });
 });
+
+describe('POST /api/ask (Ask AI)', () => {
+  it('refuses an empty question and streams a clear error when no provider can answer', async () => {
+    // Every provider off, so nothing is called for real even where keys are set.
+    const h = await harness({ disabledProviders: builtin.map((b) => b.id) });
+    try {
+      const bad = await post(h.url, '/api/ask', { messages: [{ role: 'user', content: '  ' }] });
+      assert.equal(bad.status, 400);
+      const res = await post(h.url, '/api/ask', { messages: [{ role: 'user', content: 'what is running?' }], mode: 'smart' });
+      assert.equal(res.status, 200);
+      assert.match(res.headers.get('content-type') ?? '', /text\/event-stream/);
+      const events = (await res.text()).split('\n\n').filter(Boolean).map((f) => JSON.parse(f.replace(/^data: /, '')) as { type: string; message?: string });
+      assert.deepEqual(events.map((e) => e.type), ['error', 'done']);
+      assert.match(events[0]!.message!, /provider/);
+    } finally {
+      await teardown(h);
+    }
+  });
+});
