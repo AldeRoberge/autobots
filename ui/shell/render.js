@@ -16,6 +16,7 @@ import { branchesView, watchBranches } from '../views/branches.js';
 import { computersView } from '../views/computers.js';
 import { homeView } from '../views/home.js';
 import { ideasView } from '../views/ideas.js';
+import { ideView } from '../views/ide.js';
 import { projectView } from '../views/project.js';
 import { dragging, refocus } from '../views/projects/order.js';
 import { projectsView } from '../views/projects/table.js';
@@ -26,7 +27,7 @@ import { statsView } from '../views/stats.js';
 import { tasksView } from '../views/tasks.js';
 import { allAgents, teamView } from '../views/team.js';
 
-export const VIEWS = { home: homeView, team: teamView, project: projectView, tasks: tasksView, projects: projectsView, branches: branchesView, ideas: ideasView, providers: providersView, stats: statsView, computers: computersView, activity: activityView, onboarding: setupView, settings: settingsView };
+export const VIEWS = { home: homeView, team: teamView, project: projectView, tasks: tasksView, projects: projectsView, ide: ideView, branches: branchesView, ideas: ideasView, providers: providersView, stats: statsView, computers: computersView, activity: activityView, onboarding: setupView, settings: settingsView };
 let lastSig = '';
 
 // The sidebar sticks just under the header, so tell the CSS how tall the header is right now.
@@ -54,7 +55,8 @@ export function initSidebar() {
 export function render(force) {
   if (!S) return;
   launchInfo(); // remember where autobots runs from, for the connection help
-  const sig = sigOf(S, view.name + (view.filter || '') + (view.q || '') + '|' + (view.repo || '') + '|' + (view.name === 'project' ? view.project : ''));
+  // The IDE tab keeps its own chat state, so runner updates must not rebuild it.
+  const sig = view.name === 'ide' ? 'ide' : sigOf(S, view.name + (view.filter || '') + (view.q || '') + '|' + (view.repo || '') + '|' + (view.name === 'project' ? view.project : ''));
   const changed = force || sig !== lastSig;
   lastSig = sig;
   $('#cmd').hidden = (view.name !== 'home' && view.name !== 'project') || !!S.hosted; // the hosted copy cannot plan goals

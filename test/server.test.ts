@@ -560,6 +560,49 @@ describe('peers', () => {
   });
 });
 
+describe('steering a linked computer', () => {
+  it('lists its tasks and forwards allowed actions with its token, and nothing else', async () => {
+    const b = await harness({ token: 'secret-token', name: 'bee' });
+    const a = await harness({ name: 'ay', peers: [{ name: 'b', url: `http://127.0.0.1:${b.port}`, token: 'secret-token' }] });
+    try {
+      const repo: string = (await (await fetch(`${b.url}/api/state`, { headers: { authorization: 'Bearer secret-token' } })).json() as Json).repos[0].name;
+      // The feed is token protected like every other route.
+      assert.equal((await fetch(`${b.url}/api/peer/feed`)).status, 401);
+      let peer: Json;
+      for (const end = Date.now() + 6000; Date.now() < end; await sleep(200)) {
+        peer = (await getState(a.url)).computers.find((c: Json) => c.name === 'b');
+        if (peer?.feed) break;
+      }
+      assert.deepEqual(peer.feed.repos, [repo]);
+      // Queue a task on b from a's dashboard.
+      const made = await post(a.url, '/api/peers/act', { name: 'b', path: '/api/tasks', body: { repo, prompt: 'add a readme badge' } });
+      assert.equal(made.status, 201);
+      const id: string = ((await made.json()) as Json).id;
+      assert.ok(b.runner.store.state.tasks.some((t) => t.id === id), 'the task exists on b, not on a');
+      assert.ok(!a.runner.store.state.tasks.some((t) => t.id === id));
+      let task: Json;
+      for (const end = Date.now() + 6000; Date.now() < end; await sleep(200)) {
+        task = (await getState(a.url)).computers.find((c: Json) => c.name === 'b').feed.tasks.find((t: Json) => t.id === id);
+        if (task) break;
+      }
+      assert.ok(task.actions.includes('cancel'));
+      // Cancel it from a.
+      assert.equal((await post(a.url, '/api/peers/act', { name: 'b', path: `/api/tasks/${id}/cancel` })).status, 200);
+      assert.equal(b.runner.store.state.tasks.find((t) => t.id === id)!.status, 'cancelled');
+      // Only the listed paths go through; unknown computers are refused.
+      const deny = await post(a.url, '/api/peers/act', { name: 'b', path: '/api/peers/remove', body: { name: 'x' } });
+      assert.equal(deny.status, 400);
+      assert.equal(((await deny.json()) as Json).error.code, 'not_forwardable');
+      assert.equal((await post(a.url, '/api/peers/act', { name: 'nope', path: '/api/runner', body: { paused: true } })).status, 404);
+      // Errors from the other computer come back as they are.
+      assert.equal((await post(a.url, '/api/peers/act', { name: 'b', path: '/api/tasks/zzzz/cancel' })).status, 404);
+    } finally {
+      await teardown(a);
+      await teardown(b);
+    }
+  });
+});
+
 describe('finding computers', () => {
   it('proves it knows the token without needing one, and gives nothing to a bad request', async () => {
     const h = await harness({ token: 'secret-token', name: 'bee' });

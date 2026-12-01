@@ -111,7 +111,7 @@ curl -X POST -H "x-autobots: 1" "http://127.0.0.1:4790/api/tasks/<task id>/done?
 
 A goal is one request for all repos. `POST /api/goals` (or `node src/cli.ts goal "..."`) creates a goal and asks a model, once per repo and `planners` (default 8) at a time, whether that repo needs a change. Each repo either gets a task (source `goal`, priority 2) or is marked skipped (or error) with a reason. The goal's status rolls up from its child tasks: planning, active, attention (something blocked), done, or failed.
 
-The API accepts the request. The bundled `ui/index.html` does not yet include a chat box, so for now use the CLI or the API.
+The dashboard's IDE tab is the chat box: pick a project, start a chat, and browse its code beside it. The same API is open to scripts (see [Chat API](chat-api.md)).
 
 ## Projects table
 

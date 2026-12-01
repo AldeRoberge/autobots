@@ -1130,3 +1130,19 @@ a.orch:hover, a.orch-h:hover { text-decoration: none; background: var(--subtle);
 .utab[aria-current="page"] .ico { color: var(--fg); }
 .utab[aria-current="page"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 6px 6px 0 0; background: var(--c2); }
 .utab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-md); }
+
+/* IDE tab */
+.ide { display: grid; grid-template-columns: 240px minmax(0, 1fr) minmax(300px, 420px); gap: 12px; height: calc(100vh - var(--hdr-h, 56px) - 40px); min-height: 420px; }
+.ide > .box { display: flex; flex-direction: column; min-height: 0; overflow: hidden; margin: 0; }
+.ide-side { overflow-y: auto !important; padding: 8px; gap: 6px; }
+.ide-h { display: flex; align-items: center; gap: 8px; padding: 6px 8px; font-weight: 600; border-bottom: 1px solid var(--border-m); }
+.ide-row { display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--fg); padding: 3px 8px; cursor: pointer; font: inherit; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 4px; }
+.ide-row:hover { background: var(--btn); } .ide-row.on { background: var(--accent-bg); }
+.ide-pre { margin: 0; overflow: auto; flex: 1; font-size: 12px; line-height: 1.5; padding: 8px 0; }
+.ide-ln { white-space: pre; padding-right: 12px; } .ide-n { display: inline-block; width: 44px; padding-right: 12px; text-align: right; color: var(--muted); user-select: none; }
+.ide-log { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+.ide-msg { padding: 8px 10px; border-radius: 8px; background: var(--subtle); border: 1px solid var(--border-m); } .ide-msg.user { background: var(--accent-bg); } .ide-msg.err { border-color: var(--danger); }
+.ide-who { font-size: 11px; margin-bottom: 2px; }
+.ide-in { border-top: 1px solid var(--border-m); padding: 8px; display: flex; flex-direction: column; gap: 6px; } .ide-in textarea { width: 100%; resize: vertical; }
+.ide-btns { display: flex; justify-content: flex-end; gap: 6px; }
+@media (max-width: 900px) { .ide { grid-template-columns: 1fr; height: auto; } .ide > .box { max-height: 70vh; } }

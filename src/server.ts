@@ -26,6 +26,7 @@ import type { ServerCtx } from './routes/context.ts';
 import { ChatStore } from './chats.ts';
 import { chatRoutes } from './routes/chat.ts';
 import { coreRoutes } from './routes/core.ts';
+import { fileRoutes } from './routes/files.ts';
 import { taskRoutes } from './routes/tasks.ts';
 import { repoRoutes } from './routes/repos.ts';
 import { accountRoutes } from './routes/accounts.ts';
@@ -141,7 +142,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     for (const cl of clients) cl.write(frame);
   };
   const ctx: ServerCtx = { r, cfg, store, push, view, summary, need, clients, scans: new Scans(), peers, chats };
-  const routes: Route[] = [...coreRoutes(ctx), ...taskRoutes(ctx), ...repoRoutes(ctx), ...accountRoutes(ctx), ...onboardingRoutes(ctx), ...peerRoutes(ctx), ...chatRoutes(ctx)];
+  const routes: Route[] = [...coreRoutes(ctx), ...taskRoutes(ctx), ...repoRoutes(ctx), ...accountRoutes(ctx), ...onboardingRoutes(ctx), ...peerRoutes(ctx), ...chatRoutes(ctx), ...fileRoutes(ctx)];
 
   // ── auth: one shared token. A browser trades it once (POST /api/login) for a signed session cookie that lasts a year. ──
   const tokenOk = (given: string) => {
