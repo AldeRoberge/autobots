@@ -6,7 +6,7 @@ Run commands from the autobots folder with `node src/cli.ts <command>`, or throu
 
 | Command | What it does |
 | --- | --- |
-| `start [--no-setup] [--no-open]` | The one command to run: first-run setup in the terminal if it is not done, then the runner, then the dashboard in your browser. Same as `npm start`. |
+| `start [--no-setup] [-o\|--open] [--no-open]` | The one command to run: first-run setup in the terminal if it is not done, then the runner, then the dashboard in your browser. `--open` states that default explicitly; `--no-open` turns it off, even with `--open`. Same as `npm start`, which passes `--open`. |
 | `up [--home <dir>] [--port <n>]` | Start the runner and the dashboard, with no setup and no browser. Same as `npm run up`; `npm run dev` also restarts on source changes. |
 | `onboard [--check]` | First-run setup in the terminal: find your git projects, choose `roots`, add provider keys. `--check` only prints the checklist. Same as `npm run onboard`. |
 | `doctor` | Check Node, git, gh, every engine and provider, plugins and your project folders, then exit. Exits with 1 when something required is missing. Same as `npm run doctor`. |

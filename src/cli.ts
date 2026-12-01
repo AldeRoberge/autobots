@@ -43,7 +43,8 @@ Usage:
 
 Commands:
   start                  The one command to run: first-run setup if needed, then the runner, then the dashboard in your browser
-                         (--no-setup skips setup, --no-open does not open the browser)
+                         (--no-setup skips setup; -o, --open opens the browser, which is the default;
+                         --no-open does not open it, even with --open)
   up                     Start the runner and its dashboard server
   add <repo> "<task>"    Queue a task for a repo; the task text may be given as several words
   goal "<goal>"          Ask autobots to plan a goal across your repos (watch progress in the dashboard)
@@ -204,9 +205,11 @@ async function main() {
       // The one command a new user runs: setup the first time (in a terminal), then the runner, then the dashboard in the browser.
       const b = await boot();
       const url = `http://127.0.0.1:${b.cfg.port}`;
+      // --open / -o asks for the default, so only --no-open matters; it wins because "npm start" always passes --open.
+      const open = !rest.includes('--no-open');
       if (await serverUp(b.cfg.port)) {
         console.log(`autobots is already running: ${url}`);
-        if (!rest.includes('--no-open')) openBrowser(url);
+        if (open) openBrowser(url);
         return;
       }
       if (!b.cfg.onboarding.done && process.stdin.isTTY && !rest.includes('--no-setup')) {
@@ -217,7 +220,7 @@ async function main() {
         }
         console.log('\nStarting autobots…');
       }
-      await startUp(b, { open: !rest.includes('--no-open') });
+      await startUp(b, { open });
       break;
     }
     case 'add': {
