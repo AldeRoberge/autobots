@@ -75,6 +75,11 @@ describe('launcher: Node.js download', () => {
     assert.equal(L.nodeBinDir('/r', 'win32'), '/r');
   });
 
+  it('unpacks with the tar that ships with Windows, whatever tar is first on PATH', () => {
+    assert.equal(L.tarBin('win32', { SystemRoot: 'D:\\Windows' }), 'D:\\Windows\\System32\\tar.exe');
+    assert.equal(L.tarBin('linux', {}), 'tar');
+  });
+
   it('reads the checksum of one file from SHASUMS256.txt', () => {
     const sum = 'a'.repeat(64);
     assert.equal(L.shaFor(`${'b'.repeat(64)}  node-v1.0.0-linux-arm64.tar.gz\n${sum}  node-v1.0.0-linux-x64.tar.gz\n`, 'node-v1.0.0-linux-x64.tar.gz'), sum);

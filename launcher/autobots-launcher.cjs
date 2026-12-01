@@ -124,6 +124,14 @@ function nodeDist(version, platform, arch) {
   return { version: v, name, ext, file: `${name}.${ext}` };
 }
 
+/**
+ * The tar that unpacks Node: bsdtar, which also reads zip, ships with Windows 10 and later. By full path there, because
+ * a GNU tar earlier on PATH (Git Bash) reads neither a zip nor a "C:\..." path.
+ */
+function tarBin(platform, env = process.env) {
+  return platform === 'win32' ? path.win32.join(env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
+}
+
 /** The sha256 of `file` in a SHASUMS256.txt, or null. */
 function shaFor(shasums, file) {
   for (const line of String(shasums).split(/\r?\n/)) {
@@ -280,8 +288,7 @@ async function ensureNode(dir, o, env = process.env) {
     fs.mkdirSync(runtimeRoot, { recursive: true });
     const tmp = path.join(runtimeRoot, `${dist.file}.part`);
     fs.writeFileSync(tmp, archive);
-    // tar ships with Windows 10 and later (bsdtar, which also reads zip), macOS and Linux.
-    const r = spawnSync('tar', [dist.ext === 'zip' ? '-xf' : '-xzf', tmp, '-C', runtimeRoot], { stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8', windowsHide: true });
+    const r = spawnSync(tarBin(process.platform), [dist.ext === 'zip' ? '-xf' : '-xzf', tmp, '-C', runtimeRoot], { stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8', windowsHide: true });
     fs.rmSync(tmp, { force: true });
     if (r.status !== 0 || !fs.existsSync(node)) throw new Stop(`Could not unpack Node.js${r.stderr ? `: ${r.stderr.trim()}` : ''}.`, 'Install Node.js 22.18 or later yourself, then run the launcher again.');
   }
@@ -544,6 +551,6 @@ async function cli() {
   process.exit(code);
 }
 
-module.exports = { parseArgs, parseTag, compareVersions, latestTag, nodeSatisfies, nodeDist, shaFor, repoUrl, nodeBinDir, isCheckout, resolveDir, runtimeEnv, main };
+module.exports = { parseArgs, parseTag, compareVersions, latestTag, nodeSatisfies, nodeDist, tarBin, shaFor, repoUrl, nodeBinDir, isCheckout, resolveDir, runtimeEnv, main };
 
 if (isSea() || require.main === module) void cli();
