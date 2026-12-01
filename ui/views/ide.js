@@ -77,9 +77,9 @@ export function ideView() {
   }
   const picker = h('select', {
     'aria-label': 'Project',
-    onchange: (e) => { st.repo = e.target.value; st.chat = null; st.file = ''; st.open.clear(); loadDir('', tree, 0); refreshChats(); paintChat(); paintCode(null); },
+    onchange: (e) => { st.repo = e.target.value; st.chat = null; sel = 'auto'; model = ''; st.file = ''; st.open.clear(); loadDir('', tree, 0); refreshChats(); paintChat(); paintCode(null); },
   }, repos.map((n) => h('option', { value: n, selected: n === st.repo }, n)));
-  const newBtn = h('button', { class: 'ide-new', type: 'button', title: 'New chat', 'aria-label': 'New chat', onclick: () => { st.chat = null; st.busy = false; paintChat(); refreshChats(); input.focus(); } }, ico('plus'));
+  const newBtn = h('button', { class: 'ide-new', type: 'button', title: 'New chat', 'aria-label': 'New chat', onclick: () => { st.chat = null; st.busy = false; sel = 'auto'; model = ''; paintChat(); refreshChats(); input.focus(); } }, ico('plus'));
   side.append(h('div', { class: 'ide-proj' }, picker, newBtn), chatList, filesBox);
 
   // ───────── right: code viewer, only while a file is open ─────────
@@ -117,7 +117,7 @@ export function ideView() {
   const modelBtn = h('button', { class: 'ide-pick', type: 'button', 'aria-label': 'Model', 'aria-haspopup': 'listbox' });
   function paintCtl() {
     const b = cur();
-    backendBtn.replaceChildren(h('span', { class: `ide-st ${b ? 'ok' : 'off'}` }), sel === 'auto' ? 'Auto' : (b ? pretty(b) : sel), sel === 'auto' && b ? h('span', { class: 'muted' }, ` · ${pretty(b)}`) : null, ico('chevron', 'ide-cv'));
+    backendBtn.replaceChildren(h('span', { class: `ide-st ${b?.ready ? 'ok' : 'off'}` }), sel === 'auto' ? 'Auto' : (b ? pretty(b) : sel), ...(sel === 'auto' && b ? [h('span', { class: 'muted' }, `  · ${pretty(b)}`.replace('  ·', ' ·'))] : []), ico('chevron', 'ide-cv'));
     modelBtn.replaceChildren(model || 'Default model', ico('chevron', 'ide-cv'));
     modelBtn.disabled = !b || sel === 'auto';
     modelBtn.title = sel === 'auto' ? 'Auto picks the model too' : '';
@@ -181,9 +181,24 @@ export function ideView() {
     backends = r.backends; paintCtl();
   }).catch(() => {});
 
+  /** Engines print their tool use as "→ name args [context ~1k tokens]"; show those as quiet rows, like Claude Code, and the rest as markdown. */
+  function body(text) {
+    const out = [];
+    let tools = null, last = 0, m;
+    const re = /\s*→ ([^\n[→]+?)\s*(?:\[([^\]]*)\])?(?=\s*(?:→|\n|$))/g;
+    const flush = (t) => { if (t.trim()) { tools = null; out.push(md(t.trim())); } };
+    while ((m = re.exec(text))) {
+      flush(text.slice(last, m.index));
+      if (!tools) { tools = h('div', { class: 'ide-tools' }); out.push(tools); }
+      tools.append(h('div', { class: 'ide-tool' }, ico('tool'), h('code', null, m[1]), m[2] ? h('span', { class: 'muted' }, m[2]) : null));
+      last = m.index + m[0].length;
+    }
+    flush(text.slice(last));
+    return out;
+  }
   const who = (m) => (m.backend || 'assistant').replace(/^(engine|provider):/, '');
   const userMsg = (m) => h('div', { class: 'ide-msg user' }, m.content);
-  const asstMsg = (m) => h('div', { class: `ide-msg assistant${m.error ? ' err' : ''}` }, h('span', { class: 'ide-dot', title: who(m) + (m.ms ? ` · ${Math.round(m.ms / 1000)}s` : '') }, '●'), h('div', { class: 'ide-body' }, md(m.content)));
+  const asstMsg = (m) => h('div', { class: `ide-msg assistant${m.error ? ' err' : ''}` }, h('span', { class: 'ide-dot', title: who(m) + (m.ms ? ` · ${Math.round(m.ms / 1000)}s` : '') }, '●'), h('div', { class: 'ide-body' }, body(m.content)));
   /** Re-send `text`, first moving the chat to `backendId` ('auto' lets the server's order decide). */
   async function retryWith(text, backendId) {
     if (st.busy) return;
@@ -220,8 +235,20 @@ export function ideView() {
     sendBtn.hidden = st.busy;
     stopBtn.hidden = !st.busy;
   }
+  let streaming = false; // this tab is reading the answer's stream itself
+  let poll = 0;
   async function openChat(id) {
-    try { st.chat = await api(`/api/chat/sessions/${id}`); st.busy = !!st.chat.busy; paintChat(); refreshChats(); } catch (e) { toast(e.message, true); }
+    clearTimeout(poll);
+    try {
+      st.chat = await api(`/api/chat/sessions/${id}`);
+      st.busy = !!st.chat.busy;
+      try { sessionStorage.setItem('ide.chat', id); } catch { /* private mode: the chat just is not restored */ }
+      paintChat(); refreshChats();
+      if (st.busy && !streaming) { // answering in the background (after a reload, or from another tab): wait for it
+        log.append(h('div', { class: 'ide-status muted' }, 'Still working in the background… the answer appears here when it is done.'));
+        poll = setTimeout(() => { if (st.chat?.id === id && !streaming) openChat(id); }, 2500);
+      }
+    } catch (e) { toast(e.message, true); }
   }
   async function newChat() {
     try {
@@ -249,7 +276,8 @@ export function ideView() {
     log.append(live, status);
     log.scrollTop = log.scrollHeight;
     let acc = '', pending = false;
-    const paintLive = () => { pending = false; out.replaceChildren(md(acc)); log.scrollTop = log.scrollHeight; };
+    const paintLive = () => { pending = false; out.replaceChildren(...body(acc)); log.scrollTop = log.scrollHeight; };
+    streaming = true;
     try {
       await stream(id, text, (e) => {
         if (e.type === 'delta') { acc += e.text; if (!pending) { pending = true; requestAnimationFrame(paintLive); } }
@@ -258,6 +286,7 @@ export function ideView() {
       });
     } catch (e) { toast(e.message, true); live.remove(); }
     clearInterval(tick); status.remove();
+    streaming = false;
     st.busy = false;
     if (st.chat?.id === id) await openChat(id); // reload the stored chat, so the title is current
     if (st.file) openFile(st.file); // an answer may have changed the open file
@@ -265,5 +294,9 @@ export function ideView() {
   }
 
   paintChat(); paintCode(null); loadDir('', tree, 0); refreshChats();
+  let last = null;
+  try { last = sessionStorage.getItem('ide.chat'); } catch { /* none */ }
+  if (st.chat) openChat(st.chat.id); // came back to the tab: reload it, it may have finished meanwhile
+  else if (last) api(`/api/chat/sessions/${last}`).then((c) => { if (c.repo === st.repo) openChat(last); }).catch(() => {});
   return root;
 }

@@ -1203,3 +1203,5 @@ a.orch:hover, a.orch-h:hover { text-decoration: none; background: var(--subtle);
 .ide-pre { margin: 0; overflow: auto; flex: 1; font-size: 12px; line-height: 1.5; padding: 8px 0; }
 .ide-ln { white-space: pre; padding-right: 12px; } .ide-n { display: inline-block; width: 44px; padding-right: 12px; text-align: right; color: var(--muted); user-select: none; }
 @media (max-width: 900px) { .ide, .ide.with-code { grid-template-columns: 1fr; height: auto; } .ide-side { max-height: 40vh; } .ide-main { height: 70vh; } .ide-code { height: 60vh; border-left: 0; border-top: 1px solid var(--border-m); } }
+.ide-tools { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; }
+.ide-tool { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); padding: 2px 8px; border-left: 2px solid var(--border-m); } .ide-tool code { font-family: var(--mono); color: var(--fg); overflow-wrap: anywhere; } .ide-tool .ico { flex: none; width: 13px; height: 13px; }
