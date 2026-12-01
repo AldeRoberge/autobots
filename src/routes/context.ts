@@ -1,4 +1,5 @@
 import type { ServerResponse } from 'node:http';
+import type { ChatStore } from '../chats.ts';
 import type { Config } from '../config.ts';
 import type { Scans } from '../onboarding.ts';
 import type { Peers } from '../peers.ts';
@@ -24,4 +25,5 @@ export interface ServerCtx {
   clients: Set<ServerResponse>;
   scans: Scans;
   peers: Peers;
+  chats: ChatStore;
 }

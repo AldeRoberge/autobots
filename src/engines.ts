@@ -22,6 +22,8 @@ export interface RunCtx {
   /** Name of the repo being worked on, when known. */
   repo?: string;
   prompt: string;
+  /** A model for engines that take one (claude, codex); others ignore it. */
+  model?: string;
   timeoutMs: number;
   signal: AbortSignal;
   onData: (s: string) => void;
@@ -80,10 +82,10 @@ export function mcpServers(cfg: Config): Record<string, McpServerSpec> {
 }
 
 /** Claude Code reads MCP servers from a JSON file. Rewritten on every run so config changes apply at once. */
-export function claudeArgs(cfg: Config): string[] {
+export function claudeArgs(cfg: Config, model?: string): string[] {
   const servers = mcpServers(cfg);
   const names = Object.keys(servers);
-  const base = ['-p', '--permission-mode', 'acceptEdits'];
+  const base = ['-p', '--permission-mode', 'acceptEdits', ...(model ? ['--model', model] : [])];
   // The allowlist goes in a settings file, not argv: patterns contain spaces and parentheses, which a Windows .cmd shim mangles.
   try {
     mkdirSync(cfg.home, { recursive: true });
@@ -119,8 +121,8 @@ export function tomlValue(v: unknown): string {
 }
 
 /** Codex takes MCP servers as `-c` config overrides, written as TOML values. */
-export function codexArgs(cfg: Config): string[] {
-  const out: string[] = [];
+export function codexArgs(cfg: Config, model?: string): string[] {
+  const out: string[] = model ? ['-m', model] : [];
   for (const [name, s] of Object.entries(mcpServers(cfg))) {
     out.push('-c', `mcp_servers.${name}.command=${tomlValue(s.command)}`, '-c', `mcp_servers.${name}.args=${tomlValue(s.args ?? [])}`);
     if (s.env && Object.keys(s.env).length) out.push('-c', `mcp_servers.${name}.env=${tomlValue(s.env)}`);
@@ -437,8 +439,8 @@ function apiEngine(reg: Registry, getIndex: () => CodeIndex | null, repos: () =>
 
 export function buildEngines(cfg: Config, reg: Registry, getIndex: () => CodeIndex | null = () => null, repos: () => { name: string; path: string }[] = () => []): Map<string, Engine> {
   const m = new Map<string, Engine>();
-  m.set('claude', cliEngine('claude', 'claude', () => claudeArgs(cfg)));
-  m.set('codex', cliEngine('codex', 'codex', () => ['exec', '--sandbox', 'workspace-write', ...codexArgs(cfg), '-']));
+  m.set('claude', cliEngine('claude', 'claude', (ctx) => claudeArgs(cfg, ctx.model)));
+  m.set('codex', cliEngine('codex', 'codex', (ctx) => ['exec', '--sandbox', 'workspace-write', ...codexArgs(cfg, ctx.model), '-']));
   m.set('antigravity', cliEngine('antigravity', 'agy', (ctx) => antigravityArgs(ctx.prompt, ctx.timeoutMs), false, process.env.LOCALAPPDATA ? [join(process.env.LOCALAPPDATA, 'agy', 'bin')] : [], ['models']));
   m.set('lmlink', apiEngine(reg, getIndex, repos, 'lmlink', 'lmlink'));
   m.set('bionic', apiEngine(reg, getIndex, repos, 'bionic', 'bionic'));

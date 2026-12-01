@@ -23,6 +23,8 @@ import type { Task } from './types.ts';
 import { now } from './util.ts';
 import { buildSummary, deliveryStats, lockedSwitches, rollup, trimTask, visibleIdeas, type Summary } from './views.ts';
 import type { ServerCtx } from './routes/context.ts';
+import { ChatStore } from './chats.ts';
+import { chatRoutes } from './routes/chat.ts';
 import { coreRoutes } from './routes/core.ts';
 import { taskRoutes } from './routes/tasks.ts';
 import { repoRoutes } from './routes/repos.ts';
@@ -132,8 +134,14 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     if (!t) throw new HttpError(404, 'no_such_task', `no task matches "${id}"`);
     return t;
   };
-  const ctx: ServerCtx = { r, cfg, store, push, view, summary, need, clients, scans: new Scans(), peers };
-  const routes: Route[] = [...coreRoutes(ctx), ...taskRoutes(ctx), ...repoRoutes(ctx), ...accountRoutes(ctx), ...onboardingRoutes(ctx), ...peerRoutes(ctx)];
+  const chats = new ChatStore(cfg.home);
+  // Tell open dashboards a chat changed (the IDE sidebar refetches); coalescing is not needed, changes are rare.
+  chats.onChange = (c) => {
+    const frame = `event: chat\ndata: ${JSON.stringify(c)}\n\n`;
+    for (const cl of clients) cl.write(frame);
+  };
+  const ctx: ServerCtx = { r, cfg, store, push, view, summary, need, clients, scans: new Scans(), peers, chats };
+  const routes: Route[] = [...coreRoutes(ctx), ...taskRoutes(ctx), ...repoRoutes(ctx), ...accountRoutes(ctx), ...onboardingRoutes(ctx), ...peerRoutes(ctx), ...chatRoutes(ctx)];
 
   // ── auth: one shared token. A browser trades it once (POST /api/login) for a signed session cookie that lasts a year. ──
   const tokenOk = (given: string) => {
