@@ -156,6 +156,122 @@ export function createGoal(r: Runner, text: string): Goal {
   return goal;
 }
 
+// ───────────────────────── chat box: which project is this about ─────────────────────────
+
+/** One short line per project for the router: what it is, read from the default branch. Cached, since it runs on every submit. */
+const blurbs = new Map<string, { at: number; text: string }>();
+async function repoBlurb(repo: Repo): Promise<string> {
+  const hit = blurbs.get(repo.path);
+  if (hit && Date.now() - hit.at < 600_000) return hit.text;
+  const ref = repo.hasOrigin ? `origin/${repo.defaultBranch}` : repo.defaultBranch;
+  let about = '';
+  try {
+    const pkg = (await gitRaw(repo.path, ['show', `${ref}:package.json`])).stdout;
+    about = (JSON.parse(pkg) as { description?: string }).description ?? '';
+  } catch { /* no package.json */ }
+  if (!about) {
+    try {
+      const md = (await gitRaw(repo.path, ['show', `${ref}:README.md`])).stdout;
+      about = md.split('\n').map((l) => l.trim()).find((l) => l && !/^[#!<[`|-]/.test(l)) ?? '';
+    } catch { /* no README */ }
+  }
+  const text = `${repo.name}${repo.remote ? ` (${repo.remote})` : ''}${repo.ci ? ' [has CI]' : ''}${about ? `: ${oneLine(about, 140)}` : ''}`;
+  blurbs.set(repo.path, { at: Date.now(), text });
+  return text;
+}
+
+export interface Routing {
+  repo: string | null;
+  all: boolean;
+  candidates: string[];
+}
+
+/**
+ * Work out which project (or all of them) a sentence in the command box is about, by asking a model that is shown every project.
+ * `fallback` is the word-matching answer, used when no model can answer so the box never blocks.
+ */
+export async function routeRequest(r: Runner, text: string, fallback: Routing, signal: AbortSignal): Promise<Routing> {
+  const names = r.repos.map((x) => x.name);
+  if (!text.trim() || !names.length || r.registry.unavailable()) return fallback;
+  try {
+    const list = (await Promise.all(r.repos.map(repoBlurb))).map((l) => `- ${l}`).join('\n');
+    const { value: p } = await askJson(
+      r,
+      'route request',
+      'You decide which of the owner\'s git projects a request is about. Reply with a single JSON object only: no prose, no code fence.',
+      `PROJECTS:\n${list}\n\nREQUEST: "${text.trim().slice(0, 1500)}"\n\nDecide the scope:\n- The request names a project, or clearly describes only one (its topic, tech or purpose) → "repo" is that project's exact name.\n- The request is about every project, or about projects in general ("no project fails CI", "keep dependencies current") → "all":true.\n- It could be one of several → "repo":null and "candidates" lists up to 5 likely names, most likely first.\n- It says nothing that points to any project → "repo":null, "candidates":[].\nReply: {"repo":string|null,"all":boolean,"candidates":["…"]}`,
+      signal,
+      undefined,
+      (t) => extractObject<{ repo?: unknown; all?: unknown; candidates?: unknown }>(t, ['all']),
+    );
+    const pick = (x: unknown) => names.find((n) => n.toLowerCase() === String(x ?? '').trim().toLowerCase()) ?? null;
+    const all = p.all === true || p.all === 'true';
+    const candidates = [...new Set((Array.isArray(p.candidates) ? p.candidates : []).map(pick).filter((n): n is string => !!n))];
+    const repo = all ? null : pick(p.repo);
+    if (repo && !candidates.includes(repo)) candidates.unshift(repo);
+    return { repo, all, candidates };
+  } catch (e) {
+    if (signal.aborted) throw e;
+    r.log.add('warn', `could not route "${oneLine(text, 50)}" with a model: ${oneLine(String((e as Error).message), 120)}; used word matching`);
+    return fallback;
+  }
+}
+
+// ───────────────────────── chat box: one project, with questions back ─────────────────────────
+
+export interface IntakeAnswer {
+  q: string;
+  a: string;
+}
+export type IntakeResult = { questions: string[] } | { id: string; title: string; asked: boolean };
+interface Intake {
+  ready: boolean | string;
+  questions?: unknown;
+  title?: string;
+  prompt?: string;
+}
+
+/**
+ * Queue work for ONE project from a sentence. The model reads the project first and, when the request leaves something
+ * only the owner can decide, asks up to three short questions instead of guessing (once: after answers, or with `skip`,
+ * the task is queued). When no model can answer, the request is queued as written, so the box never blocks work.
+ */
+export async function intakeTask(r: Runner, o: { repo: string; text: string; answers?: IntakeAnswer[]; skip?: boolean }, signal: AbortSignal): Promise<IntakeResult> {
+  const text = o.text.trim();
+  if (!text) throw new Error('say what you want done');
+  const repo = r.repos.find((x) => x.name === o.repo);
+  if (!repo) throw new Error(`unknown project "${o.repo}"`);
+  const answers = (o.answers ?? []).filter((x) => x.a?.trim()).map((x) => ({ q: oneLine(String(x.q), 200), a: oneLine(String(x.a), 600) }));
+  const asked = answers.length > 0;
+  const qa = answers.map((x) => `Q: ${x.q}\nA: ${x.a}`).join('\n');
+  const queue = (title: string, prompt: string): IntakeResult => {
+    const t = r.add({ repo: repo.name, prompt: `${title}\n\n${prompt}`, priority: 2, source: 'manual' });
+    if (!t) throw new Error('that task already exists');
+    return { id: t.id, title: t.title, asked };
+  };
+  const asWritten = () => queue(oneLine(text.split('\n')[0]!, 90), `${text}${qa ? `\n\nThe owner's answers to follow-up questions:\n${qa}` : ''}`);
+  if (o.skip || r.registry.unavailable()) return asWritten();
+  try {
+    const { value: p } = await askJson(
+      r,
+      `intake for ${repo.name}`,
+      'You take a request from the owner of ONE git repository and prepare it for an autonomous coding agent that cannot ask anything while it works. Reply with a single JSON object only: no prose, no code fence. Inside strings, write line breaks as \\n and quotes as \\".',
+      `REQUEST: "${text}"\n${qa ? `\nThe owner already answered:\n${qa}\n` : ''}\n${await repoContext(repo)}\n\n${asked ? 'Ready is true now: write the task.' : 'If the request is clear enough to act on, ready=true. Ask only when a wrong guess would waste the work (which of several things is meant, a choice only the owner can make): 1 to 3 short questions, each answerable in a sentence, never about things the repo itself shows. Do not ask for permission or confirmation.'}\nReply: {"ready":boolean,"questions":["…"],"title":"short imperative title","prompt":"precise, self-contained instructions for the coding agent: which files, what to change, how to confirm"}`,
+      signal,
+      undefined,
+      (t) => extractObject<Intake>(t, ['ready']),
+    );
+    const qs = Array.isArray(p.questions) ? p.questions.map((x) => oneLine(String(x), 240)).filter(Boolean).slice(0, 3) : [];
+    if (!asked && (p.ready === false || p.ready === 'false') && qs.length) return { questions: qs };
+    if (!p.prompt?.trim()) return asWritten();
+    return queue(oneLine(p.title?.trim() || text.split('\n')[0]!, 90), p.prompt);
+  } catch (e) {
+    if (signal.aborted) throw e;
+    r.log.add('warn', `could not prepare "${oneLine(text, 50)}" for ${repo.name}: ${oneLine(String((e as Error).message), 120)}; queued it as written`);
+    return asWritten();
+  }
+}
+
 // ───────────────────────── scouts: find → debate → pick ─────────────────────────
 
 // Scouts think like the people who use the project, not like its janitors: features, flow, quality of life.

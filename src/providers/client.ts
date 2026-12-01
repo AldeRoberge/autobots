@@ -1,11 +1,19 @@
 import { oneLine, replyText } from '../util.ts';
 import { ProviderError, type ChatMessage, type ErrorKind, type Resolved } from './types.ts';
 
+// How providers say "this conversation does not fit": llama.cpp/LM Studio ("Context size has been exceeded"), OpenAI
+// (context_length_exceeded), Anthropic-style ("prompt is too long"), Groq (413 "Request too large for model").
+const CONTEXT_FULL = /context[\s_-]*(size|length|window)|prompt is too long|request too large|too many tokens|maximum.{0,30}\btokens?\b|exceeds? the (maximum|limit|model)|input.{0,20}too (long|large)/i;
+
 export function classify(status: number, body: string): ErrorKind {
   if (status === 401 || status === 403) return 'auth';
+  if (status === 413) return 'context';
   if (status === 429) return /quota|credit|billing|exceeded your current/i.test(body) ? 'quota' : 'rate_limit';
   if (status === 402) return 'quota';
   if (status === 408) return 'timeout';
+  if ((status === 400 || status === 422) && CONTEXT_FULL.test(body)) return 'context';
+  // The model is down, not our request: counts as a server error so the provider's next model is tried and the hold is short.
+  if (status >= 400 && /model_unavailable|model\b.{0,80}\b(currently|temporarily) unavailable/i.test(body)) return 'server';
   if (status >= 500) return 'server';
   if (status >= 400) return 'bad_request';
   return 'unknown';
@@ -135,21 +143,73 @@ export async function detectModel(p: Resolved, signal: AbortSignal): Promise<str
   return p.model;
 }
 
-/** One chat completion. Throws ProviderError only. */
-export async function chat(p: Resolved, messages: ChatMessage[], tools: unknown[], signal: AbortSignal, usage?: { tokensIn?: number; tokensOut?: number; quota?: QuotaWindow[] }): Promise<ChatMessage> {
+/** Reads an OpenAI-style event stream (`data: {...}` frames, ending with `data: [DONE]`), passing each piece of text on as it arrives. */
+async function readStream(p: Resolved, r: Response, usage: { tokensIn?: number; tokensOut?: number } | undefined, onDelta: (s: string) => void, signal: AbortSignal): Promise<ChatMessage> {
+  const reader = r.body!.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  let text = '';
+  const frame = (line: string) => {
+    if (!line.startsWith('data:')) return;
+    const data = line.slice(5).trim();
+    if (!data || data === '[DONE]') return;
+    let j: { choices?: { delta?: { content?: unknown } }[]; usage?: { prompt_tokens?: unknown; completion_tokens?: unknown }; error?: { message?: string } };
+    try {
+      j = JSON.parse(data);
+    } catch {
+      return; // a broken frame: skip it
+    }
+    if (j.error) throw new ProviderError('server', p.id, oneLine(String(j.error.message ?? 'the stream reported an error'), 200));
+    const c = j.choices?.[0]?.delta?.content;
+    const piece = typeof c === 'string' ? c : c != null ? replyText(c as never) : '';
+    if (piece) {
+      text += piece;
+      onDelta(piece);
+    }
+    if (usage && typeof j.usage?.prompt_tokens === 'number') usage.tokensIn = j.usage.prompt_tokens;
+    if (usage && typeof j.usage?.completion_tokens === 'number') usage.tokensOut = j.usage.completion_tokens;
+  };
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i: number;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        frame(buf.slice(0, i).trim());
+        buf = buf.slice(i + 1);
+      }
+    }
+    frame(buf.trim());
+  } catch (e) {
+    if (e instanceof ProviderError) throw e;
+    if (signal.aborted) throw new ProviderError('aborted', p.id, 'aborted');
+    const name = (e as Error).name;
+    if (name === 'TimeoutError' || name === 'AbortError') throw new ProviderError('timeout', p.id, 'the stream stopped before the answer was complete');
+    throw new ProviderError('network', p.id, oneLine(String((e as Error).cause ?? (e as Error).message), 120));
+  }
+  if (!text) throw new ProviderError('server', p.id, 'the stream ended without any text');
+  return { role: 'assistant', content: text };
+}
+
+/** One chat completion. Throws ProviderError only. With `onDelta` and no tools it streams, and calls it with each piece of text. */
+export async function chat(p: Resolved, messages: ChatMessage[], tools: unknown[], signal: AbortSignal, usage?: { tokensIn?: number; tokensOut?: number; quota?: QuotaWindow[] }, onDelta?: (s: string) => void): Promise<ChatMessage> {
   if (p.autoModel) p = { ...p, model: await detectModel(p, signal) };
+  // Text-only calls with a listener ask for a stream, so the answer can be shown as it is written.
+  const wantStream = !!onDelta && !tools.length;
   const r = await call(
     p,
     root(p) + '/chat/completions',
-    { method: 'POST', headers: headers(p), body: JSON.stringify({ model: p.model, messages,temperature: 0.2, ...(tools.length ? { tools, tool_choice: 'auto' } : {}), ...p.extraBody }) },
+    { method: 'POST', headers: headers(p), body: JSON.stringify({ model: p.model, messages,temperature: 0.2, ...(tools.length ? { tools, tool_choice: 'auto' } : {}), ...(wantStream ? { stream: true, stream_options: { include_usage: true } } : {}), ...p.extraBody }) },
     signal,
-    120_000,
+    wantStream ? 600_000 : 120_000,
   );
   if (!r.ok) await fail(p, r);
   if (usage) {
     const q = readQuota(r.headers);
     if (q.length) usage.quota = q;
   }
+  if (wantStream && /text\/event-stream/i.test(r.headers.get('content-type') ?? '') && r.body) return readStream(p, r, usage, onDelta!, signal);
   let j: { choices?: { message?: ChatMessage }[]; usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } };
   try {
     j = (await r.json()) as typeof j;

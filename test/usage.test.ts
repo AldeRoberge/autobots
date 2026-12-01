@@ -46,7 +46,7 @@ describe('parseLimits', () => {
   });
 
   test('every hosted free built-in either reports a number or has one to estimate against', () => {
-    for (const id of ['groq', 'cerebras', 'nvidia', 'gemini', 'mistral', 'openrouter', 'sambanova', 'llm7']) {
+    for (const id of ['groq', 'cerebras', 'nvidia', 'gemini', 'mistral', 'openrouter', 'sambanova', 'llm7', 'modelscope', 'siliconflow', 'requesty']) {
       const p = builtin.find((b) => b.id === id)!;
       const hint = { ...parseLimits(p.limits), ...p.quota };
       assert.ok(Object.keys(hint).length > 0, `${id} has no numeric limit to estimate against`);

@@ -1,5 +1,5 @@
-// The hosted, read-only copy of the autobots dashboard at https://alderoberge.com/autobots.
-// Same design as alderoberge/management (apps/worker): the local runner pushes a snapshot of /api/state with a bearer
+// The hosted, read-only copy of the autobots dashboard at https://<your-domain>/autobots (docs/hosting.md).
+// The local runner pushes a snapshot of /api/state with a bearer
 // token, the Worker keeps the last one in KV, and only Google accounts in ALLOWED_EMAILS can read it. The UI files in
 // ../ui are served as Worker static assets, behind the same sign-in. Nothing here can change the runner: every write
 // route answers 403, so the hosted page is for looking only.
@@ -29,14 +29,19 @@ export interface Env extends AuthEnv {
   INGEST_TOKEN?: string;
 }
 
-/** Public path prefix: the Worker route is alderoberge.com/autobots, like /management, /home, /storage and /chess. */
+/** Public path prefix: the Worker's routes are <your-domain>/autobots and <your-domain>/autobots/*. */
 export const BASE = "/autobots";
-const STATE_KEY = "state";
+/** One stored state per computer ("state:<name>"), and the list of names under COMPUTERS_KEY. */
+const STATE_PREFIX = "state:";
+const COMPUTERS_KEY = "computers";
+const MAX_COMPUTERS = 20;
+/** A computer that has not pushed for this long is shown offline (it pushes at least every 5 minutes). */
+export const ONLINE_MS = 15 * 60_000;
 /** KV allows 25 MiB per value; the runner's state is far smaller. */
 export const MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024;
 const MIN_INGEST_TOKEN = 32;
 const NOTHING_PUSHED = "No snapshot has been pushed yet. Start autobots on your computer with publishing turned on.";
-const READ_ONLY = "This is the read-only copy on alderoberge.com. Make changes from the dashboard on your computer.";
+const READ_ONLY = "This is the hosted read-only copy. Make changes from the dashboard on your computer.";
 
 export const SECURITY_HEADERS: Record<string, string> = {
   "X-Content-Type-Options": "nosniff",
@@ -89,7 +94,7 @@ const json = (body: unknown, status = 200, extra: Record<string, string> = {}): 
 /** Errors in the shape the UI's api() helper reads: { error: { code, message } }. */
 const apiError = (status: number, code: string, message: string): Response => json({ error: { code, message } }, status, { "X-Autobots-Hosted": "1" });
 
-// ---- rate limits (per isolate, like management: a platform eviction resets them) -------------------
+// ---- rate limits (per isolate: a platform eviction resets them) -------------------
 const LIMITS: Record<string, number> = { auth: 20, ingest: 30 };
 const hits = new Map<string, { n: number; at: number }>();
 function overRateLimit(req: Request, bucket: string, nowMs = Date.now()): boolean {
@@ -115,7 +120,9 @@ const SIGNIN_MESSAGES: Record<string, string> = {
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 export function renderLockedPage(reason: string, signInHref: string | null, base: string): string {
-  const action = signInHref ? `<p><a class="btn" href="${esc(signInHref)}">Sign in with Google</a></p>` : `<p class="muted">Sign-in is not set up on the server yet.</p>`;
+  const google = `<svg class="g" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.9 6.1C12.4 13.6 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.6 5.9c4.4-4.1 7-10.1 7-17.6z"/><path fill="#FBBC05" d="M10.5 28.7A14.5 14.5 0 0 1 9.5 24c0-1.6.3-3.2.8-4.7l-7.9-6.1A24 24 0 0 0 0 24c0 3.9.9 7.5 2.6 10.8l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.3 0-11.6-4.1-13.5-9.8l-7.9 6.1C6.5 42.6 14.6 48 24 48z"/></svg>`;
+  const action = signInHref ? `<a class="btn" href="${esc(signInHref)}">${google}<span>Sign in with Google</span></a>` : `<p class="muted">Sign-in is not set up on the server yet.</p>`;
+  const logo = `<svg viewBox="0 0 16 16" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="10" height="8" rx="2"/><path d="M8 2v3"/><circle cx="6" cy="9" r=".7" fill="currentColor"/><circle cx="10" cy="9" r=".7" fill="currentColor"/></svg>`;
   return `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
@@ -125,18 +132,41 @@ export function renderLockedPage(reason: string, signInHref: string | null, base
 <link rel="icon" href="${esc(base)}/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="${esc(base)}/locked.css">
 <main class="card">
+<div class="badge">${logo}</div>
+<p class="brand">Autobots</p>
 <h1>This dashboard is private</h1>
-<p>${esc(reason)}</p>
+<p class="reason">${esc(reason)}</p>
 ${action}
+<p class="foot">Private dashboard</p>
 </main>
 </html>`;
 }
 
-const LOCKED_CSS = `body{margin:0;min-height:100vh;display:grid;place-items:center;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:#0d1117;color:#e6edf3}
-@media (prefers-color-scheme: light){body{background:#f6f8fa;color:#1f2328}.card{background:#fff!important;border-color:#d0d7de!important}}
-.card{max-width:420px;margin:24px;padding:28px;border:1px solid #30363d;border-radius:12px;background:#161b22}
-h1{font-size:20px;margin:0 0 8px}.muted{opacity:.7}
-.btn{display:inline-block;padding:8px 16px;border-radius:8px;background:#238636;color:#fff;text-decoration:none;font-weight:600}`;
+const LOCKED_CSS = `*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:#e6edf3;
+background:radial-gradient(900px 500px at 50% -10%,#1f6feb33,transparent 70%),radial-gradient(700px 400px at 90% 110%,#8957e51f,transparent 70%),#0d1117}
+.card{width:100%;max-width:400px;padding:36px 32px 24px;text-align:center;border:1px solid #30363d;border-radius:16px;background:#161b22cc;
+box-shadow:0 1px 0 #ffffff0d inset,0 24px 60px -20px #000c;animation:rise .45s ease-out both}
+.badge{width:64px;height:64px;margin:0 auto 12px;display:grid;place-items:center;border-radius:16px;color:#58a6ff;background:linear-gradient(145deg,#1f6feb2e,#8957e52e);border:1px solid #58a6ff40}
+.brand{margin:0 0 20px;font-size:13px;font-weight:700;letter-spacing:.18em;text-transform:uppercase;color:#58a6ff}
+h1{font-size:22px;line-height:1.25;letter-spacing:-.01em;margin:0 0 8px}
+.reason,.muted{margin:0 0 24px;color:#8d96a0}
+.btn{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;padding:11px 16px;border-radius:10px;background:#fff;color:#1f2328;text-decoration:none;font-weight:600;border:1px solid #d0d7de;transition:transform .12s,box-shadow .12s}
+.btn:hover{transform:translateY(-1px);box-shadow:0 8px 20px -8px #58a6ff80}
+.btn:active{transform:none}
+.btn:focus-visible{outline:2px solid #58a6ff;outline-offset:3px}
+.g{width:18px;height:18px;flex:none}
+.foot{display:flex;align-items:center;justify-content:center;gap:6px;margin:28px 0 0;padding-top:16px;border-top:1px solid #30363d;font-size:12px;color:#6e7681;letter-spacing:.04em;text-transform:uppercase}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.card{animation:none}.btn{transition:none}}
+@media (prefers-color-scheme: light){
+body{color:#1f2328;background:radial-gradient(900px 500px at 50% -10%,#0969da1f,transparent 70%),radial-gradient(700px 400px at 90% 110%,#8250df14,transparent 70%),#f6f8fa}
+.card{background:#ffffffe6;border-color:#d0d7de;box-shadow:0 1px 0 #fff inset,0 24px 60px -24px #1f232833}
+.badge{color:#0969da;border-color:#0969da40}.brand{color:#0969da}
+.reason,.muted{color:#59636e}
+.btn{box-shadow:0 1px 2px #1f23281a}
+.btn:hover{box-shadow:0 8px 20px -8px #0969da80}
+.foot{border-color:#d0d7de;color:#818b98}}`;
 
 function locked(req: Request, env: Env, base: string, reason = "Nothing to see without signing in."): Response {
   if (!(req.headers.get("accept") ?? "").includes("text/html")) return apiError(401, "signin", "Sign in again: open the page to continue.");
@@ -153,6 +183,62 @@ export function isState(v: unknown): v is Record<string, unknown> {
   if (!v || typeof v !== "object" || Array.isArray(v)) return false;
   const s = v as Record<string, unknown>;
   return typeof s.now === "number" && !!s.computer && typeof s.computer === "object" && Array.isArray(s.tasks) && Array.isArray(s.repos);
+}
+
+type State = Record<string, unknown> & { computer: Record<string, unknown>; tasks: Record<string, unknown>[]; repos: Record<string, unknown>[]; pushedAt: number; activity?: { t: number }[]; ideas?: unknown[]; goals?: unknown[]; computers?: Record<string, unknown>[] };
+
+/** The computer's display name from a pushed state, limited to a safe key. */
+export function computerName(s: Record<string, unknown>): string {
+  const n = (s.computer as Record<string, unknown> | undefined)?.name;
+  return typeof n === "string" ? n.trim().slice(0, 64) : "";
+}
+
+async function computerNames(env: Env): Promise<string[]> {
+  try {
+    const v = JSON.parse((await env.SNAPSHOT.get(COMPUTERS_KEY)) ?? "[]") as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * One dashboard over every computer that publishes: all their tasks (each marked with its computer), all their
+ * projects, and one card per computer with what it is running. Settings-like parts (providers, engines, ideas,
+ * goals) come from the computer that pushed last.
+ */
+export function mergeStates(states: State[], nowMs: number): Record<string, unknown> {
+  const sorted = [...states].sort((a, b) => b.pushedAt - a.pushedAt);
+  const latest = sorted[0]!;
+  const names = (s: State) => computerName(s);
+  const tasks = sorted.flatMap((s) => s.tasks.map((t) => ({ ...t, computer: names(s) })));
+  const repos = new Map<string, Record<string, unknown>>();
+  for (const s of sorted) {
+    for (const r of s.repos) {
+      const key = String(r.name);
+      const prev = repos.get(key);
+      repos.set(key, prev ? { ...prev, open: Number(prev.open ?? 0) + Number(r.open ?? 0) } : { ...r });
+    }
+  }
+  const computers = sorted.map((s) => {
+    const online = nowMs - s.pushedAt < ONLINE_MS;
+    // The pushing computer's own summary is the first entry of its computers list.
+    const self = (s.computers ?? []).find((c) => c.self) ?? {};
+    return { name: names(s), self: false, online, seenAt: s.pushedAt, data: (self as Record<string, unknown>).data ?? s.computer, ...(online ? {} : { error: "not publishing" }) };
+  });
+  const activity = sorted.flatMap((s) => (s.activity ?? []).map((a) => ({ ...a, msg: sorted.length > 1 ? `[${names(s)}] ${(a as { msg?: string }).msg ?? ""}` : (a as { msg?: string }).msg }))).sort((a, b) => a.t - b.t).slice(-200);
+  // Newest values win, but a part only an older push has (say, a computer on an older version) is kept.
+  const base = Object.assign({}, ...[...sorted].reverse()) as State;
+  return {
+    ...base,
+    hosted: true,
+    pushedAt: latest.pushedAt,
+    computer: { ...latest.computer, name: sorted.length > 1 ? `${sorted.length} computers` : latest.computer.name, running: sorted.flatMap((s) => (Array.isArray(s.computer.running) ? (s.computer.running as unknown[]) : [])) },
+    tasks,
+    repos: [...repos.values()],
+    computers,
+    activity,
+  };
 }
 
 async function ingestAllowed(req: Request, env: Env): Promise<boolean> {
@@ -200,8 +286,15 @@ async function route(req: Request, env: Env, f: Fetch): Promise<Response> {
       return new Response("bad json", { status: 400 });
     }
     if (!isState(parsed)) return new Response("bad snapshot", { status: 400 });
-    // The Worker stamps the push time itself, so the page can say how old the copy is.
-    await env.SNAPSHOT.put(STATE_KEY, JSON.stringify({ ...parsed, hosted: true, pushedAt: Date.now() }));
+    const name = computerName(parsed);
+    if (!name) return new Response("bad snapshot: computer.name", { status: 400 });
+    const names = await computerNames(env);
+    if (!names.includes(name)) {
+      if (names.length >= MAX_COMPUTERS) return new Response("too many computers", { status: 409 });
+      await env.SNAPSHOT.put(COMPUTERS_KEY, JSON.stringify([...names, name]));
+    }
+    // The Worker stamps the push time itself, so the page can say how old each computer's copy is.
+    await env.SNAPSHOT.put(STATE_PREFIX + name, JSON.stringify({ ...parsed, pushedAt: Date.now() }));
     return json({ ok: true });
   }
 
@@ -259,9 +352,19 @@ async function route(req: Request, env: Env, f: Fetch): Promise<Response> {
   }
 
   if (path === "/api/state") {
-    const raw = await env.SNAPSHOT.get(STATE_KEY);
-    if (!raw) return apiError(503, "no_snapshot", NOTHING_PUSHED);
-    return new Response(raw, { headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Autobots-Hosted": "1" } });
+    const states: State[] = [];
+    for (const name of await computerNames(env)) {
+      const raw = await env.SNAPSHOT.get(STATE_PREFIX + name);
+      if (raw) {
+        try {
+          states.push(JSON.parse(raw) as State);
+        } catch {
+          /* a broken entry is skipped; the next push replaces it */
+        }
+      }
+    }
+    if (!states.length) return apiError(503, "no_snapshot", NOTHING_PUSHED);
+    return new Response(JSON.stringify(mergeStates(states, Date.now())), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Autobots-Hosted": "1" } });
   }
   if (path.startsWith("/api/") || path.startsWith("/evidence/")) return apiError(404, "not_hosted", "Not available on the hosted copy. Open the dashboard on your computer for logs and live details.");
 

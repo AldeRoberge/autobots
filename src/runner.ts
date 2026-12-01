@@ -1,21 +1,28 @@
-import { appendFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { ENGINE_ACCOUNTS, engineQuota, type Accounts, type Quota } from './accounts.ts';
 import { attempt, type AttemptResult } from './attempt.ts';
 import { Council } from './brain.ts';
-import { ciStatus, failedLog } from './ci.ts';
+import { scanCi } from './ci.ts';
 import { CodeIndex } from './codeindex.ts';
 import type { Config } from './config.ts';
 import { discoverRepos, readTaskFiles } from './discover.ts';
 import { buildEngines, ensureClaude, type Engine } from './engines.ts';
+import { installable } from './installer.ts';
 import { gitRaw } from './git.ts';
-import { fixPrompt, runDeploy } from './deploy.ts';
-import { mergeDelivered, pendingDelivery } from './merge.ts';
+import { startDeploy } from './deploy.ts';
+import { mergeTask, pendingDelivery } from './merge.ts';
+import { Machine } from './machine.ts';
+import { OUTSIDE, findOutsideFixes, fixFromCommit, markerLine, takeOutsideFix } from './outside.ts';
+import { findCodeNotes, proposeFromNotes, triage, type Decision } from './orchestrator.ts';
 import { enterPhase, finishSteps, planSteps } from './progress.ts';
+import { FactsCollector } from './projects.ts';
 import { Registry } from './providers/registry.ts';
 import type { Log, Store } from './store.ts';
-import type { Deliver, Deploy, DeployConfig, Idea, ProjectSwitch, Repo, Source, Task } from './types.ts';
+import type { Deliver, DeployConfig, Idea, OutsideFix, ProjectSwitch, Repo, Source, Task } from './types.ts';
 import { PROJECT_SWITCHES, hash, newId, now, oneLine, projectOn, repoRank, sortByOrder } from './util.ts';
 import { unlinkModules } from './verify.ts';
+import { budgetFor, buildSpendReport, nextMonthUtc, readLimits } from './spend.ts';
 
 /** Shown on a queued task while its project has "Run tasks" off. */
 export const PROJECT_PAUSED = 'waiting: this project is paused';
@@ -34,7 +41,32 @@ export interface NewTask {
   fixDepth?: number;
 }
 
+/**
+ * What the flows that live outside the runner (CI scan, merge, deploy, outside fixes) need from it. Each module
+ * takes only the part it uses, so the runner stays the one owner of the task list and its locks.
+ */
+export interface RunnerHost {
+  readonly cfg: Config;
+  readonly log: Log;
+  readonly running: ReadonlyMap<string, unknown>;
+  readonly merging: Set<string>;
+  readonly checkingOutside: Set<string>;
+  readonly deploying: Map<string, { ac: AbortController; done: Promise<void>; task: string }>;
+  /** Aborted when the runner stops; cancels outside-fix checks. */
+  readonly outsideSignal: AbortSignal;
+  readonly deployPollMs: number;
+  readonly stopping: boolean;
+  tasks(): Task[];
+  repo(name: string): Repo | undefined;
+  mergeable(t: Task): boolean;
+  set(t: Task, f: (t: Task) => void): void;
+  lock(repo: string): <T>(fn: () => Promise<T>) => Promise<T>;
+  add(n: NewTask): Task | null;
+  tick(): void;
+}
+
 const MIN = 60_000;
+export { OUTSIDE };
 /** Note on a task cancelled because its repo is no longer found under the roots. */
 export const REPO_DELETED = 'Cancelled: this project is no longer on disk';
 /** Note on a task cancelled because its repo is set to `ignore` in the config. */
@@ -50,6 +82,13 @@ export class Runner {
   readonly deploying = new Map<string, { ac: AbortController; done: Promise<void>; task: string }>();
   /** Tasks being merged by hand right now. */
   readonly merging = new Set<string>();
+  /** Tasks whose outside fix is being checked right now: they are not started meanwhile. */
+  readonly checkingOutside = new Set<string>();
+  /** Outside-fix scans run one at a time, in order. */
+  private outsideChain: Promise<unknown> = Promise.resolve();
+  private readonly outsideAc = new AbortController();
+  /** The first scan waits one interval after start, so a restart does not fetch every repo at once. */
+  lastOutsideAt = now();
   /** Running tasks stopped by a veto that was undone before they finished stopping: queued again once they stop. */
   private readonly requeueOnStop = new Set<string>();
   /** How often deploys poll gh and health URLs (tests shorten it). */
@@ -59,13 +98,22 @@ export class Runner {
   lastScanAt = 0;
   private refreshing?: Promise<void>;
   lastCiAt = 0;
+  lastOrchestrateAt = 0;
+  /** The orchestrator pass in progress, awaited by stop() so no git process outlives the runner. */
+  private orchestrating?: Promise<void>;
   startedAt = now();
   ciGh: 'ok' | 'missing' | 'unknown' = 'unknown';
   readonly council = new Council(this);
+  /** What the Projects table shows per project: CI and its latest error, last deployment, open PRs, version. */
+  readonly facts = new FactsCollector();
   private busy = false;
   private timer?: NodeJS.Timeout;
   private locks = new Map<string, Promise<unknown>>();
   private stopping = false;
+  /** Usage of the accounts behind the CLI engines; set by the CLI before start(). Without it every engine has quota. */
+  accounts: Accounts | null = null;
+  /** CPU, memory, disk, GPUs and self-hosted runners of this computer, for the Computers tab and peers. */
+  readonly machine: Machine;
   /** Local code search index over every repo; opened by start(), null until then. */
   index: CodeIndex | null = null;
   private indexTimer?: NodeJS.Timeout;
@@ -75,12 +123,37 @@ export class Runner {
   readonly store: Store;
   readonly log: Log;
   readonly registry: Registry;
+  private readonly host: RunnerHost;
   constructor(cfg: Config, store: Store, log: Log, registry: Registry) {
     this.cfg = cfg;
     this.store = store;
     this.log = log;
     this.registry = registry;
     this.engines = buildEngines(cfg, registry, () => this.index, () => this.repos);
+    this.machine = new Machine(cfg.home);
+    const self = this;
+    this.host = {
+      cfg,
+      log,
+      running: this.running,
+      merging: this.merging,
+      checkingOutside: this.checkingOutside,
+      deploying: this.deploying,
+      outsideSignal: this.outsideAc.signal,
+      get deployPollMs() {
+        return self.deployPollMs;
+      },
+      get stopping() {
+        return self.stopping;
+      },
+      tasks: () => this.store.state.tasks,
+      repo: (name) => this.repos.find((r) => r.name === name),
+      mergeable: (t) => this.mergeable(t),
+      set: (t, f) => this.set(t, f),
+      lock: (repo) => this.lock(repo),
+      add: (n) => this.add(n),
+      tick: () => void this.tick(),
+    };
   }
 
   // ───────────── lifecycle ─────────────
@@ -121,6 +194,7 @@ export class Runner {
       void ensureClaude((m) => this.log.add('info', m)).catch(() => {});
       this.startIndex();
       setInterval(() => void this.registry.probe(), 5 * MIN).unref();
+      this.accounts?.start();
       this.timer = setInterval(() => void this.tick(), this.cfg.pollMs);
       void this.tick();
     });
@@ -129,11 +203,15 @@ export class Runner {
   async stop() {
     this.stopping = true;
     clearInterval(this.timer);
+    this.accounts?.stop();
     clearInterval(this.indexTimer);
     this.indexAc.abort();
     for (const r of this.running.values()) r.ac.abort('shutdown');
     for (const d of this.deploying.values()) d.ac.abort('shutdown');
+    this.outsideAc.abort('shutdown');
     await Promise.all([...this.running.values(), ...this.deploying.values()].map((r) => r.done));
+    await this.orchestrating;
+    await this.outsideChain;
     this.store.flush();
     this.index?.close();
     this.index = null;
@@ -317,6 +395,41 @@ export class Runner {
     return t;
   }
 
+  /**
+   * One orchestrator pass (every 30 minutes, see orchestrator.ts): cancel waiting tasks that autobots found by itself and
+   * that are vague, bloated, stale, duplicated or part of a flood; note the same on tasks you added; then suggest up to
+   * three tasks per project from TODO/FIXME notes on its default branch, into the inbox. Projects with Task files off are skipped.
+   */
+  async orchestrate(): Promise<{ decisions: Decision[]; suggested: number }> {
+    this.lastOrchestrateAt = now();
+    const decisions = triage(this.store.state.tasks, { now: now() });
+    for (const d of decisions) {
+      const t = this.store.state.tasks.find((x) => x.id === d.id);
+      if (!t) continue;
+      if (d.action === 'cancel') {
+        this.set(t, (x) => ((x.status = 'cancelled'), (x.note = `Cancelled by the orchestrator (${d.rule}): ${d.reason} Retry runs it anyway.`)));
+        this.log.add('warn', `orchestrator cancelled a ${t.source} task (${d.rule}): ${d.reason}`, t.id);
+      } else if (!t.note) {
+        this.set(t, (x) => void (x.note = `Orchestrator (${d.rule}): ${d.reason}`));
+        this.log.add('info', `orchestrator flagged a task (${d.rule}): ${d.reason}`, t.id);
+      }
+    }
+    let suggested = 0;
+    const PER_REPO = 3;
+    for (const repo of this.repos) {
+      if (this.stopping || !this.projectOn(repo.name, 'files')) continue;
+      const waiting = this.store.state.tasks.filter((t) => t.repo === repo.name && t.source === 'todo' && ['inbox', 'queued', 'running'].includes(t.status)).length;
+      if (waiting >= PER_REPO) continue;
+      const ref = repo.hasOrigin ? `origin/${repo.defaultBranch}` : repo.defaultBranch;
+      for (const p of proposeFromNotes(await findCodeNotes(repo.path, ref), PER_REPO - waiting)) {
+        const t = this.add({ repo: repo.name, prompt: p.prompt, priority: p.priority, source: 'todo', key: `todo:${repo.name}:${hash(p.file)}`, status: 'inbox' });
+        if (t) suggested++;
+      }
+    }
+    if (decisions.length || suggested) this.log.add('info', `orchestrator: ${decisions.filter((d) => d.action === 'cancel').length} cancelled, ${decisions.filter((d) => d.action === 'flag').length} flagged, ${suggested} suggested from TODO/FIXME notes`);
+    return { decisions, suggested };
+  }
+
   approve(t: Task) {
     this.set(t, (x) => void (x.status === 'inbox' && (x.status = 'queued')));
   }
@@ -415,40 +528,6 @@ export class Runner {
     });
   }
 
-  private async scanCi() {
-    this.lastCiAt = now();
-    for (const repo of this.repos.filter((r) => r.ci && r.github && this.projectOn(r.name, 'ci'))) {
-      const wfs = await ciStatus(repo);
-      if (!wfs) {
-        this.ciGh = 'missing';
-        continue;
-      }
-      this.ciGh = 'ok';
-      for (const w of wfs) {
-        // The deploy workflow is watched and fixed by the deploy flow; two fixers for one failure would race.
-        if (repo.deploy?.workflow && repo.deploy.workflow.toLowerCase() === w.workflow.toLowerCase()) continue;
-        const ref = `ci:${repo.name}:${w.workflow}`;
-        const mine = this.store.state.tasks.filter((t) => t.sourceRef === ref);
-        if (w.conclusion === 'success') {
-          for (const t of mine) if (t.status === 'queued' || t.status === 'inbox') this.set(t, (x) => ((x.status = 'cancelled'), (x.note = 'CI is green again')));
-          continue;
-        }
-        if (w.conclusion !== 'failure') continue;
-        const openOrRecent = mine.some((t) => ['inbox', 'queued', 'running', 'blocked'].includes(t.status) || now() - t.created < 30 * MIN);
-        if (openOrRecent || mine.some((t) => t.key === `${ref}:${w.runId}`)) continue;
-        const logText = await failedLog(repo, w.runId);
-        this.add({
-          repo: repo.name,
-          priority: 1,
-          source: 'ci',
-          sourceRef: ref,
-          key: `${ref}:${w.runId}`,
-          prompt: `CI workflow "${w.workflow}" is failing on ${repo.defaultBranch}. Fix the cause.\nRun: ${w.url}\n\nFailed log (tail):\n${logText}`,
-        });
-      }
-    }
-  }
-
   // ───────────── scheduling ─────────────
 
   private engineOrder(task: Task, repo: Repo): string[] {
@@ -456,14 +535,44 @@ export class Runner {
     return task.engine ? [task.engine, ...base.filter((e) => e !== task.engine)] : base;
   }
 
+  /**
+   * How much an engine may still spend: its accounts' usage windows and the monthly caps in limits.json.
+   * Only engines that cost money are capped (claude, codex, antigravity, and any engine named in a cap); free engines are always "ok".
+   */
+  quota(engine: string): Quota {
+    const accounts = this.accounts?.list() ?? [];
+    const limits = readLimits(this.cfg.home);
+    const q = engineQuota(engine, accounts);
+    if (!ENGINE_ACCOUNTS[engine] && limits.monthlyUsd[engine] == null) return q;
+    const b = budgetFor(buildSpendReport(accounts, limits), [engine, ...(ENGINE_ACCOUNTS[engine] ?? [])]);
+    const name = b?.key === 'total' ? 'total monthly' : `${b?.key} monthly`;
+    if (b?.state === 'over') return { state: 'exhausted', reason: `${name} spend cap of $${b.limitUsd} reached ($${b.spentUsd} spent)`, until: nextMonthUtc(now()) };
+    if (q.state === 'ok' && b?.state === 'warn') return { state: 'low', reason: `${b.percent}% of the ${name} spend cap used` };
+    return q;
+  }
+
   /** What each engine can do right now, for the UI. */
   engineStatus() {
     const hold = this.store.state.engineHold;
+    // An engine no order names never gets a task, however ready it is (antigravity is off until you add it).
+    const used = new Set([...this.cfg.engines.order, ...Object.keys(this.cfg.engines.custom), ...this.repos.flatMap((r) => r.engines ?? [])]);
     return [...this.engines.values()].map((e) => {
       const why = e.unavailable();
       const h = hold[e.name];
       const held = h && h.until > now() ? h : undefined;
-      return { name: e.name, ready: !why && !held, reason: why ?? (held ? `paused: ${held.reason}` : null), holdUntil: held?.until ?? null, fails: this.store.state.engineFails[e.name] ?? 0 };
+      const q = this.quota(e.name);
+      const out = q.state === 'exhausted' ? q : undefined;
+      return {
+        name: e.name,
+        ready: !why && !held && !out,
+        /** The CLI is missing and autobots can install it for the user (no admin rights): the dashboard shows "Install now". */
+        installable: !!why && installable(e.command),
+        reason: why ?? (held ? `paused: ${held.reason}` : out ? `paused: ${out.reason}` : null),
+        holdUntil: held?.until ?? out?.until ?? null,
+        fails: this.store.state.engineFails[e.name] ?? 0,
+        quota: q,
+        inOrder: used.has(e.name),
+      };
     });
   }
 
@@ -494,6 +603,7 @@ export class Runner {
   private pick(task: Task, repo: Repo): { engine: Engine } | { wait: string } {
     const hold = this.store.state.engineHold;
     const why: string[] = [];
+    let low: Engine | undefined;
     for (const name of this.engineOrder(task, repo)) {
       const e = this.engines.get(name);
       if (!e) continue;
@@ -507,8 +617,19 @@ export class Runner {
         why.push(`${name}: ${h.reason}`);
         continue;
       }
+      const q = this.quota(name);
+      if (q.state === 'exhausted') {
+        why.push(`${name}: ${q.reason}`);
+        continue;
+      }
+      // An engine close to its limit is kept as a fallback: one with room to spare goes first.
+      if (q.state === 'low') {
+        low ??= e;
+        continue;
+      }
       return { engine: e };
     }
+    if (low) return { engine: low };
     return { wait: why.length ? `waiting for an engine (${why.join('; ')})` : 'no engine configured' };
   }
 
@@ -523,7 +644,13 @@ export class Runner {
           .catch((e) => this.log.add('warn', `repo scan failed: ${oneLine(String((e as Error)?.message ?? e), 120)}`))
           .finally(() => (this.refreshing = undefined));
       }
-      if (this.cfg.ci && now() - this.lastCiAt > 5 * MIN) void this.scanCi().catch((e) => this.log.add('warn', `CI scan failed: ${oneLine(String(e.message))}`));
+      // Project facts for the Projects table, every 5 minutes (after the first repo scan found the repos).
+      if (this.repos.length && now() - this.facts.lastPassAt > 5 * MIN && !this.facts.busy) void this.facts.refresh(this.repos).catch((e) => this.log.add('warn', `reading project facts failed: ${oneLine(String((e as Error)?.message ?? e))}`));
+      if (this.cfg.ci && now() - this.lastCiAt > 5 * MIN) {
+        this.lastCiAt = now();
+        const repos = this.repos.filter((r) => r.ci && r.github && this.projectOn(r.name, 'ci'));
+        void scanCi(this.host, repos, (gh) => (this.ciGh = gh)).catch((e) => this.log.add('warn', `CI scan failed: ${oneLine(String(e.message))}`));
+      }
       for (const t of this.store.state.tasks) {
         if (t.status === 'blocked' && t.retryAt && t.retryAt <= now()) {
           this.set(t, (x) => ((x.status = 'queued'), delete x.retryAt));
@@ -531,7 +658,17 @@ export class Runner {
         }
       }
       this.deployTick();
+      if (this.cfg.outsideFixes && now() - this.lastOutsideAt > 5 * MIN) {
+        this.lastOutsideAt = now();
+        void this.scanOutside();
+      }
       if (this.store.state.paused) return;
+      // Not while paused: nothing would run the tasks it keeps or suggests, and it reads every repo.
+      if (this.cfg.orchestrator && this.lastScanAt && !this.orchestrating && now() - this.lastOrchestrateAt > 30 * MIN) {
+        this.orchestrating = this.orchestrate()
+          .catch((e) => void this.log.add('warn', `orchestrator failed: ${oneLine(String((e as Error)?.message ?? e), 120)}`))
+          .then(() => void (this.orchestrating = undefined));
+      }
       this.council.maybe();
       const queued = this.store.state.tasks
         .filter((t) => t.status === 'queued')
@@ -543,6 +680,7 @@ export class Runner {
           this.closeOrphans();
           continue;
         }
+        if (this.checkingOutside.has(t.id)) continue;
         if (!this.projectOn(repo.name, 'run')) {
           if (t.phase !== PROJECT_PAUSED) this.set(t, (x) => (x.phase = PROJECT_PAUSED));
           continue;
@@ -600,6 +738,14 @@ export class Runner {
       n,
       evidence: (f) => this.set(task, (x) => void (x.evidence = [...(x.evidence ?? []), f])),
       lock: this.lock(repo.name),
+      usage: (u) => this.set(task, (x) => {
+        const a = x.attempts.at(-1);
+        if (!a) return;
+        const all = (a.tokens ??= []);
+        const row = all.find((r) => r.model === u.model);
+        if (row) (row.in += u.in), (row.out += u.out);
+        else all.push({ ...u });
+      }),
     })
       .catch((e): AttemptResult => ({ outcome: 'engine-error', reason: 'runner error', detail: String(e?.message ?? e) }))
       .then((r) => this.finish(task, engine, r, repo))
@@ -618,39 +764,8 @@ export class Runner {
   }
 
   /** Merge a task delivered to a branch or pull request, then deploy it if the repo deploys. Resolves when done. */
-  async merge(t: Task): Promise<{ ok: boolean; reason: string }> {
-    const repo = this.repos.find((r) => r.name === t.repo);
-    if (!repo) return { ok: false, reason: `${t.repo} is no longer on disk` };
-    if (!this.mergeable(t)) return { ok: false, reason: 'this task has nothing waiting to be merged' };
-    this.merging.add(t.id);
-    const ac = new AbortController();
-    const logFile = join(this.cfg.home, 'runs', `${t.id}-merge.log`);
-    try {
-      this.log.add('info', `merging "${t.title}" into ${repo.defaultBranch}`, t.id);
-      const r = await this.lock(repo.name)(() =>
-        mergeDelivered({
-          home: this.cfg.home,
-          repo,
-          task: t,
-          verifyTimeoutMs: this.cfg.verifyTimeoutMs,
-          signal: ac.signal,
-          phase: (p) => this.set(t, (x) => void (x.phase = p)),
-          log: (s) => appendLog(logFile, s),
-        }),
-      );
-      this.set(t, (x) => {
-        delete x.phase;
-        if (!r.ok) return void (x.note = `Merge failed: ${r.reason}`);
-        x.note = r.how;
-        x.merged = { commit: r.commit, at: now(), branch: repo.defaultBranch, by: 'you', how: r.how };
-        if (repo.deploy) x.deploy = { state: 'pending', commit: r.commit, queuedAt: now() };
-      });
-      this.log.add(r.ok ? 'ok' : 'warn', r.ok ? `${r.how}: ${t.title}` : `could not merge "${t.title}": ${r.reason}`, t.id);
-      void this.tick();
-      return r.ok ? { ok: true, reason: r.how } : r;
-    } finally {
-      this.merging.delete(t.id);
-    }
+  merge(t: Task): Promise<{ ok: boolean; reason: string }> {
+    return mergeTask(this.host, t);
   }
 
   /** Deploy a task's merged commit again (after a manual fix outside autobots, or a flaky host). */
@@ -661,6 +776,72 @@ export class Runner {
     if (t.deploy && (t.deploy.state === 'pending' || t.deploy.state === 'running')) throw new Error('this task is already deploying');
     this.set(t, (x) => void (x.deploy = { state: 'pending', commit: x.merged!.commit, queuedAt: now() }));
     void this.tick();
+  }
+
+  // ───────────── fixes made outside autobots ─────────────
+  // A copied prompt asks whichever AI fixes the task to put `Autobots-Task: <id>` in its commit message and pull
+  // request. These find that marker on GitHub and in git, run the repo's checks on the fix, and close the task.
+
+  /** Tasks that a fix made outside autobots could close: open ones, recently cancelled ones, and outside fixes not merged yet. */
+  outsideCandidates(): Task[] {
+    const recent = now() - 30 * 24 * 60 * MIN;
+    return this.store.state.tasks.filter((t) => {
+      if (this.running.has(t.id) || this.merging.has(t.id) || this.checkingOutside.has(t.id)) return false;
+      if (t.status === 'blocked' || t.status === 'queued' || t.status === 'inbox') return true;
+      if (t.status === 'cancelled') return t.updated > recent;
+      return t.status === 'delivered' && !t.merged && t.attempts.at(-1)?.engine === OUTSIDE;
+    });
+  }
+
+  /**
+   * Look for outside fixes, one scan at a time: of every candidate task, or of one task (when it was reported done).
+   * `commit` is a commit the report named, used when no commit or pull request carries the marker.
+   * Resolves with what was found for `only`, or null.
+   */
+  scanOutside(only?: Task, commit?: string): Promise<OutsideFix | null> {
+    const p = this.outsideChain.then(() => this.outsideScan(only, commit)).catch((e) => {
+      this.log.add('warn', `looking for outside fixes failed: ${oneLine(String((e as Error)?.message ?? e), 160)}`);
+      return null;
+    });
+    this.outsideChain = p;
+    return p;
+  }
+
+  private async outsideScan(only?: Task, commit?: string): Promise<OutsideFix | null> {
+    const tasks = only ? [only] : this.outsideCandidates();
+    const byRepo = new Map<string, Task[]>();
+    for (const t of tasks) byRepo.set(t.repo, [...(byRepo.get(t.repo) ?? []), t]);
+    let mine: OutsideFix | null = null;
+    for (const [name, ts] of byRepo) {
+      if (this.stopping) break;
+      const repo = this.repos.find((r) => r.name === name);
+      if (!repo) continue;
+      const since = Math.min(...ts.map((t) => t.created)) - 24 * 60 * MIN;
+      const found = await findOutsideFixes(repo, ts.map((t) => t.id), since);
+      if (only && commit && !found.has(only.id.toLowerCase())) {
+        const f = await fixFromCommit(repo, commit);
+        if (f) found.set(only.id.toLowerCase(), f);
+      }
+      for (const t of ts) {
+        const f = found.get(t.id.toLowerCase());
+        if (!f || this.stopping) continue;
+        if (t === only) mine = f;
+        await takeOutsideFix(this.host, t, repo, f);
+      }
+    }
+    return mine;
+  }
+
+  /**
+   * Someone (or the AI that did the work) says a task is done. Look for its fix now instead of at the next scan.
+   * Resolves with what was found, or null when nothing carries the marker yet (the next scans keep looking).
+   */
+  async reportDone(t: Task, o: { commit?: string; note?: string } = {}): Promise<OutsideFix | null> {
+    this.set(t, (x) => void (x.reportedAt = now()));
+    this.log.add('info', `reported done from outside autobots${o.note ? `: ${oneLine(o.note, 120)}` : ''}; looking for the fix`, t.id);
+    const f = await this.scanOutside(t, o.commit);
+    if (!f && !t.outside) this.set(t, (x) => void (x.note = `Reported done from outside autobots, but no commit or pull request with "${markerLine(t.id)}" was found yet. autobots keeps looking every few minutes.`));
+    return f;
   }
 
   /** Start the newest pending deploy of each repo that is not deploying. Older pending deploys are covered by it. */
@@ -679,67 +860,8 @@ export class Runner {
       list.sort((a, b) => b.deploy!.queuedAt - a.deploy!.queuedAt);
       const [newest, ...older] = list;
       for (const t of older) this.set(t, (x) => Object.assign(x.deploy!, { state: 'superseded', endedAt: now(), reason: `included in the deploy of ${newest!.deploy!.commit.slice(0, 7)}` }));
-      this.startDeploy(newest!, repo as Repo & { deploy: DeployConfig });
+      startDeploy(this.host, newest!, repo as Repo & { deploy: DeployConfig });
     }
-  }
-
-  private startDeploy(task: Task, repo: Repo & { deploy: DeployConfig }) {
-    const ac = new AbortController();
-    const dep = task.deploy!;
-    const logFile = join(this.cfg.home, 'runs', `${task.id}-deploy.log`);
-    const upd = (p: Partial<Deploy>) => this.set(task, (x) => void Object.assign(x.deploy!, p));
-    upd({ state: 'running', startedAt: now() });
-    this.log.add('info', `deploying ${repo.name} at ${dep.commit.slice(0, 7)}`, task.id);
-    const done = runDeploy({
-      home: this.cfg.home,
-      repo,
-      commit: dep.commit,
-      signal: ac.signal,
-      log: (s) => appendLog(logFile, s),
-      update: upd,
-      pollMs: this.deployPollMs,
-      ...(dep.runId ? { runId: dep.runId } : {}),
-    })
-      .then((r) => {
-        if (ac.signal.aborted) return upd({ state: 'pending', phase: 'restarted' });
-        if (r.ok) {
-          upd({ state: 'succeeded', endedAt: now(), reason: r.reason, phase: 'deployed' });
-          this.log.add('ok', `deployed ${repo.name} at ${dep.commit.slice(0, 7)}`, task.id);
-          return;
-        }
-        upd({ state: 'failed', endedAt: now(), reason: r.reason, ...(r.detail ? { detail: r.detail.slice(-6000) } : {}), phase: 'failed' });
-        this.onDeployFailed(task, repo, r);
-      })
-      .catch((e) => upd({ state: 'failed', endedAt: now(), reason: 'deploy crashed', detail: String((e as Error)?.message ?? e) }))
-      .finally(() => {
-        this.deploying.delete(repo.name);
-        if (!this.stopping) void this.tick();
-      });
-    this.deploying.set(repo.name, { ac, done, task: task.id });
-  }
-
-  /** Queue a fix for a failed deploy, unless this is already the last fix allowed in a row. */
-  private onDeployFailed(task: Task, repo: Repo & { deploy: DeployConfig }, r: { ok: boolean; reason: string; detail?: string }) {
-    const depth = task.fixDepth ?? 0;
-    const max = repo.deploy.maxFixes;
-    if (depth >= max) {
-      const msg = max === 0 ? 'automatic fixes are off for this repo' : `gave up after ${depth} fix${depth === 1 ? '' : 'es'} in a row`;
-      this.set(task, (x) => void (x.deploy!.reason = `${r.reason}; ${msg}`));
-      this.log.add('err', `deploy of ${repo.name} failed: ${r.reason}. ${msg[0]!.toUpperCase() + msg.slice(1)}; it needs you.`, task.id);
-      return;
-    }
-    const fix = this.add({
-      repo: repo.name,
-      priority: 1,
-      source: 'deploy',
-      sourceRef: `deploy:${repo.name}`,
-      key: `deploy:${task.id}:${task.deploy!.commit}`,
-      parent: task.id,
-      fixDepth: depth + 1,
-      prompt: fixPrompt(repo, task.deploy!.commit, task.title, r, task.deploy!.url),
-    });
-    if (fix) this.set(task, (x) => void (x.deploy!.fixTask = fix.id));
-    this.log.add('warn', `deploy of ${repo.name} failed: ${r.reason}. Queued fix ${depth + 1} of at most ${max}.`, task.id);
   }
 
   private promptFor(task: Task, repo: Repo): string {
@@ -762,8 +884,9 @@ export class Runner {
       const a = t.attempts.at(-1)!;
       delete t.phase;
       const counted = () => t.attempts.length - (t.epoch ?? 0);
-      if (r.limitUntil && (t.limitHits = (t.limitHits ?? 0) + 1) > 6) {
+      if (r.limitUntil && !r.loginNeeded && (t.limitHits = (t.limitHits ?? 0) + 1) > 6) {
         delete r.limitUntil; // a task that keeps hitting "limits" is the problem, not the engine
+        r.reason = `${r.reason ?? `${engine.name} failed`}, and it has stopped ${t.limitHits} times in a row`;
       }
       if (r.outcome === 'interrupted' || r.limitUntil) {
         t.attempts.pop(); // does not count against the task
@@ -861,14 +984,6 @@ export function recoveryNote(prev: { failedCheck?: string; preexisting?: boolean
     'Fix the cause in the code or the test setup. Do not delete, skip or loosen tests, and do not change the check scripts.',
     ...(prev.detail ? ['', `Output of the failing check (tail):\n${prev.detail}`] : []),
   ].join('\n');
-}
-
-function appendLog(file: string, s: string) {
-  try {
-    appendFileSync(file, s);
-  } catch {
-    /* logs are best effort */
-  }
 }
 
 const pick = (r: AttemptResult) => {

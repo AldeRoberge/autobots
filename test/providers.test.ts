@@ -1,7 +1,7 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { extractJson, extractList } from '../src/brain.ts';
@@ -433,4 +433,16 @@ test('readQuota reads x-ratelimit headers', async () => {
   assert.equal(q.length, 2);
   assert.deepEqual(q[0], { label: 'requests per minute', remaining: 12, limit: 30, resetAt: 91000 });
   assert.equal(readQuota(new Headers({})).length, 0);
+});
+
+test('built-in providers: unique ids; Ollama and llama.cpp are local and need no key; Hugging Face needs HF_TOKEN', async () => {
+  const { builtin } = await import('../src/providers/builtin.ts');
+  assert.equal(new Set(builtin.map((p) => p.id)).size, builtin.length);
+  const by = (id: string) => builtin.find((p) => p.id === id)!;
+  for (const id of ['ollama', 'llamacpp']) {
+    assert.equal(by(id).keyless, true);
+    assert.equal(by(id).autoModel, true);
+    assert.match(by(id).baseUrl, /^http:\/\/localhost:/);
+  }
+  assert.deepEqual(by('huggingface').vars, ['HF_TOKEN']);
 });

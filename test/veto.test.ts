@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
@@ -13,6 +13,7 @@ import { startServer } from '../src/server.ts';
 import { Log, Store } from '../src/store.ts';
 import type { Idea, Repo, State } from '../src/types.ts';
 import { cleanup, makeRepo, sandbox } from './kit.ts';
+import { removeTemp, settle } from './teardown.ts';
 
 delete process.env.AUTOBOTS_TOKEN;
 
@@ -48,9 +49,9 @@ async function setup() {
     });
     return { i, t };
   };
-  const done = () => {
-    store.flush();
-    rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  const done = async () => {
+    await settle(runner);
+    removeTemp(base);
   };
   return { cfg, store, runner, picked, done };
 }
@@ -134,7 +135,7 @@ describe('vetoed ideas', () => {
       assert.equal(t.note, undefined);
       assert.equal(h.runner.restoreIdea(i), 'none', 'restoring twice changes nothing');
     } finally {
-      h.done();
+      await h.done();
     }
   });
 
@@ -153,7 +154,7 @@ describe('vetoed ideas', () => {
       assert.equal(h.runner.restoreIdea(b.i), 'none');
       assert.equal(b.t.status, 'delivered');
     } finally {
-      h.done();
+      await h.done();
     }
   });
 
@@ -188,7 +189,7 @@ describe('vetoed ideas', () => {
       assert.equal((await post(`/api/ideas/${i.id}/restore`)).status, 409);
     } finally {
       await s.close();
-      h.done();
+      await h.done();
     }
   });
 });

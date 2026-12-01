@@ -117,7 +117,7 @@ test('a model picked in the dashboard is used, from the list Bionic serves', asy
 
 test('the lmlink engine is in the default order and is pinned to the lmlink provider', async () => {
   const cfg = loadConfig(home());
-  assert.deepEqual(cfg.engines.order, ['claude', 'codex', 'lmlink', 'bionic', 'api']);
+  assert.deepEqual(cfg.engines.order, ['claude', 'codex', 'antigravity', 'lmlink', 'bionic', 'api']);
   const engine = buildEngines(cfg, await registry({ lmlink: { vars: { LMLINK_BASE_URL: base } } })).get('lmlink');
   assert.equal(engine?.unavailable(), null);
   const off = buildEngines(cfg, await (async () => {

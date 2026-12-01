@@ -1,0 +1,19 @@
+# Keep the build context small and free of secrets and local state.
+.git
+.github
+.claude
+node_modules
+data
+.env
+.env.*
+!.env.example
+*.log
+worker
+autobots
+docs
+*.bat
+scripts/*.ps1
+scripts/lib
+test
+README*.md
+docker-compose*.yml

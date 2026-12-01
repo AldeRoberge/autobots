@@ -1,0 +1,55 @@
+# autobots in Docker. Works on Windows, macOS and Linux.
+#
+#   cp .env.docker.example .env      then set REPOS_DIR and the keys you use (on Windows: copy .env.docker.example .env)
+#   docker compose up -d --build
+#   docker compose logs -f           the first start prints the dashboard token if you did not set one
+#
+# Then open http://127.0.0.1:4790 (or the AUTOBOTS_PORT you chose). Full guide: docs/docker.md
+
+services:
+  autobots:
+    build:
+      context: .
+      args:
+        INSTALL_CLAUDE: "true"
+        INSTALL_CODEX: "true"
+        INSTALL_GH: "true"
+        INSTALL_CHROMIUM: "false"
+        # Toolchains your repos' checks need, e.g. "python3 python3-pip golang-go".
+        EXTRA_APT_PACKAGES: ""
+        EXTRA_NPM_PACKAGES: ""
+    image: autobots:local
+    container_name: autobots
+    restart: unless-stopped
+    # Linux: files autobots writes in your repos belong to this user. Set AUTOBOTS_UID/GID in .env to `id -u`/`id -g`.
+    user: "${AUTOBOTS_UID:-1000}:${AUTOBOTS_GID:-1000}"
+    hostname: ${AUTOBOTS_NAME:-autobots-docker}
+    ports:
+      # Only this computer can reach the dashboard. Change to "4790:4790" to open it to your network (the token still applies).
+      - "127.0.0.1:${AUTOBOTS_PORT:-4790}:4790"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      AUTOBOTS_HOME: /data
+      AUTOBOTS_HOST: 0.0.0.0
+      AUTOBOTS_ROOTS: /repos
+      AUTOBOTS_NAME: ${AUTOBOTS_NAME:-autobots-docker}
+      # A model server on your computer (Bionic, LM Studio, Ollama...) is reached through host.docker.internal.
+      BIONIC_BASE_URL: ${BIONIC_BASE_URL:-http://host.docker.internal:1235/v1}
+      LMSTUDIO_BASE_URL: ${LMSTUDIO_BASE_URL:-http://host.docker.internal:1234/v1}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
+    extra_hosts:
+      # Docker Desktop defines host.docker.internal already; this makes it work on Linux too.
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # Your git clones. autobots never touches your checkouts; it works in its own worktrees under /data/wt.
+      - ${REPOS_DIR:-../}:/repos
+      # State, config.json, keys.json, logs, worktrees. A named volume is fast on every host.
+      - autobots-data:/data
+      # CLI sign-ins made inside the container (claude, codex, gh) survive rebuilds.
+      - autobots-home:/home/autobots
+
+volumes:
+  autobots-data:
+  autobots-home:

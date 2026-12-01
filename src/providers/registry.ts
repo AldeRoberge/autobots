@@ -130,6 +130,43 @@ export class Registry {
     this.readKeys();
   }
 
+  /**
+   * Save (or, with '', remove) one credential of a provider in keys.json, keeping everything else in the file.
+   * `name` must be one of the provider's own vars. The value takes effect at once: no restart. It is never logged or returned.
+   */
+  setKey(id: string, name: string, value: string): void {
+    const e = this.entries.get(id);
+    if (!e) throw new Error(`no provider called "${id}"`);
+    if (!e.plugin.vars.includes(name)) throw new Error(`${e.plugin.name} has no setting called ${name}`);
+    const v = value.trim();
+    if (v.length > 4000 || [...v].some((c) => c < ' ')) throw new Error('that is not a valid key (no line breaks, at most 4000 characters)');
+    let file: Record<string, { vars?: Record<string, string>; model?: string }> = {};
+    try {
+      file = JSON.parse(readFileSync(join(this.home, 'keys.json'), 'utf8'));
+    } catch {
+      // no keys.json yet
+    }
+    const entry = (file[id] ??= {});
+    if (v) (entry.vars ??= {})[name] = v;
+    else if (entry.vars) {
+      delete entry.vars[name];
+      if (!Object.keys(entry.vars).length) delete entry.vars;
+    }
+    if (!entry.vars && !entry.model) delete file[id];
+    mkdirSync(this.home, { recursive: true });
+    const tmp = join(this.home, 'keys.json.tmp');
+    writeFileSync(tmp, JSON.stringify(file, null, 2) + '\n');
+    renameSync(tmp, join(this.home, 'keys.json'));
+    this.readKeys();
+    // A fresh key starts from a clean slate: forget the failures and the hold left by the old (missing or wrong) one.
+    this.record(id, (h) => {
+      h.status = 'unchecked';
+      delete h.lastError;
+      delete h.failingSince;
+      delete h.holdUntil;
+    });
+  }
+
   /** Models the provider's server lists, for the picker. */
   async models(id: string): Promise<{ models: string[]; current: string; auto: boolean; overridden: boolean }> {
     const e = this.entries.get(id);
@@ -249,8 +286,15 @@ export class Registry {
   }
 
   /** One completion with failover down the priority list. Only throws ProviderError('unknown'|last error) when all fail. */
-  async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}, prefer?: number, only?: string): Promise<{ message: ChatMessage; provider: string }> {
+  async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}, prefer?: number, only?: string, model?: string, hooks?: { onDelta?: (s: string) => void; onReset?: () => void }): Promise<{ message: ChatMessage; provider: string; use?: { model: string; in: number; out: number } }> {
+    // Text already streamed to the caller by an attempt that then failed: the next attempt starts the answer over.
+    let streamed = false;
+    const onDelta = hooks?.onDelta ? (s: string) => { streamed = true; hooks.onDelta!(s); } : undefined;
+    const restart = () => { if (streamed) { streamed = false; hooks?.onReset?.(); } };
     let last: ProviderError | undefined;
+    // A provider that said "too big" is not broken, and the providers tried after it may fail for unrelated reasons (no credit, rate limit).
+    // Report the size problem, so the caller shrinks the conversation instead of treating the whole list as down.
+    let tooBig: ProviderError | undefined;
     let order = only ? this.usable().filter((p) => p.id === only) : this.usable();
     // `prefer` rotates the start so different agents are served by different models when several are available.
     if (prefer !== undefined && order.length > 1) {
@@ -263,15 +307,18 @@ export class Registry {
       try {
         const usage: { tokensIn?: number; tokensOut?: number; quota?: QuotaWindow[] } = {};
         let message: ChatMessage | undefined;
-        const models = [p.model, ...(p.fallbackModels ?? [])];
+        const models = model ? [model] : [p.model, ...(p.fallbackModels ?? [])];
+        let answeredBy = p.model;
         for (let i = 0; i < models.length; i++) {
           try {
-            message = await chat(i ? { ...p, model: models[i]! } : p, messages, tools, signal, usage);
+            message = await chat(i || model ? { ...p, model: models[i]! } : p, messages, tools, signal, usage, onDelta);
+            answeredBy = models[i]!;
             if (i) onNote(`${p.id}: ${models[0]} unavailable; answered by ${models[i]}`);
             break;
           } catch (me) {
             // Overloaded / rate limited / slow on this model: try the provider's next model before leaving the provider.
             const k = me instanceof ProviderError ? me.kind : '';
+            restart();
             if (i < models.length - 1 && (k === 'server' || k === 'rate_limit' || k === 'timeout')) {
               onNote(`${p.id}: ${models[i]} ${k}; switching to ${models[i + 1]}`);
               continue;
@@ -294,17 +341,24 @@ export class Registry {
           if (quota) h.quota = { windows: quota, at: Date.now() };
           else if (h.quota?.exhausted) delete h.quota;
         });
-        return { message, provider: p.id };
+        return { message, provider: p.id, use: { model: answeredBy, in: stat.tokensIn!, out: stat.tokensOut! } };
       } catch (e) {
         const err = e instanceof ProviderError ? e : new ProviderError('unknown', p.id, String((e as Error)?.message ?? e));
         if (err.kind === 'aborted') throw err;
+        restart();
         this.onStat?.(p.id, { t: t0, outcome: err.kind === 'timeout' ? 'timeout' : 'error', latencyMs: Date.now() - t0 });
+        if (err.kind === 'context') {
+          // Not a provider fault: no failure count, no hold. Another provider may have a bigger window.
+          tooBig = err;
+          onNote(`${p.id}: conversation too big for it (~${estimateCallTokens(messages, tools, { role: 'assistant' }).tokensIn} tokens sent); trying next`);
+          continue;
+        }
         this.fail(p.id, err);
         onNote(`${p.id}: ${err.kind} — ${oneLine(err.message, 100)}; trying next`);
         last = err;
       }
     }
-    throw last ?? new ProviderError('unknown', 'none', this.unavailable() ?? 'no provider');
+    throw tooBig ?? last ?? new ProviderError('unknown', 'none', this.unavailable() ?? 'no provider');
   }
 
   /** Liveness-check one provider (or all). Measured results land in health. */
