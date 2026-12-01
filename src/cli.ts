@@ -54,6 +54,7 @@ Commands:
   retry <id>             Queue a blocked or cancelled task again
   priority <id> <1|2|3>  Set a task's priority: 1 high, 2 normal, 3 low (not for running or finished tasks)
   why <id>               Every attempt at a task and why it ended that way
+  logs <id|latest> [-f]  A task's log lines from the runner's event log; -f, --follow keeps printing new ones (Ctrl+C to stop)
   runs [n]               The latest attempts (default 20)
   repos                  The projects found, their branch and delivery
   spend                  This month's spend against the caps
@@ -272,6 +273,47 @@ async function main() {
       if (!id) return usageError('why needs a task id.', 'autobots why <id>');
       console.log(describeWhy((await api('/api/state')) as unknown as CliState, id).join('\n'));
       break;
+    }
+    case 'logs': {
+      const follow = rest.includes('--follow') || rest.includes('-f');
+      const id = rest.find((w, i) => !w.startsWith('-') && rest[i - 1] !== '--home' && rest[i - 1] !== '--port');
+      if (!id) return usageError('logs needs a task id (or "latest").', 'autobots logs <id|latest> [--follow|-f]');
+      const cfg = loadConfig(flag('home'));
+      const tasks = new Store(cfg.home).state.tasks;
+      const task = id === 'latest' ? [...tasks].sort((a, b) => b.updated - a.updated)[0] : tasks.find((t) => t.id === id) ?? tasks.find((t) => t.id.startsWith(id));
+      if (!task) return usageError(id === 'latest' ? 'there are no tasks yet.' : `no task matches "${id}".`);
+      const file = join(cfg.home, 'events.jsonl');
+      const fmt = (line: string) => {
+        try {
+          const a = JSON.parse(line) as { t: number; level: string; msg: string; task?: string };
+          return a.task === task.id ? `${new Date(a.t).toISOString()} ${a.level.padEnd(5)} ${a.msg}` : null;
+        } catch {
+          return null;
+        }
+      };
+      let pos = 0;
+      let partial = '';
+      const drain = () => {
+        if (!existsSync(file)) return;
+        const buf = readFileSync(file);
+        if (buf.length < pos) pos = 0; // file was replaced or truncated
+        partial += buf.subarray(pos).toString('utf8');
+        pos = buf.length;
+        const lines = partial.split('\n');
+        partial = lines.pop() ?? '';
+        for (const l of lines) {
+          const out = l && fmt(l);
+          if (out) console.log(out);
+        }
+      };
+      console.error(`logs for ${task.id} (${task.status}) ${task.title}`);
+      drain();
+      if (!follow) return;
+      await new Promise<void>((resolve) => {
+        setInterval(drain, 500);
+        process.on('SIGINT', () => resolve());
+      });
+      return;
     }
     case 'agents': {
       const found = await localAgents();
