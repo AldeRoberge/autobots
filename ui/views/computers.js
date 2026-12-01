@@ -7,7 +7,9 @@ import { h, ico, relabel } from '../lib/dom.js';
 import { when } from '../lib/format.js';
 import { openTask } from '../panels/drawer.js';
 import { view } from '../shell/nav.js';
+import { newTask } from '../dialogs/new-task.js';
 import { S, task } from '../state.js';
+import { actOn } from './peer-tasks.js';
 
 // One computer's CPU, memory, disk, GPUs and self-hosted runners, as small bars.
 const GB = 1024 ** 3;
@@ -63,7 +65,7 @@ export function computersView() {
   return h('div', { class: 'grid' }, S.computers.map((c) => {
     const d = c.data;
     return h('div', { class: 'box', style: 'padding:12px 16px' },
-      h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('span', { class: `dot ${c.online ? 'ok' : 'error'}`, style: 'margin:0' }), h('b', { class: 'grow' }, c.name, c.self ? ' (this computer)' : ''), c.url ? h('a', { href: c.url, target: '_blank', rel: 'noreferrer', class: 'sm' }, 'open') : null, c.self || S.hosted ? null : h('button', { class: 'btn sm', title: 'Stop showing this computer', onclick: async () => (await askDialog({ title: `Remove ${c.name}?`, icon: 'trash', tone: 'danger', message: 'This computer stops showing in the list and its tasks and projects disappear from this dashboard.', note: 'Nothing is deleted on that computer. It is not added again by itself; type its address under “Add a computer” to bring it back.', confirmLabel: 'Remove' })) && act('/api/peers/remove', { name: c.name }, `Removed ${c.name}`) }, 'Remove')),
+      h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('span', { class: `dot ${c.online ? 'ok' : 'error'}`, style: 'margin:0' }), h('b', { class: 'grow' }, c.name, c.self ? ' (this computer)' : ''), c.url ? h('a', { href: c.url, target: '_blank', rel: 'noreferrer', class: 'sm' }, 'open') : null, !c.self && !S.hosted && c.online && c.feed ? [h('button', { class: 'btn sm', type: 'button', onclick: () => newTask(undefined, c) }, 'New task'), h('button', { class: 'btn sm', type: 'button', title: c.feed.paused ? 'Let this computer work again' : 'Stop this computer starting new work', onclick: () => actOn(c.name, '/api/runner', { paused: !c.feed.paused }, c.feed.paused ? 'Resumed' : 'Paused') }, c.feed.paused ? 'Resume' : 'Pause')] : null, c.self || S.hosted ? null : h('button', { class: 'btn sm', title: 'Stop showing this computer', onclick: async () => (await askDialog({ title: `Remove ${c.name}?`, icon: 'trash', tone: 'danger', message: 'This computer stops showing in the list and its tasks and projects disappear from this dashboard.', note: 'Nothing is deleted on that computer. It is not added again by itself; type its address under “Add a computer” to bring it back.', confirmLabel: 'Remove' })) && act('/api/peers/remove', { name: c.name }, `Removed ${c.name}`) }, 'Remove')),
       c.online && d
         ? [h('div', { class: 'meta' }, h('span', { class: d.paused ? 's-running' : 's-ok', style: 'font-weight:600' }, d.paused ? 'Paused' : 'Running'), ' · loop ', when(d.tickAt), ' · up ', when(d.startedAt, 'elapsed')),
            h('div', { class: 'meta' }, ...(c.self

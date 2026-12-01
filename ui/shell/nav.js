@@ -5,7 +5,7 @@ import { S } from '../state.js';
 
 // ───────── shell ─────────
 export const view ={ name: 'home' };
-export const TABS = [['home', 'Overview'], ['team', 'Agents'], ['tasks', 'Tasks'], ['projects', 'Projects'], ['branches', 'Branches'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['stats', 'Stats'], ['computers', 'Computers'], ['activity', 'Activity'], ['onboarding', 'Setup'], ['settings', 'Settings']];
+export const TABS = [['home', 'Overview'], ['team', 'Agents'], ['tasks', 'Tasks'], ['projects', 'Projects'], ['ide', 'IDE'], ['branches', 'Branches'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['stats', 'Stats'], ['computers', 'Computers'], ['activity', 'Activity'], ['onboarding', 'Setup'], ['settings', 'Settings']];
 /** Once setup is finished (or on the read-only copy, which has none) the Setup tab goes away; Settings links to it instead. */
 export const setupHidden = () => !S.onboarding || S.onboarding.done;
 /** The tabs to list in the sidebar, the More sheet and the Go to menu. The Setup page itself stays reachable at #onboarding. */
@@ -18,6 +18,7 @@ export const TAB_ICONS = {
   play: '<path d="M4.5 2.8v10.4L13 8z"/>',
   theme: '<circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/>',
   more: '<circle cx="3.5" cy="8" r="1" fill="currentColor"/><circle cx="8" cy="8" r="1" fill="currentColor"/><circle cx="12.5" cy="8" r="1" fill="currentColor"/>',
+  ide: '<path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5M9 3 7 13"/>',
   tasks: '<rect x="2" y="2" width="12" height="12" rx="2"/><path d="m5 8.3 2 2 4-4.3"/>',
   projects: '<path d="M2 4.5c0-.8.7-1.5 1.5-1.5h3l1.5 1.5h4.5c.8 0 1.5.7 1.5 1.5v6c0 .8-.7 1.5-1.5 1.5h-9c-.8 0-1.5-.7-1.5-1.5z"/><path d="M5.5 8.5h5M5.5 10.8h3"/>',
   ideas: '<path d="M6 12.5h4M6.5 14.5h3M8 1.8a4.2 4.2 0 0 0-2.6 7.5c.5.4.6.9.6 1.4h4c0-.5.1-1 .6-1.4A4.2 4.2 0 0 0 8 1.8z"/>',

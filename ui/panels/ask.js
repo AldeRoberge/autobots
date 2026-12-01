@@ -157,7 +157,6 @@ function drawAsk(full) {
     msgs.append(h('div', { class: 'ask-empty' },
       h('div', { class: 'ask-logo' }, ico('sparkle', '', 20)),
       h('b', null, 'Ask anything about your code, projects, tasks and computers'),
-      h('p', { class: 'muted sm' }, 'Answers use your code index, task history and live state, and can search the web, do math and point at things on screen. ', ASK.mode === 'smart' ? 'Smart mode asks several models at once, shows the fastest answer, then merges them.' : 'Fast mode shows the first answer that comes back.'),
       h('div', { class: 'ask-sugg' }, ASK_SUGGEST.map((s) => h('button', { type: 'button', class: 'chip', onclick: () => askSend(s) }, s)))));
   } else {
     for (const t of c.turns) msgs.append(t.role === 'user' ? h('div', { class: 'cm user' }, h('div', { class: 'cm-t' }, t.content)) : answerCard(t));

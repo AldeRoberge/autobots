@@ -10,6 +10,27 @@ import type { Summary } from './views.ts';
 // Other computers running autobots: the ones in the config file, polled every 5 seconds for their /api/summary,
 // and the ones found on the network (see lan.ts), added once they prove they know the same token.
 
+/** One task as another computer lists it, with the actions that computer would accept for it right now. */
+export interface PeerTask {
+  id: string;
+  repo: string;
+  title: string;
+  status: string;
+  priority: number;
+  updated: number;
+  source: string;
+  note?: string;
+  merged?: boolean;
+  actions: PeerAction[];
+}
+export type PeerAction = 'approve' | 'retry' | 'cancel' | 'merge';
+/** What a computer shares so the others can show and steer its tasks (GET /api/peer/feed). */
+export interface PeerFeed {
+  tasks: PeerTask[];
+  repos: string[];
+  paused: boolean;
+}
+
 export interface PeerInfo {
   name: string;
   url: string;
@@ -17,7 +38,12 @@ export interface PeerInfo {
   seenAt?: number;
   error?: string;
   data?: Summary;
+  feed?: PeerFeed;
 }
+
+/** The only requests one computer forwards to another: task actions, the inbox, pause/resume and new tasks. */
+export const FORWARDABLE: RegExp[] = [/^\/api\/tasks\/[\w.-]+\/(approve|cancel|retry|merge|priority)$/, /^\/api\/inbox\/approve$/, /^\/api\/runner$/, /^\/api\/tasks$/];
+export const forwardable = (path: string) => FORWARDABLE.some((re) => re.test(path));
 
 const LOOPBACK = ['127.0.0.1', 'localhost', '[::1]', '::1'];
 
@@ -92,7 +118,7 @@ export class Peers {
 
   /** The other computers for the Computers tab. */
   list() {
-    return [...this.peers.values()].map((p) => ({ name: p.name, self: false, url: p.url, online: p.online, seenAt: p.seenAt, error: p.error, data: p.data }));
+    return [...this.peers.values()].map((p) => ({ name: p.name, self: false, url: p.url, online: p.online, seenAt: p.seenAt, error: p.error, data: p.data, feed: p.feed }));
   }
 
   /** Computers heard on the network that could not be added by themselves (still announcing in the last minute). */
@@ -107,6 +133,35 @@ export class Peers {
     if (res.status === 401) throw new Error('that computer uses a different token');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return (await res.json()) as Summary;
+  }
+
+  /** A computer's task feed. Undefined for an older autobots that does not have one yet. */
+  async fetchFeed(url: string, token?: string): Promise<PeerFeed | undefined> {
+    const t = token || this.cfg.token;
+    const res = await fetch(url + '/api/peer/feed', { headers: t ? { authorization: `Bearer ${t}` } : {}, signal: AbortSignal.timeout(4000) });
+    if (res.status === 404) return undefined;
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return (await res.json()) as PeerFeed;
+  }
+
+  /** Sends one allowed request to another computer with its token, as if made on its own dashboard. */
+  async act(name: string, path: string, body: unknown): Promise<{ status: number; body: unknown }> {
+    if (!forwardable(path)) throw new HttpError(400, 'not_forwardable', `${path} is not something a linked computer can be asked to do`);
+    const p = this.peerCfg.find((x) => x.name === name);
+    const info = this.peers.get(name);
+    if (!p || !info) throw new HttpError(404, 'no_such_peer', `no computer called "${name}"`);
+    if (!info.online) throw new HttpError(502, 'peer_offline', `${name} is offline, so nothing was sent`);
+    const t = p.token || this.cfg.token;
+    let res: Response;
+    try {
+      res = await fetch(info.url + path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-autobots': '1', ...(t ? { authorization: `Bearer ${t}` } : {}) }, body: JSON.stringify(body ?? {}), signal: AbortSignal.timeout(15_000) });
+    } catch (e) {
+      throw new HttpError(502, 'peer_unreachable', `couldn't reach ${name}: ${oneLine(String((e as Error).cause ?? (e as Error).message), 80)}`);
+    }
+    const json = (await res.json().catch(() => ({}))) as { error?: { code?: string; message?: string } };
+    if (!res.ok) throw new HttpError(res.status, json.error?.code ?? 'peer_error', json.error?.message ?? `${name} answered HTTP ${res.status}`);
+    void this.poll();
+    return { status: res.status, body: json };
   }
 
   private save() {
@@ -129,6 +184,7 @@ export class Peers {
         if (!info) return;
         try {
           info.data = await this.fetchSummary(info.url, p.token);
+          info.feed = await this.fetchFeed(info.url, p.token).catch(() => info.feed);
           info.online = true;
           info.seenAt = now();
           delete info.error;

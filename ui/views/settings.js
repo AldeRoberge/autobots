@@ -15,9 +15,11 @@ export const THEMES = [
   { id: 'frosted-phone-2027', name: 'Tomorrow Phone', note: 'Soft glass cards and rounded everything', colors: ['#f2f2f7', '#007aff', '#000000'] },
   { id: 'beige-brick-box', name: 'Beige Brick Box', note: 'Grey window frames and a blue title bar, 1998 style', colors: ['#c0c0c0', '#000080', '#000000'] },
   { id: 'frosted-gummy-bear', name: 'Frosted Gummy Bear', note: 'Sky-blue glass with a soft glow', colors: ['#cfe3f3', '#1e6fd0', '#0b2540'] },
-  { id: 'pea-soup-handheld', name: 'Pea Soup Handheld', note: 'Four shades of green, pixel font, no color', colors: ['#9bbc0f', '#0f380f', '#306230'] },
+  { id: 'aero', name: 'Aero Splash', note: 'Glossy glass, sky blue and grass green', colors: ['#d9f0fb', '#1596e0', '#0a3550'] },
+  { id: 'solarpunk', name: 'Solarpunk Garden', note: 'Sunlit paper, leaf green and warm gold', colors: ['#f3efd9', '#2e8b3d', '#23361d'] },
+  { id: 'year-3000', name: 'Year 3000', note: 'Deep space with neon cyan glow', colors: ['#07041a', '#00f0ff', '#e8f6ff'] },
 ];
-export const currentTheme = () => { try { return localStorage.getItem('theme') || 'system'; } catch { return 'system'; } };
+export const currentTheme = () => { try { const t = localStorage.getItem('theme'); return THEMES.some((x) => x.id === t) ? t : 'system'; } catch { return 'system'; } };
 export function applyTheme(id) {
   if (!id || id === 'system') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = id;
@@ -38,11 +40,9 @@ export function settingsView() {
   return h('div', null,
     h('h2', null, 'Settings'),
     h('h3', null, 'Theme'),
-    h('p', { class: 'muted sm' }, 'Pick a look. It is saved in this browser only.'),
     grid,
     ob && !S.hosted ? [
       h('h3', null, 'Setup'),
-      h('p', { class: 'muted sm' }, ob.done ? 'Setup is finished. Come back to change your project folders, sign in an engine or add API keys.' : 'Setup is not finished yet.'),
       h('div', { class: 'box' }, ob.steps.map((s) => h('div', { class: 'row', style: 'padding:8px 16px;align-items:center;flex-wrap:wrap;row-gap:2px' },
         h('span', { class: `dot ${SU_DOT[s.status]}`, style: 'margin-top:0' }), h('b', { style: 'min-width:110px' }, s.label), h('span', { class: 'meta', style: 'margin:0;flex:1 1 220px;min-width:0;overflow-wrap:anywhere' }, s.detail)))),
       h('div', { style: 'margin-top:10px' }, h('a', { class: 'btn', href: '#onboarding' }, ob.done ? 'Open setup' : 'Continue setup')),

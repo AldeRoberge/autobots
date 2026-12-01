@@ -1,4 +1,5 @@
 @echo off
+rem MAINTAINER ONLY: it clones a private repo (github-self-hosted-runner-tools), so it will not work for other contributors.
 rem Install (first run), start and watch this repo's self-hosted GitHub Actions runner on this PC.
 rem It runs the shared setup-runner.ps1 from github-self-hosted-runner-tools, cloned next to this repo
 rem (it is cloned there on the first run). That script asks for administrator rights, registers the

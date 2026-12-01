@@ -52,6 +52,14 @@ Prefer containers? See [Docker](docs/docker.md).
 
 🌙 **All day, every day.** Many projects at once, on one computer or several.
 
+<img width="1885" height="913" alt="image" src="https://github.com/user-attachments/assets/8b488ed2-9cce-486e-95c7-815462ae7f3a" />
+
+<p align="center">
+  <img src="docs/images/dreams.png" width="400" alt="Don't let your dreams be dreams.">
+  <br>
+  <sub><i>Have you ever had a uh...</i></sub>
+</p>
+
 ## Learn more
 
 - 📘 [Documentation](docs/README.md): guides, examples and use cases

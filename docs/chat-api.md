@@ -80,3 +80,16 @@ Closing the connection does not stop the answer; call `/stop` for that. Reload t
 - Engines run with the permissions their [engine page](engines-and-providers.md#engines) describes, in the project folder itself (not a worktree), so a chat can change the files you have open. autobots never commits or pushes for a chat.
 - History sent to a backend is capped (the newest turns that fit), so very long chats forget their start but the stored log stays whole.
 - Chats are local to this computer and are not published to the hosted dashboard.
+
+## Files
+
+The code viewer reads the project folder through two read-only routes. Paths are relative to the project, never leave it, and `.git` and `node_modules` are not listed.
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/files/tree?repo=&path=` | `{entries: [{name, path, dir, size}]}`: the folder at `path` (empty for the project root), folders first. |
+| `GET /api/files/read?repo=&path=` | `{path, size, binary, truncated, lines, text}`. Binary files come back without `text`; files over 512 KB are cut. |
+
+### Changes (diff view)
+
+`GET /api/files/changes?repo=<name>[&task=<id>]` lists what changed against where the branch left the default branch: `{ files: [{ path, status }] }` with status `A`, `M`, `D` or `U` (untracked). `GET /api/files/diff?repo=<name>&path=<file>[&task=<id>]` returns `{ diff }`, a unified diff. With `task`, a task's worktree is used while it exists. Paths cannot leave the project or enter `.git`.

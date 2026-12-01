@@ -46,3 +46,7 @@ export function tokenize(line, lang) {
 
 /** One line of code as DOM nodes. */
 export const codeLine = (line, lang) => tokenize(line, lang).map(([k, t]) => (k ? h('span', { class: k }, t) : t));
+
+const EXT = { ts: 'typescript', tsx: 'typescript', js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascript', json: 'json', css: 'css', py: 'python', sh: 'shell', ps1: 'powershell', yml: 'yaml', yaml: 'yaml', toml: 'toml', rs: 'rust', go: 'go', java: 'java', cs: 'csharp', c: 'c', h: 'c', cpp: 'cpp' };
+/** The language to highlight a file as, from its extension. */
+export const langOf = (path) => EXT[(path.split('.').pop() || '').toLowerCase()] ?? 'text';

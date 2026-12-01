@@ -3,7 +3,7 @@
 // agent changed. Self-contained: mountWorkspace(el, { repo, task }) fills `el` and needs nothing else from the page.
 import { api } from '../lib/api.js';
 import { h } from '../lib/dom.js';
-import { codeLine } from '../lib/syntax.js';
+import { codeLine, langOf } from '../lib/syntax.js';
 
 /**
  * @param {HTMLElement} el where to draw
@@ -37,16 +37,16 @@ export function mountWorkspace(el, opts) {
   async function drawDir(path, into, depth) {
     for (const e of await dir(path)) {
       const st = changes.get(e.path);
-      const row = h('div', { class: `ws-row${st ? ' ws-' + st : ''}`, style: `padding-left:${8 + depth * 14}px`, role: 'treeitem', tabindex: '0', title: e.path }, h('span', { class: 'ws-ic' }, e.type === 'dir' ? (openDirs.has(e.path) ? '▾' : '▸') : ''), e.name, st ? h('span', { class: 'ws-st' }, st) : null);
+      const row = h('div', { class: `ws-row${st ? ' ws-' + st : ''}`, style: `padding-left:${8 + depth * 14}px`, role: 'treeitem', tabindex: '0', title: e.path }, h('span', { class: 'ws-ic' }, e.dir ? (openDirs.has(e.path) ? '▾' : '▸') : ''), e.name, st ? h('span', { class: 'ws-st' }, st) : null);
       const act = async () => {
-        if (e.type === 'file') return open(e.path);
+        if (!e.dir) return open(e.path);
         if (openDirs.has(e.path)) openDirs.delete(e.path); else openDirs.add(e.path);
         drawSide();
       };
       row.onclick = act;
       row.onkeydown = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); act(); } };
       into.append(row);
-      if (e.type === 'dir' && openDirs.has(e.path)) await drawDir(e.path, into, depth + 1);
+      if (e.dir && openDirs.has(e.path)) await drawDir(e.path, into, depth + 1);
     }
   }
 
@@ -97,7 +97,7 @@ export function mountWorkspace(el, opts) {
         body.replaceChildren(
           h('div', { class: 'ws-code-wrap' },
             h('div', { class: 'ws-gutter', 'aria-hidden': 'true' }, lines.map((_, i) => h('div', null, i + 1))),
-            h('pre', { class: 'ws-code' }, lines.map((l) => h('div', null, l ? codeLine(l, f.language) : ' ')))),
+            h('pre', { class: 'ws-code' }, lines.map((l) => h('div', null, l ? codeLine(l, langOf(t.path)) : ' ')))),
           f.truncated ? h('div', { class: 'ws-empty' }, 'Only the first 512 KB is shown.') : null);
       }
     } catch (e) { body.replaceChildren(h('div', { class: 'ws-empty' }, `Could not open this file: ${/** @type {Error} */ (e).message}`)); }

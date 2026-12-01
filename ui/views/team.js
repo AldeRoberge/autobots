@@ -147,5 +147,5 @@ export function teamView() {
   }
   const comps = [...(S.computers || [])].sort((a, b) => Number(b.online) - Number(a.online));
   return h('div', { class: 'team' }, top, comps.map((c) => orchestratorCard(c)),
-    h('p', { class: 'muted sm', style: 'text-align:center' }, 'Add another computer on the ', h('a', { href: '#computers' }, 'Computers'), ' tab. Each one runs its own orchestrator and reports here.'));
+    h('p', { class: 'muted sm', style: 'text-align:center' }, h('a', { href: '#computers' }, 'Add a computer')));
 }

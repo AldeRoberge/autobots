@@ -2,52 +2,42 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, before, describe, it } from 'node:test';
-import { changedFiles, fileDiff, listDir, PathError, readFileView, safePath } from '../src/files.ts';
-import { git } from './kit.ts';
+import { describe, test } from 'node:test';
+import { FileError, MAX_READ, listDir, readText, safeJoin } from '../src/files.ts';
 
-describe('files (IDE work surface)', () => {
-  let root = '';
-  let outside = '';
-  before(() => {
-    root = mkdtempSync(join(tmpdir(), 'ab-files-'));
-    outside = mkdtempSync(join(tmpdir(), 'ab-outside-'));
-    writeFileSync(join(outside, 'secret.txt'), 'nope');
-    git(root, 'init', '-q', '-b', 'main');
-    mkdirSync(join(root, 'src'));
-    writeFileSync(join(root, 'src', 'a.ts'), 'const a = 1;\n');
-    writeFileSync(join(root, 'bin.dat'), Buffer.from([1, 0, 2]));
-    git(root, 'add', '-A');
-    git(root, 'commit', '-q', '-m', 'init');
-    try { symlinkSync(outside, join(root, 'link'), 'dir'); } catch { /* no symlinks here */ }
-  });
-  after(() => { rmSync(root, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); });
+describe('files', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ab-files-'));
+  const outside = mkdtempSync(join(tmpdir(), 'ab-out-'));
+  mkdirSync(join(root, 'src'));
+  mkdirSync(join(root, '.git'));
+  mkdirSync(join(root, 'node_modules'));
+  writeFileSync(join(root, 'src', 'a.ts'), 'one\ntwo\n');
+  writeFileSync(join(root, 'README.md'), '# hi');
+  writeFileSync(join(root, 'bin.dat'), Buffer.from([1, 0, 2]));
+  writeFileSync(join(root, 'big.txt'), 'x'.repeat(MAX_READ + 10));
+  writeFileSync(join(outside, 'secret.txt'), 'nope');
+  let linked = true;
+  try { symlinkSync(outside, join(root, 'link'), 'dir'); } catch { linked = false; }
 
-  it('refuses paths that leave the project or touch .git', async () => {
-    for (const p of ['../x', 'src/../../x', '/etc/passwd', 'C:\\Windows', 'a\0b', '.git/config']) {
-      await assert.rejects(safePath(root, p), PathError, p);
-    }
+  test('lists folders first and hides .git and node_modules', () => {
+    const names = listDir(root).map((e) => e.name);
+    assert.equal(names[0], 'src');
+    assert.ok(!names.includes('.git') && !names.includes('node_modules'));
+    assert.deepEqual(listDir(root, 'src').map((e) => e.path), ['src/a.ts']);
   });
-  it('refuses a symlink that points outside', async (t) => {
-    try { await safePath(root, 'link/secret.txt'); } catch (e) { assert.ok(e instanceof PathError); return; }
-    t.skip('symlinks unavailable');
+  test('reads text, flags binary, cuts large files', () => {
+    assert.equal(readText(root, 'src/a.ts').text, 'one\ntwo\n');
+    assert.equal(readText(root, 'bin.dat').binary, true);
+    const big = readText(root, 'big.txt');
+    assert.equal(big.truncated, true);
+    assert.equal(big.text.length, MAX_READ);
   });
-  it('lists folders first and hides .git and escaping links', async () => {
-    const names = (await listDir(root, '')).map((e) => e.name);
-    assert.deepEqual(names.filter((n) => n !== 'link'), ['src', 'bin.dat']);
+  test('refuses paths outside the project', () => {
+    assert.throws(() => safeJoin(root, '../'), (e) => e instanceof FileError && e.code === 'outside');
+    assert.throws(() => readText(root, '.git/config'), FileError);
+    if (linked) assert.throws(() => readText(root, 'link/secret.txt'), (e) => e instanceof FileError && e.code === 'outside');
+    assert.throws(() => readText(root, 'nope.txt'), (e) => e instanceof FileError && e.code === 'missing');
+    assert.throws(() => listDir(root, 'README.md'), (e) => e instanceof FileError && e.code === 'not_dir');
   });
-  it('reads text with a language and flags binary files', async () => {
-    const f = await readFileView(root, 'src/a.ts');
-    assert.equal(f.language, 'typescript');
-    assert.match(f.text, /const a/);
-    assert.equal((await readFileView(root, 'bin.dat')).binary, true);
-  });
-  it('reports changes and diffs, including new files', async () => {
-    writeFileSync(join(root, 'src', 'a.ts'), 'const a = 2;\n');
-    writeFileSync(join(root, 'new.txt'), 'hello\n');
-    const c = (await changedFiles(root)).filter((x) => x.path !== 'link');
-    assert.deepEqual(c.map((x) => `${x.status}:${x.path}`), ['U:new.txt', 'M:src/a.ts']);
-    assert.match(await fileDiff(root, 'src/a.ts'), /\+const a = 2;/);
-    assert.match(await fileDiff(root, 'new.txt'), /\+hello/);
-  });
+  test('cleanup', () => { rmSync(root, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); });
 });

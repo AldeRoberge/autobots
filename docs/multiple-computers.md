@@ -158,3 +158,13 @@ With nvm, put the full path of that Node version in `ExecStart` instead (`which 
 ## Stopping cleanly
 
 `Ctrl+C` (or `SIGTERM`, which systemd and launchd send) finishes writing the state before exiting. Tasks that were running go back to the queue on the next start without using up an attempt, a deploy that was cut short is picked up again, and leftover worktrees are removed.
+
+## Steering linked computers from one dashboard
+
+Once computers are linked, you do not have to open each one's dashboard. On the **Tasks** tab the other computers' tasks are listed under yours, one box per computer, with the same filters. Each task has the buttons that computer would accept for it right now (Approve, Retry, Cancel, Merge). The **Computers** tab has **New task** and **Pause** / **Resume** on each other computer's card.
+
+How it works: your computer sends the request to the other one with that computer's token (`POST /api/peers/act`), and that computer does it under its own rules, so a task still can't be merged when its checks fail. It reads their tasks from `GET /api/peer/feed` every 5 seconds. An offline computer shows its last known list without buttons, and nothing is queued for later: an action sent to a computer that cannot be reached fails with a message.
+
+- Only these requests are forwarded: approve, cancel, retry, merge and priority on a task, approve everything in the inbox, pause or resume, and create a task. Everything else, such as removing computers or changing settings, stays on the computer itself.
+- The shared token now lets any linked computer control the others. Link only computers you trust, and keep them off the internet.
+- The [hosted copy](hosting.md) stays read-only. Actions are not sent through it.

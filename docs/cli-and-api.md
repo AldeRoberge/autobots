@@ -133,3 +133,10 @@ curl -X POST http://127.0.0.1:4790/api/tasks \
 `/api/chat/*` keeps project chats and streams answers from any engine or provider. See the [Chat API](chat-api.md).
 
 The dashboard uses a few more routes (git actions on the Projects tab, peers, account sign-in). They are all in `src/routes/`.
+
+### Linked computers
+
+| Method | Path | Body | What it does |
+| --- | --- | --- | --- |
+| GET | `/api/peer/feed` | | This computer's tasks (open ones and the latest finished), its project names and whether it is paused, each task with the actions it accepts. Read by linked computers. |
+| POST | `/api/peers/act` | `{ "name", "path", "body"? }` | Send an allowed request to the linked computer `name` with its token. `path` must be a task action, `/api/inbox/approve`, `/api/runner` or `/api/tasks`; anything else is `400 not_forwardable`. The other computer's answer and errors are passed through; an offline one is `502`. |
