@@ -100,8 +100,10 @@ function pkgVersion(dir: string): string | null {
   }
 }
 
+export const emptyStatus = (repo: Repo): ProjectStatus => ({ name: repo.name, branch: null, upstream: null, ahead: 0, behind: 0, changed: 0, defaultBranch: repo.defaultBranch, onDefault: false, head: null, describe: null, version: null, conflicted: 0, midway: null, lastCommitAt: null, lastCommit: null, github: null });
+
 export async function projectStatus(repo: Repo): Promise<ProjectStatus> {
-  const s: ProjectStatus = { name: repo.name, branch: null, upstream: null, ahead: 0, behind: 0, changed: 0, defaultBranch: repo.defaultBranch, onDefault: false, head: null, describe: null, version: null, conflicted: 0, midway: null, lastCommitAt: null, lastCommit: null, github: null };
+  const s = emptyStatus(repo);
   try {
     const [br, up, st, lg, hd, ds, un, mid] = await Promise.all([
       gitRaw(repo.path, ['branch', '--show-current'], 15_000),
@@ -161,12 +163,17 @@ export interface OpOptions {
   dirty?: 'stash' | 'skip';
   /** update and sync: when local commits conflict with the remote's, save them on a branch and make the branch match the remote, so a task can reapply them. */
   fix?: boolean;
+  /** update: when on another branch, first save its work, push it, merge it into the default branch and push that, then stay on the default branch. */
+  merge?: boolean;
+  /** Called with a short sentence each time the operation moves on to its next step, for the progress view. */
+  step?: (text: string) => void;
 }
 
 /** Run one operation in one clone. Never forces. A refusal is a result, not an error. */
 export async function projectOp(repo: Repo, op: GitOp, opts: OpOptions | string = {}): Promise<OpResult> {
   const o: OpOptions = typeof opts === 'string' ? { message: opts } : opts;
   const message = o.message ?? '';
+  if (op !== 'update' && op !== 'sync') o.step?.({ fetch: 'Fetching from origin', pull: 'Pulling (fast-forward only)', push: 'Pushing', commit: 'Committing all changes' }[op]);
   const res = (ok: boolean, detail: string): OpResult => ({ name: repo.name, ok, detail });
   if (op === 'commit') {
     if (!message.trim()) return res(false, 'a commit message is required');

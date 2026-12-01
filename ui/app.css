@@ -573,3 +573,12 @@ button:not(:disabled), summary, .chip, .card, .row.click, .tree li.click, [role=
 }
 .ideas-off { margin: 0 0 12px; }
 .ptabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.pjob { padding: 12px 16px; margin-bottom: 10px; }
+.pj-head { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
+.pj-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.pj-row { display: flex; gap: 10px; align-items: flex-start; }
+.pj-ico { width: 16px; height: 16px; flex: none; margin-top: 2px; display: inline-flex; }
+.pj-main { min-width: 0; flex: 1; }
+.pj-now { font-weight: 600; }
+.pj-trail { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 2px; }
+.pj-failed .pj-main { overflow-wrap: anywhere; }

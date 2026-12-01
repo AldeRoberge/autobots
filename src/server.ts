@@ -5,7 +5,7 @@ import { join, normalize, sep } from 'node:path';
 import { askAssistant, type ChatTurn } from './assistant.ts';
 import { createGoal } from './brain.ts';
 import { PROJECT_ROOT } from './config.ts';
-import { GIT_OPS, projectDetail, projectOp, projectStatus, type GitOp } from './projectstatus.ts';
+import { GIT_OPS, emptyStatus, projectDetail, projectOp, projectStatus, type GitOp } from './projectstatus.ts';
 import type { Runner } from './runner.ts';
 import { STATS_CAP, summarizeStats } from './store.ts';
 import { estimateSpend } from './usage.ts';
@@ -173,6 +173,40 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     if (!u.port && u.protocol === 'http:' && !/^http:\/\/[^/]+:\d+/i.test(a)) u.port = '4790';
     return u.origin;
   };
+  // ── project status: read git for every project a few at a time, keep the result, serve it while it is re-read ──
+  const STATUS_TTL = 20_000;
+  let statusCache: { at: number; repos: Awaited<ReturnType<typeof projectStatus>>[] } | null = null;
+  let statusJob: Promise<void> | null = null;
+  let statusAsked = 0;
+  const refreshStatus = (): Promise<void> => {
+    statusJob ??= (async () => {
+      const repos = [...r.repos];
+      const out: Awaited<ReturnType<typeof projectStatus>>[] = new Array(repos.length);
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(6, repos.length) }, async () => {
+        while (next < repos.length) {
+          const i = next++;
+          out[i] = await projectStatus(repos[i]!).catch((e) => ({ ...emptyStatus(repos[i]!), error: String((e as Error).message) }));
+        }
+      }));
+      statusCache = { at: now(), repos: out };
+    })().finally(() => void (statusJob = null));
+    return statusJob;
+  };
+  // Warm it shortly after start so the first visit to Projects is instant, then keep it fresh.
+  const statusWarm = setTimeout(() => void refreshStatus(), 8000);
+  const statusTimer = setInterval(() => (now() - statusAsked < 300_000 ? void refreshStatus() : 0), 60_000);
+
+  // ── progress of bulk git actions: the browser polls it while the (long) POST is still running ──
+  interface GitJob {
+    id: string;
+    op: GitOp;
+    startedAt: number;
+    endedAt?: number;
+    items: { name: string; state: 'queued' | 'running' | 'ok' | 'failed'; step?: string; steps: { at: number; text: string }[]; startedAt?: number; endedAt?: number; detail?: string }[];
+  }
+  const gitJobs = new Map<string, GitJob>();
+
   /** Ask another computer's autobots to do something and hand back its answer, so one dashboard can drive them all. */
   const forward = async (computer: string, path: string, body?: Record<string, unknown>): Promise<unknown> => {
     const p = peerCfg.find((x) => x.name === computer);
@@ -286,6 +320,16 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       if (path === '/api/state') return json(res, 200, view());
       if (path === '/api/summary') return json(res, 200, summary());
       const remote = url.searchParams.get('computer');
+      if (path === '/api/repos/git/progress') {
+        if (remote) {
+          const q = new URLSearchParams(url.searchParams);
+          q.delete('computer');
+          return json(res, 200, await forward(remote, `${path}?${q}`));
+        }
+        const job = gitJobs.get(url.searchParams.get('id') ?? '');
+        if (!job) throw new HttpError(404, 'no_such_job', 'no such action in progress');
+        return json(res, 200, job);
+      }
       if (remote && (path === '/api/repos/detail' || path === '/api/repos/status')) {
         const q = new URLSearchParams(url.searchParams);
         q.delete('computer');
@@ -298,8 +342,13 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         return json(res, 200, await projectDetail(repo));
       }
       if (path === '/api/repos/status') {
-        const list = await Promise.all(r.repos.map((x) => projectStatus(x)));
-        return json(res, 200, { at: now(), repos: list });
+        statusAsked = now();
+        // Answer from the cache at once; refresh behind it. ?fresh=1 waits for a new read (after an action, or Refresh).
+        if (url.searchParams.get('fresh') === '1') await refreshStatus();
+        else if (!statusCache || now() - statusCache.at > STATUS_TTL) void refreshStatus();
+        const c = statusCache ?? { at: 0, repos: [] as Awaited<ReturnType<typeof projectStatus>>[] };
+        const names = new Set(r.repos.map((x) => x.name));
+        return json(res, 200, { at: c.at, refreshing: !!statusJob, repos: c.repos.filter((x) => names.has(x.name)) });
       }
       const pm = /^\/api\/providers\/([\w-]+)\/models$/.exec(path);
       if (pm) {
@@ -475,9 +524,27 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
         const missing = names.filter((_, i) => !picked[i]);
         if (missing.length) throw new HttpError(404, 'no_project', `no project named "${missing[0]}"`);
         const results: Awaited<ReturnType<typeof projectOp>>[] = [];
-        const opts = { message, dirty: b.dirty === 'skip' ? ('skip' as const) : ('stash' as const), fix: b.fix === true };
-        for (const repo of picked as Repo[]) {
-          const out = await projectOp(repo, op, opts);
+        const jobId = typeof b.jobId === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(b.jobId) ? b.jobId : '';
+        const job: GitJob | null = jobId ? { id: jobId, op, startedAt: now(), items: (picked as Repo[]).map((x) => ({ name: x.name, state: 'queued' as const, steps: [] })) } : null;
+        if (job) {
+          gitJobs.set(jobId, job);
+          while (gitJobs.size > 20) gitJobs.delete(gitJobs.keys().next().value!);
+        }
+        const opts = { message, dirty: b.dirty === 'skip' ? ('skip' as const) : ('stash' as const), fix: b.fix === true, merge: b.merge === true };
+        for (const [i, repo] of (picked as Repo[]).entries()) {
+          const item = job?.items[i];
+          if (item) {
+            item.state = 'running';
+            item.startedAt = now();
+          }
+          const out: Awaited<ReturnType<typeof projectOp>> = await projectOp(repo, op, {
+            ...opts,
+            step: (text) => {
+              if (!item) return;
+              item.step = text;
+              item.steps.push({ at: now(), text });
+            },
+          }).catch((e) => ({ name: repo.name, ok: false, detail: `unexpected error: ${oneLine(String((e as Error).message), 200)}` }));
           // Local commits that conflicted were saved on a branch: queue a task that puts them back on top of the remote's code.
           if (out.saved) {
             const { branch, base, commits } = out.saved;
@@ -486,12 +553,19 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
               repo: repo.name,
               key: `reapply:${repo.name}:${branch}`,
               priority: 2,
-              prompt: `Reapply local work that conflicted with ${base}.\n\nThe ${commits} commit${commits === 1 ? '' : 's'} on the local branch "${branch}" were never pushed and could not be rebased onto ${base} without conflicts.${files} Look at them with read-only git (git log ${base}..${branch}, git diff ${base}...${branch}) and make the same changes on top of the current code, resolving each conflict so both sides' intent is kept. Do not delete or weaken tests. If a change is already present or no longer applies, leave it out and say so in your report.`,
+              prompt: `Land local work that conflicted with ${base}.\n\nThe ${commits} commit${commits === 1 ? '' : 's'} on the local branch "${branch}" are not on ${base} and could not be put on it without conflicts.${files} Look at them with read-only git (git log ${base}..${branch}, git diff ${base}...${branch}) and make the same changes on top of the current code, resolving each conflict so both sides' intent is kept. Do not delete or weaken tests. If a change is already present or no longer applies, leave it out and say so in your report.`,
             });
             if (t) out.detail += ` Task queued to reapply them (${t.id}).`;
           }
           results.push(out);
+          if (item) {
+            item.state = out.ok ? 'ok' : 'failed';
+            item.endedAt = now();
+            item.detail = out.detail;
+            delete item.step;
+          }
         }
+        if (job) job.endedAt = now();
         return json(res, 200, { op, results });
       }
       if (path === '/api/repos/switch') {
@@ -581,6 +655,8 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
           new Promise<void>((done) => {
             clearInterval(beat);
             clearInterval(peerTimer);
+            clearInterval(statusTimer);
+            clearTimeout(statusWarm);
             publisher?.stop();
             for (const c of clients) c.end();
             server.close(() => done());

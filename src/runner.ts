@@ -6,7 +6,7 @@ import { ciStatus, failedLog } from './ci.ts';
 import { CodeIndex } from './codeindex.ts';
 import type { Config } from './config.ts';
 import { discoverRepos, readTaskFiles } from './discover.ts';
-import { buildEngines, type Engine } from './engines.ts';
+import { buildEngines, ensureClaude, type Engine } from './engines.ts';
 import { gitRaw } from './git.ts';
 import { fixPrompt, runDeploy } from './deploy.ts';
 import { mergeDelivered, pendingDelivery } from './merge.ts';
@@ -118,6 +118,7 @@ export class Runner {
     void this.boot().catch((e) => this.log.add('err', `boot failed: ${oneLine(String((e as Error)?.message ?? e), 160)}`)).then(() => {
       this.log.add('info', `runner started on ${this.cfg.name}: ${this.repos.length} repos`);
       void this.registry.probe();
+      void ensureClaude((m) => this.log.add('info', m)).catch(() => {});
       this.startIndex();
       setInterval(() => void this.registry.probe(), 5 * MIN).unref();
       this.timer = setInterval(() => void this.tick(), this.cfg.pollMs);

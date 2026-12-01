@@ -5,7 +5,9 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitRaw } from './git.ts';
-import { tail } from './util.ts';
+import { scanDiff } from './attempt.ts';
+import { isSecretPath } from './codeindex.ts';
+import { run, tail, which } from './util.ts';
 import type { Repo } from './types.ts';
 import type { OpOptions, OpResult } from './projectstatus.ts';
 
@@ -70,13 +72,89 @@ async function saveLocal(repo: Repo, branch: string, base: string, conflicts: st
   return res(true, `${branch} now matches ${base}. ${commits === 1 ? 'The conflicting commit is' : `The ${commits} conflicting commits are`} saved on ${saved}${files}`, { conflicts, saved: { branch: saved, base, commits } });
 }
 
+/**
+ * Land the current branch on the default branch, then stay on the default branch:
+ * commit uncommitted work on the branch, push the branch, merge it into the default branch, push that.
+ * Returns null when the branch has nothing to land (clean, and already part of the default branch).
+ * Nothing is forced. A conflict aborts the merge; a refused push of the default branch is undone locally
+ * (the work stays on the pushed branch) and, on GitHub, turned into a pull request.
+ */
+async function mergeIntoDefault(repo: Repo, cur: string, base: string, dirty: boolean, o: OpOptions): Promise<OpResult | null> {
+  const res = mk(repo.name);
+  const cwd = repo.path;
+  const def = repo.defaultBranch;
+  if (!dirty && !(await count(cwd, `${base}..HEAD`))) return null;
+  const notes: string[] = [];
+
+  if (dirty) {
+    o.step?.(`Committing the work on ${cur}`);
+    await gitRaw(cwd, ['add', '-A'], 60_000);
+    const names = (await gitRaw(cwd, ['diff', '--cached', '--name-only'], 30_000)).stdout.split('\n').filter(Boolean);
+    const risky = names.find(isSecretPath);
+    const why = risky ? `${risky} looks like a secrets file` : scanDiff((await gitRaw(cwd, ['diff', '--cached', '-U0'], 60_000)).stdout);
+    if (why) {
+      await gitRaw(cwd, ['reset', '-q'], 30_000);
+      return res(false, `not saving the uncommitted work on ${cur}: ${why}. Nothing was changed`);
+    }
+    const c = await gitRaw(cwd, ['commit', '-m', `Save work in progress before updating to ${def} (autobots)`], 60_000);
+    if (c.code !== 0) return res(false, `could not commit the work on ${cur}: ${tail(c.out.trim(), 200)}`);
+    notes.push(`saved ${names.length} changed file${names.length === 1 ? '' : 's'} on ${cur}`);
+  }
+
+  // Push the branch (never forced). If it has a remote branch that moved, put ours on top first.
+  const upstream = await gitRaw(cwd, ['rev-parse', '--abbrev-ref', `${cur}@{u}`], 15_000);
+  if (upstream.code === 0) {
+    o.step?.(`Bringing ${cur} level with its remote copy`);
+    const it = await integrate(cwd, upstream.stdout.trim());
+    if (!it.ok) return res(false, `${notes.join('; ')}${notes.length ? '; ' : ''}${cur} conflicts with its remote copy${it.conflicts.length ? ` (${it.conflicts.slice(0, 3).join(', ')})` : ''}. Nothing was merged`, { conflicts: it.conflicts });
+  }
+  o.step?.(`Pushing ${cur}`);
+  const push = await gitRaw(cwd, upstream.code === 0 ? ['push'] : ['push', '-u', 'origin', cur], 180_000);
+  if (push.code !== 0) return res(false, `${notes.join('; ')}${notes.length ? '; ' : ''}could not push ${cur}: ${tail(push.out.trim(), 240)}`);
+  notes.push(`pushed ${cur}`);
+
+  // Switch to the default branch, level with the remote, and merge.
+  const local = (await gitRaw(cwd, ['rev-parse', '--verify', '-q', `refs/heads/${def}`], 15_000)).code === 0;
+  o.step?.(`Switching to ${def}`);
+  const co = local ? await gitRaw(cwd, ['checkout', def], 60_000) : await gitRaw(cwd, ['checkout', '-b', def, '--track', base], 60_000);
+  if (co.code !== 0) return res(false, `${notes.join('; ')}; could not switch to ${def}: ${tail(co.out.trim(), 200)}`);
+  o.step?.(`Bringing ${def} level with ${base}`);
+  const it = await integrate(cwd, base);
+  if (!it.ok) return res(false, `${notes.join('; ')}; on ${def}, but local ${def} has commits that conflict with ${base}${it.conflicts.length ? ` (${it.conflicts.slice(0, 3).join(', ')})` : ''}. ${cur} was not merged`, { conflicts: it.conflicts });
+  o.step?.(`Merging ${cur} into ${def}`);
+  const mg = await gitRaw(cwd, ['merge', '--no-ff', '-m', `Merge branch '${cur}' into ${def}`, cur], 180_000);
+  if (mg.code !== 0) {
+    const conflicts = await unmerged(cwd);
+    await gitRaw(cwd, ['merge', '--abort'], 60_000);
+    const commits = await count(cwd, `${base}..${cur}`);
+    const files = conflicts.length ? ` (${conflicts.slice(0, 3).join(', ')}${conflicts.length > 3 ? '…' : ''})` : '';
+    return res(false, `${notes.join('; ')}; ${cur} conflicts with ${def}${files}, so it was not merged. Now on ${def}, unchanged${o.fix ? '; a task will do the merge' : ''}`, { conflicts, ...(o.fix ? { saved: { branch: cur, base, commits } } : {}) });
+  }
+  const ahead = await count(cwd, `${base}..HEAD`);
+  o.step?.(`Pushing ${def}`);
+  const pushed = await gitRaw(cwd, ['push'], 180_000);
+  if (pushed.code !== 0) {
+    // Typically a protected branch. Undo the local merge (the work is safe on the pushed branch) and ask for a pull request.
+    await gitRaw(cwd, ['reset', '--hard', base], 60_000);
+    let pr = '';
+    if (repo.github && which('gh')) {
+      const r = await run('gh', ['pr', 'create', '--base', def, '--head', cur, '--fill'], { cwd, timeoutMs: 60_000 });
+      pr = (r.out.match(/https:\/\/\S+/) ?? [])[0] ?? '';
+    }
+    return res(false, `${notes.join('; ')}; ${def} would not accept the push (${tail(pushed.out.trim(), 120)}). ${cur} is on the remote and ${def} is unchanged${pr ? `; pull request: ${pr}` : ''}`);
+  }
+  return res(true, `${notes.join('; ')}; merged ${cur} into ${def} and pushed ${ahead} commit${ahead === 1 ? '' : 's'}. Now on ${def}.`);
+}
+
 /** Get a project onto its default branch and level with the remote. */
 export async function updateToDefault(repo: Repo, o: OpOptions): Promise<OpResult> {
   const res = mk(repo.name);
   const def = repo.defaultBranch;
   const cwd = repo.path;
+  o.step?.('Checking the clone is safe to change');
   const bad = await notReady(repo);
   if (bad) return res(false, bad);
+  o.step?.('Fetching from origin');
   const f = await gitRaw(cwd, ['fetch', '--all', '--prune'], 120_000);
   if (f.code !== 0) return res(false, `fetch failed: ${tail(f.out.trim(), 240)}`);
   const base = `origin/${def}`;
@@ -88,12 +166,27 @@ export async function updateToDefault(repo: Repo, o: OpOptions): Promise<OpResul
   // On the default branch with nothing incoming: nothing to do, and no reason to touch local changes.
   if (cur === def && !(await count(cwd, `HEAD..${base}`))) return res(true, 'already on ' + def + ' and up to date' + (dirty ? ' (uncommitted changes left as they are)' : ''));
 
+  // Not on the default branch and asked to merge: save the work, push the branch, merge it into main, push main, end on main.
+  if (o.merge && cur && cur !== def) {
+    const m = await mergeIntoDefault(repo, cur, base, dirty, o);
+    if (m) return m;
+  }
+
   let stashed = '';
   if (dirty) {
     if (o.dirty === 'skip') return res(false, 'has uncommitted changes; commit or stash them first');
     const tag = `autobots update ${new Date().toISOString().slice(0, 16)}`;
+    o.step?.('Saving uncommitted changes in a stash');
     const st = await gitRaw(cwd, ['stash', 'push', '--include-untracked', '-m', tag], 60_000);
-    if (st.code !== 0) return res(false, `could not stash the uncommitted changes: ${tail(st.out.trim(), 200)}`);
+    if (st.code !== 0) {
+      // Git can save the stash and still fail to delete an untracked file it cannot remove (on Windows, a log that a
+      // running program holds open). Then the changes are safe in the stash, but the folder is not clean: stop here.
+      const saved = (await gitRaw(cwd, ['stash', 'list', '--format=%gs'], 15_000)).stdout.includes(tag);
+      const why = tail(st.out.trim(), 200);
+      if (!saved) return res(false, `could not stash the uncommitted changes: ${why}`);
+      const hint = /failed to remove|Invalid argument|Permission denied|busy/i.test(st.out) ? ' A running program may have one of these files open; close it and try again.' : '';
+      return { ...res(false, `saved your uncommitted changes in the stash "${tag}", but could not clean up the folder, so nothing else was changed: ${why}.${hint} Get them back with git stash pop.`), stashed: tag };
+    }
     stashed = tag;
   }
   /** Put the stash back on the branch it came from. If it does not fit, keep it in the stash. */
@@ -109,6 +202,7 @@ export async function updateToDefault(repo: Repo, o: OpOptions): Promise<OpResul
   const notes: string[] = [];
   if (cur !== def) {
     const local = (await gitRaw(cwd, ['rev-parse', '--verify', '-q', `refs/heads/${def}`], 15_000)).code === 0;
+    o.step?.(`Switching to ${def}`);
     const co = local ? await gitRaw(cwd, ['checkout', def], 60_000) : await gitRaw(cwd, ['checkout', '-b', def, '--track', base], 60_000);
     if (co.code !== 0) {
       const back = stashed ? await restore() : '';
@@ -118,6 +212,7 @@ export async function updateToDefault(repo: Repo, o: OpOptions): Promise<OpResul
     notes.push(`switched from ${cur || 'a detached HEAD'}${left ? ` (its ${left} unpushed commit${left === 1 ? '' : 's'} stay on it)` : ''}`);
   }
 
+  o.step?.(`Bringing ${def} level with ${base}`);
   const it = await integrate(cwd, base);
   if (!it.ok) {
     const out = await saveLocal(repo, def, base, it.conflicts, it.out, !!o.fix);
@@ -133,10 +228,12 @@ export async function updateToDefault(repo: Repo, o: OpOptions): Promise<OpResul
 export async function syncBranch(repo: Repo, o: OpOptions): Promise<OpResult> {
   const res = mk(repo.name);
   const cwd = repo.path;
+  o.step?.('Checking the clone is safe to change');
   const bad = await notReady(repo);
   if (bad) return res(false, bad);
   const cur = (await gitRaw(cwd, ['branch', '--show-current'], 15_000)).stdout.trim();
   if (!cur) return res(false, 'detached HEAD');
+  o.step?.('Fetching from origin');
   const f = await gitRaw(cwd, ['fetch', '--all', '--prune'], 120_000);
   if (f.code !== 0) return res(false, `fetch failed: ${tail(f.out.trim(), 240)}`);
   const up = await gitRaw(cwd, ['rev-parse', '--abbrev-ref', '@{u}'], 15_000);
@@ -144,11 +241,13 @@ export async function syncBranch(repo: Repo, o: OpOptions): Promise<OpResult> {
   const base = up.stdout.trim();
   const diverged = (await count(cwd, `HEAD..${base}`)) > 0 && (await count(cwd, `${base}..HEAD`)) > 0;
   if (diverged && (await gitRaw(cwd, ['status', '--porcelain', '--untracked-files=no'], 30_000)).stdout.trim()) return res(false, 'has uncommitted changes and both sides moved; commit them first');
+  o.step?.('Bringing the branch level with its remote');
   const it = await integrate(cwd, base);
   if (!it.ok) return saveLocal(repo, cur, base, it.conflicts, it.out, !!o.fix);
   const ahead = await count(cwd, `${base}..HEAD`);
   const was = it.how === 'current' ? '' : it.how === 'rebased' ? 'rebased; ' : 'fast-forwarded; ';
   if (!ahead) return res(true, it.how === 'current' ? 'already in sync' : was + 'nothing to push');
+  o.step?.('Pushing');
   const p = await gitRaw(cwd, ['push'], 180_000);
   if (p.code !== 0) return res(false, `${was}push failed: ${tail(p.out.trim(), 240)}`);
   return res(true, `${was}pushed ${ahead} commit${ahead === 1 ? '' : 's'}`);

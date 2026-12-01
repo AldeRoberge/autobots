@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';import type { CodeIndex } from './codeindex.ts';
+import { delimiter, dirname, join, relative, resolve, sep } from 'node:path';
+import type { CodeIndex } from './codeindex.ts';
 import { PROJECT_ROOT, type Config, type McpServerConfig } from './config.ts';
 import { ProviderError, type ChatMessage } from './providers/types.ts';
 import type { Registry } from './providers/registry.ts';
@@ -109,10 +110,51 @@ export function codexArgs(cfg: Config): string[] {
   return out;
 }
 
+/** Progress of the one automatic Claude Code install per process: undefined until tried. */
+let claudeInstall: { state: 'installing' } | { state: 'failed'; why: string } | { state: 'done' } | undefined;
+
+/** Put `dir` on this process's PATH (a global install lands in a folder the running process may not have on it). */
+function addToPath(dir: string) {
+  const parts = (process.env.PATH ?? '').split(delimiter);
+  if (dir && !parts.some((p) => p.toLowerCase() === dir.toLowerCase())) process.env.PATH = [dir, ...parts].join(delimiter);
+}
+
+/**
+ * Install Claude Code (`npm install -g @anthropic-ai/claude-code`) when `claude` is not on PATH, then make it findable
+ * without a restart. Tried once per process: a failure is reported in the Engines list instead of retried in a loop.
+ */
+export async function ensureClaude(log: (msg: string) => void = () => {}): Promise<void> {
+  if (which('claude') || claudeInstall) return;
+  const npm = which('npm');
+  if (!npm) {
+    claudeInstall = { state: 'failed', why: 'npm is not on PATH, so Claude Code cannot be installed automatically' };
+    return;
+  }
+  claudeInstall = { state: 'installing' };
+  log('installing Claude Code (npm install -g @anthropic-ai/claude-code)');
+  const r = await run(npm, ['install', '-g', '@anthropic-ai/claude-code'], { timeoutMs: 10 * 60_000 });
+  // The global bin folder is the npm prefix on Windows and <prefix>/bin elsewhere.
+  const prefix = await run(npm, ['prefix', '-g'], { timeoutMs: 30_000 });
+  const p = prefix.stdout.trim().split(/\r?\n/).pop()?.trim() ?? '';
+  if (p) addToPath(process.platform === 'win32' ? p : join(p, 'bin'));
+  if (which('claude')) {
+    claudeInstall = { state: 'done' };
+    log('Claude Code installed; run `claude` once to sign in if it asks');
+  } else {
+    claudeInstall = { state: 'failed', why: `automatic install failed: ${oneLine(tail(r.out, 400), 160)}` };
+    log(`Claude Code install failed: ${oneLine(tail(r.out, 400), 160)}`);
+  }
+}
+
 function cliEngine(name: string, command: string, argv: string[] | (() => string[])): Engine {
   return {
     name,
-    unavailable: () => (which(command) ? null : `\`${command}\` is not installed or not on PATH`),
+    unavailable: () => {
+      if (which(command)) return null;
+      if (command === 'claude' && claudeInstall?.state === 'installing') return 'installing Claude Code…';
+      if (command === 'claude' && claudeInstall?.state === 'failed') return `\`claude\` is not installed or not on PATH (${claudeInstall.why})`;
+      return `\`${command}\` is not installed or not on PATH`;
+    },
     async run(ctx) {
       const exe = which(command);
       if (!exe) return { ok: false, out: `${command} not found` };

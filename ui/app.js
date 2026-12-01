@@ -677,18 +677,22 @@ function projHeadRow(ro) {
 // One row per project: branch, what is waiting to push or pull, local changes, pull requests, CI. Tick rows
 // (shift-click for a range) to fetch, pull or push them together. Pull is fast-forward only and push never
 // forces, so a bulk action cannot damage a clone; a row that cannot do it says why.
-const PS = { computer: '', fix: true, data: null, at: 0, loading: false, err: '', sel: new Set(), last: null, sort: ['name', 1], q: '', busy: '', notes: new Map(), timer: 0, open: new Set(), det: new Map() };
-async function loadStatus(force) {
-  if (hosted || S?.hosted || PS.loading || (!force && PS.data && Date.now() - PS.at < 20000)) return;
-  PS.loading = true;
+const PS = { job: null, jobTimer: 0, computer: '', fix: true, merge: true, data: null, at: 0, loading: false, err: '', sel: new Set(), last: null, sort: ['name', 1], q: '', busy: '', notes: new Map(), timer: 0, open: new Set(), det: new Map() };
+// The server answers from its cache at once and re-reads git behind it, so the table is there immediately and
+// fills in newer numbers a moment later. `force` waits for a fresh read (Refresh, or after an action).
+async function loadStatus(force, again) {
+  if (hosted || S?.hosted || PS.loading || (!force && !again && PS.data && Date.now() - PS.at < 20000)) return;
+  PS.loading = !!force || !PS.data;
   paintStatus();
   try {
     const cp = PS.computer;
-    const j = await api('/api/repos/status' + (cp ? '?computer=' + encodeURIComponent(cp) : ''));
+    const q = [force ? 'fresh=1' : '', cp ? 'computer=' + encodeURIComponent(cp) : ''].filter(Boolean).join('&');
+    const j = await api('/api/repos/status' + (q ? '?' + q : ''));
     if (cp !== PS.computer) return;
-    PS.data = j.repos;
-    PS.at = j.at;
+    if (j.at) { PS.data = j.repos; PS.at = j.at; }
     PS.err = '';
+    clearTimeout(PS.again);
+    if (j.refreshing || !j.at) PS.again = setTimeout(() => (view.name === 'projects' && !document.hidden ? loadStatus(false, true) : 0), 3000);
   } catch (e) {
     PS.err = e.message;
   } finally {
@@ -764,20 +768,69 @@ async function bulkOp(op, all) {
   if (op === 'commit') {
     message = prompt(`Commit message for ${names.length} project${names.length === 1 ? '' : 's'}.\nEverything changed in each (new files included) is staged and committed, so check the rows for files you do not want in:\n\n${names.slice(0, 12).join('\n')}`);
     if (!message?.trim()) return;
-  } else if (op !== 'fetch' && !confirm(`${verb} ${names.length} project${names.length === 1 ? '' : 's'}${PS.computer ? ` on ${PS.computer}` : ''}?${op === 'update' ? `\n\nEach one is switched to its default branch and brought level with its remote. Uncommitted changes are saved in a git stash first (never discarded).${PS.fix ? ' Local commits that conflict with the remote are saved on an autobots/saved-… branch, and a task is queued to reapply them.' : ' A conflict leaves the project untouched.'}` : ''}\n\n${names.slice(0, 12).join('\n')}${names.length > 12 ? `\n…and ${names.length - 12} more` : ''}`)) return;
+  } else if (op !== 'fetch' && !confirm(`${verb} ${names.length} project${names.length === 1 ? '' : 's'}${PS.computer ? ` on ${PS.computer}` : ''}?${op === 'update' ? `\n\n${PS.merge ? 'A project on another branch has its uncommitted work committed on that branch, the branch pushed, merged into its default branch and pushed, and then stays on the default branch. Nothing that looks like a secret is committed.' : 'Each one is switched to its default branch and brought level with its remote. Uncommitted changes are saved in a git stash first (never discarded).'}${PS.fix ? ' When something conflicts, a task is queued to do the merge.' : ' A conflict leaves the project untouched.'}` : ''}\n\n${names.slice(0, 12).join('\n')}${names.length > 12 ? `\n…and ${names.length - 12} more` : ''}`)) return;
   PS.busy = op;
+  const jobId = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+  const poll = async () => {
+    try {
+      const j = await api('/api/repos/git/progress?id=' + jobId + (PS.computer ? '&computer=' + encodeURIComponent(PS.computer) : ''));
+      if (PS.job?.id === jobId) { PS.job.data = j; paintStatus(); }
+    } catch { /* the job is not registered yet, or the computer is busy: try again */ }
+  };
+  PS.job = { id: jobId, op, verb, names, data: null, startedAt: Date.now(), done: false };
+  clearInterval(PS.jobTimer);
+  PS.jobTimer = setInterval(poll, 700);
   paintStatus();
   try {
-    const j = await api('/api/repos/git', { op, repos: names, message, fix: PS.fix, dirty: 'stash', ...(PS.computer ? { computer: PS.computer } : {}) });
+    const j = await api('/api/repos/git', { jobId, op, repos: names, message, fix: PS.fix, merge: PS.merge, dirty: 'stash', ...(PS.computer ? { computer: PS.computer } : {}) });
     let bad = 0;
     for (const r of j.results) { PS.notes.set(r.name, { ok: r.ok, text: r.detail, op }); if (!r.ok) bad++; }
     toast(`${verb}: ${j.results.length - bad} done${bad ? `, ${bad} could not (see the rows)` : ''}`, !!bad);
   } catch (e) {
     toast(e.message, true);
   } finally {
+    clearInterval(PS.jobTimer);
+    await poll();
+    if (PS.job?.id === jobId) PS.job.done = true;
     PS.busy = '';
+    paintStatus();
     await loadStatus(true);
   }
+}
+// What a bulk action is doing right now: one line per project with the step it is on, and what happened to it.
+function jobPanel() {
+  const J = PS.job;
+  if (!J) return null;
+  const items = J.data?.items || J.names.map((name) => ({ name, state: 'queued', steps: [] }));
+  const total = items.length;
+  const fin = items.filter((i) => i.state === 'ok' || i.state === 'failed');
+  const bad = items.filter((i) => i.state === 'failed').length;
+  const running = items.filter((i) => i.state === 'running');
+  const waiting = items.filter((i) => i.state === 'queued').length;
+  const end = J.data?.endedAt || Date.now();
+  const elapsed = end - J.startedAt;
+  const eta = !J.done && fin.length && waiting + running.length ? (elapsed / fin.length) * (waiting + running.length) : 0;
+  const pct = total ? Math.round(((fin.length + (running.length ? 0.5 : 0)) / total) * 100) : 0;
+  const lab = { fetch: 'Fetching', pull: 'Pulling', push: 'Pushing', commit: 'Committing', sync: 'Syncing', update: 'Updating' }[J.op] || J.op;
+  const took = (i) => (i.startedAt && i.endedAt ? fmtDur(i.endedAt - i.startedAt) : '');
+  const row = (i) => {
+    const last = i.steps.slice(-4);
+    return h('div', { class: `pj-row pj-${i.state}` },
+      h('span', { class: 'pj-ico' }, i.state === 'running' ? spinner(14, 'Working') : i.state === 'ok' ? ico('done', 's-ok', 15) : i.state === 'failed' ? ico('failed', 's-failed', 15) : ico('queued', 'muted', 15)),
+      h('div', { class: 'pj-main' },
+        h('div', null, repoTag(i.name), i.state === 'running' ? h('b', { class: 'pj-now' }, ' ', i.step || 'Starting…') : null, took(i) ? h('span', { class: 'muted sm' }, ' · ', took(i)) : null),
+        i.state === 'running' && last.length > 1 ? h('div', { class: 'pj-trail muted sm' }, last.slice(0, -1).map((x) => h('span', null, '✓ ', x.text))) : null,
+        i.state === 'ok' || i.state === 'failed' ? h('div', { class: `sm ${i.state === 'ok' ? 'muted' : 'bad'}` }, i.detail || '') : null));
+  };
+  const shown = [...running, ...items.filter((i) => i.state === 'failed'), ...items.filter((i) => i.state === 'ok').reverse().slice(0, J.done ? 200 : 6)];
+  const hiddenOk = items.filter((i) => i.state === 'ok').length - shown.filter((i) => i.state === 'ok').length;
+  return h('div', { class: 'box pjob', role: 'status', 'aria-live': 'polite' },
+    h('div', { class: 'pj-head' },
+      J.done ? ico(bad ? 'failed' : 'done', bad ? 's-failed' : 's-ok', 18) : spinner(16, 'Working'),
+      h('b', { class: 'grow' }, J.done ? `${lab} finished` : `${lab} ${J.names.length} project${J.names.length === 1 ? '' : 's'}${PS.computer ? ' on ' + PS.computer : ''}`, h('span', { class: 'muted sm', style: 'font-weight:400' }, ` · ${fin.length} of ${total} done${bad ? `, ${bad} could not` : ''} · ${fmtDur(elapsed)}${eta ? `, about ${fmtDur(eta)} left` : ''}`)),
+      J.done ? h('button', { type: 'button', class: 'btn sm', onclick: () => { PS.job = null; paintStatus(); } }, 'Close') : null),
+    h('div', { class: 'bar' }, h('i', { style: `width:${J.done ? 100 : pct}%${bad ? ';background:var(--attn)' : ''}` })),
+    h('div', { class: 'pj-list' }, shown.map(row), hiddenOk > 0 ? h('div', { class: 'muted sm' }, `…and ${hiddenOk} more finished`) : null, waiting ? h('div', { class: 'muted sm' }, `${waiting} waiting: ${items.filter((i) => i.state === 'queued').slice(0, 5).map((i) => i.name).join(', ')}${waiting > 5 ? '…' : ''}`) : null));
 }
 let statusBox = null;
 function paintStatus() {
@@ -813,7 +866,8 @@ function paintStatus() {
     if (!note && !x.error) return det ? [tr, det] : tr;
     return [tr, det, h('tr', { class: 'p-note' }, h('td'), h('td', { colspan: PS_HEAD.length }, x.error ? h('span', { class: 'bad' }, x.error) : h('span', { class: note.ok ? 'ok' : 'bad' }, `${{ fetch: 'Fetch', pull: 'Pull', push: 'Push', commit: 'Commit', sync: 'Sync', update: 'Update' }[note.op]}: ${note.text}`)))];
   });
-  statusBox.replaceChildren(
+  const kids = (...k) => statusBox.replaceChildren(...k.filter(Boolean)); // a null child would be written as the text "null"
+  kids(
     h('div', { class: 'ptools' },
       h('input', { type: 'search', class: 'ptq', placeholder: 'Filter: name, branch, or dirty / behind / ahead / failing', 'aria-label': 'Filter projects', value: PS.q, oninput: (e) => { PS.q = e.target.value; const pos = e.target.selectionStart; paintStatus(); const el = $('.ptq'); el?.focus(); el?.setSelectionRange(pos, pos); } }),
       h('span', { class: 'grow muted sm' }, n ? `${n} selected` : PS.data ? `${rows.length} of ${PS.data.length} projects` : ''),
@@ -824,8 +878,10 @@ function paintStatus() {
       opBtn('push', 'Push', 'Push each selected project’s unpushed commits. Never forces.'),
       opBtn('update', 'Update to main', 'Switch each selected project to its default branch and bring it level with the remote. Uncommitted changes go into a stash.'),
       h('button', { type: 'button', class: 'btn sm primary', disabled: !PS.data || !!PS.busy, title: 'Switch every project shown to its default branch and bring it level with its remote', onclick: () => bulkOp('update', true) }, PS.busy === 'update' ? 'Working…' : 'Update all'),
+      h('label', { class: 'sm muted', style: 'display:inline-flex;gap:4px;align-items:center', title: 'A project on another branch: commit its work, push the branch, merge it into the default branch, push that, then stay on the default branch. Off: just stash the changes and switch.' }, h('input', { type: 'checkbox', checked: PS.merge, onchange: (e) => (PS.merge = e.target.checked) }), 'merge branches'),
       h('label', { class: 'sm muted', style: 'display:inline-flex;gap:4px;align-items:center', title: 'When local commits conflict with the remote, save them on a branch and queue a task to reapply them' }, h('input', { type: 'checkbox', checked: PS.fix, onchange: (e) => (PS.fix = e.target.checked) }), 'fix conflicts'),
       h('button', { type: 'button', class: 'btn sm', disabled: PS.loading, title: 'Read git and GitHub again', onclick: () => loadStatus(true) }, PS.loading ? 'Refreshing…' : 'Refresh')),
+    jobPanel(),
     (S.computers || []).length > 1 ? h('div', { class: 'ptabs', role: 'tablist', 'aria-label': 'Computer' }, S.computers.map((c) => { const key = c.self ? '' : c.name; return h('button', { type: 'button', role: 'tab', class: `btn sm${PS.computer === key ? ' primary' : ''}`, 'aria-selected': String(PS.computer === key), disabled: !c.online, title: c.online ? `Show the projects on ${c.name}` : `${c.name} is offline`, onclick: () => { PS.computer = key; PS.data = null; PS.sel.clear(); PS.notes.clear(); PS.open.clear(); PS.det.clear(); PS.err = ''; paintStatus(); loadStatus(true); } }, c.name, c.self ? ' (this one)' : ''); })) : null,
     PS.err ? h('p', { class: 'bad sm' }, `Could not read project status${PS.computer ? ' on ' + PS.computer : ''}: ${PS.err}`) : null,
     PS.data ? h('div', { class: 'box ptable-wrap' }, h('table', { class: 'ptable' }, h('thead', null, h('tr', null, h('th', { class: 'p-chk' }, all), th)), h('tbody', null, body)), rows.length ? null : h('div', { class: 'empty' }, 'No project matches.')) : h('div', { class: 'box' }, h('div', { class: 'empty' }, 'Reading your projects…')),

@@ -192,3 +192,74 @@ describe('sync', () => {
     assert.equal(txt(join(other, 'a.txt')), 'remote change\n');
   });
 });
+
+describe('update with merge: land the branch, then end on main', () => {
+  it('commits the work, pushes the branch, merges it into main, pushes main and stays on main', async () => {
+    const { repo, mine, other } = fixture();
+    git(mine, 'checkout', '-b', 'feature');
+    writeFileSync(join(mine, 'f.txt'), 'feature\n');
+    git(mine, 'add', '-A');
+    git(mine, 'commit', '-m', 'feature work');
+    writeFileSync(join(mine, 'wip.txt'), 'uncommitted\n');
+    const r = await projectOp(repo, 'update', { merge: true });
+    assert.equal(r.ok, true, r.detail);
+    assert.equal(git(mine, 'branch', '--show-current'), 'main');
+    assert.equal(git(mine, 'status', '--porcelain'), '');
+    assert.equal(git(mine, 'rev-parse', 'HEAD'), git(mine, 'rev-parse', 'origin/main'));
+    git(other, 'pull', '--ff-only');
+    assert.equal(txt(join(other, 'f.txt')), 'feature\n');
+    assert.equal(txt(join(other, 'wip.txt')), 'uncommitted\n');
+    assert.match(git(other, 'branch', '-r'), /origin\/feature/);
+  });
+
+  it('just switches when the branch has nothing to land', async () => {
+    const { repo, mine } = fixture();
+    git(mine, 'checkout', '-b', 'empty');
+    const r = await projectOp(repo, 'update', { merge: true });
+    assert.equal(r.ok, true, r.detail);
+    assert.equal(git(mine, 'branch', '--show-current'), 'main');
+  });
+
+  it('refuses to commit a secrets file, and changes nothing', async () => {
+    const { repo, mine } = fixture();
+    git(mine, 'checkout', '-b', 'feature');
+    writeFileSync(join(mine, '.env'), 'TOKEN=abc\n');
+    const r = await projectOp(repo, 'update', { merge: true });
+    assert.equal(r.ok, false);
+    assert.match(r.detail, /secrets file/);
+    assert.equal(git(mine, 'branch', '--show-current'), 'feature');
+    assert.equal(git(mine, 'status', '--porcelain'), '?? .env');
+  });
+
+  it('on a conflict ends on an unchanged main, with the branch pushed, and offers a task', async () => {
+    const { repo, mine, pushFromOther } = fixture();
+    git(mine, 'checkout', '-b', 'feature');
+    writeFileSync(join(mine, 'a.txt'), 'feature edit\n');
+    git(mine, 'commit', '-am', 'edit a');
+    pushFromOther('a.txt', 'main edit\n', 'edit a on main');
+    const r = await projectOp(repo, 'update', { merge: true, fix: true });
+    assert.equal(r.ok, false);
+    assert.deepEqual(r.conflicts, ['a.txt']);
+    assert.equal(r.saved?.branch, 'feature');
+    assert.equal(git(mine, 'branch', '--show-current'), 'main');
+    assert.equal(git(mine, 'status', '--porcelain'), '');
+    assert.equal(git(mine, 'rev-parse', 'HEAD'), git(mine, 'rev-parse', 'origin/main'));
+    assert.match(git(mine, 'branch', '-r'), /origin\/feature/);
+  });
+
+  it('when main refuses the push, undoes the local merge and keeps the branch on the remote', async () => {
+    const { repo, mine } = fixture();
+    const hook = join(mine, '..', 'remote.git', 'hooks', 'pre-receive');
+    writeFileSync(hook, '#!/bin/sh\nwhile read old new ref; do [ "$ref" = "refs/heads/main" ] && { echo "protected branch" >&2; exit 1; }; done\nexit 0\n', { mode: 0o755 });
+    git(mine, 'checkout', '-b', 'feature');
+    writeFileSync(join(mine, 'f.txt'), 'feature\n');
+    git(mine, 'add', '-A');
+    git(mine, 'commit', '-m', 'feature work');
+    const r = await projectOp(repo, 'update', { merge: true });
+    assert.equal(r.ok, false);
+    assert.match(r.detail, /would not accept/);
+    assert.equal(git(mine, 'branch', '--show-current'), 'main');
+    assert.equal(git(mine, 'rev-parse', 'HEAD'), git(mine, 'rev-parse', 'origin/main'));
+    assert.match(git(mine, 'branch', '-r'), /origin\/feature/);
+  });
+});

@@ -185,13 +185,17 @@ describe('autobots server', () => {
 
   describe('project status table', () => {
     it('reports branch and local state for each project', async () => {
-      const r = await fetch(h.url + '/api/repos/status');
+      const r = await fetch(h.url + '/api/repos/status?fresh=1');
       assert.equal(r.status, 200);
       const s = (await r.json()) as Json;
       const demo = s.repos.find((x: Json) => x.name === 'demo');
       assert.ok(demo, 'demo is listed');
       assert.equal(typeof demo.branch, 'string');
       assert.equal(typeof demo.changed, 'number');
+      // After that, the same answer comes from the cache without waiting.
+      const c = (await (await fetch(h.url + '/api/repos/status')).json()) as Json;
+      assert.equal(c.at, s.at);
+      assert.ok(c.repos.some((x: Json) => x.name === 'demo'));
     });
 
     it('refuses a bad operation, an empty list and an unknown project', async () => {
@@ -205,6 +209,18 @@ describe('autobots server', () => {
       const d = (await (await fetch(h.url + '/api/repos/detail?name=demo')).json()) as Json;
       assert.ok(Array.isArray(d.files) && Array.isArray(d.recent));
       assert.equal((await fetch(h.url + '/api/repos/detail?name=nope')).status, 404);
+    });
+
+    it('records progress of a bulk action under its job id', async () => {
+      assert.equal((await fetch(h.url + '/api/repos/git/progress?id=nope')).status, 404);
+      const r = await post(h.url, '/api/repos/git', { op: 'update', repos: ['demo'], jobId: 'job-1' });
+      assert.equal(r.status, 200);
+      const p = (await (await fetch(h.url + '/api/repos/git/progress?id=job-1')).json()) as Json;
+      assert.equal(p.op, 'update', JSON.stringify(p));
+      assert.equal(typeof p.endedAt, 'number');
+      assert.equal(p.items[0].name, 'demo');
+      assert.equal(p.items[0].state, 'failed');
+      assert.equal(p.items[0].detail, 'no remote');
     });
 
     it('says why a project without a remote cannot pull', async () => {
