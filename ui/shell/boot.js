@@ -3,7 +3,7 @@
 import { setReopenStream, showConnHelp } from '../dialogs/connection.js';
 import { newTask } from '../dialogs/new-task.js';
 import { api, hosted } from '../lib/api.js';
-import { act } from '../lib/dialog.js';
+import { act, toast } from '../lib/dialog.js';
 import { $, h } from '../lib/dom.js';
 import { fmtKB } from '../lib/format.js';
 import { spinner } from '../lib/progress.js';
@@ -124,6 +124,20 @@ export function boot() {
     if (e.key === 'g') { location.hash = '#home'; setTimeout(() => $('#goal')?.focus(), 0); e.preventDefault(); }
   });
   const apply = (s) => { setS(s); watchTasks(s.tasks); render(); };
+  const refresh = /** @type {HTMLButtonElement} */ ($('#refresh'));
+  refresh.onclick = async () => {
+    refresh.disabled = true;
+    try {
+      const previous = S;
+      const state = await api('/api/state');
+      // Preserve any live update that arrived while the request was in flight.
+      if (S === previous) apply(state);
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      refresh.disabled = false;
+    }
+  };
   const loader = bootLoader();
   $('#cmd').hidden = true; // render() shows it again, for the pages that have it, once the state is in
   $('#view').replaceChildren(loader.el);
@@ -134,6 +148,7 @@ export function boot() {
     if ($('#view') && !S) $('#view').replaceChildren(h('div', { class: 'box' }, h('div', { class: 'empty err' }, `Could not load the runner state (${e.message}). Retrying as the connection comes back… `, h('button', { class: 'btn sm', type: 'button', onclick: showConnHelp }, 'Why? How to fix'))));
   };
   const listen = () => {
+    refresh.disabled = !$('#view');
     // The hosted copy has no live stream: it reloads the last pushed state every 30 s instead.
     if (hosted) {
       setLive(!!S);
