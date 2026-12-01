@@ -4,14 +4,45 @@
   "private": true,
   "type": "module",
   "description": "A 24/7 runner that turns tasks into verified, delivered code changes across all your repos.",
-  "engines": { "node": ">=22.18" },
-  "bin": { "autobots": "src/cli.ts" },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AldeRoberge/autobots.git"
+  },
+  "homepage": "https://github.com/AldeRoberge/autobots#readme",
+  "bugs": {
+    "url": "https://github.com/AldeRoberge/autobots/issues"
+  },
+  "author": "Alexandre D. Roberge",
+  "keywords": [
+    "ai",
+    "coding-agents",
+    "automation",
+    "claude-code",
+    "codex",
+    "self-hosted"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "bin": {
+    "autobots": "src/cli.ts"
+  },
   "scripts": {
+    "start": "node src/cli.ts start",
+    "prestart": "node scripts/check-node.mjs",
     "up": "node src/cli.ts up",
+    "preup": "node scripts/check-node.mjs",
     "dev": "node --watch src/cli.ts up",
     "doctor": "node src/cli.ts doctor",
+    "onboard": "node src/cli.ts onboard",
+    "preonboard": "node scripts/check-node.mjs",
+    "signin": "node src/cli.ts signin",
     "test": "node --test \"test/*.test.ts\"",
-    "typecheck": "tsc -p ."
+    "typecheck": "tsc -p . && tsc -p tsconfig.ui.json",
+    "lint": "node scripts/lint.mjs",
+    "check": "npm run lint && npm run typecheck && npm test",
+    "setup": "node scripts/setup.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

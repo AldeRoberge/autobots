@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "autobots",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["src/cli.ts", "up"],
+      "port": 4790
+    }
+  ]
+}

@@ -5,7 +5,7 @@ import type { Engine } from './engines.ts';
 import { capture } from './evidence.ts';
 import { git, gitRaw } from './git.ts';
 import type { Attempt, Deliver, Outcome, Repo, Task } from './types.ts';
-import { run, tail, which } from './util.ts';
+import { oneLine, run, tail, which } from './util.ts';
 import { depsChanged, detectChecks, install, linkModules, unlinkModules, usesNode, verifyChange } from './verify.ts';
 
 export interface AttemptCtx {
@@ -27,6 +27,8 @@ export interface AttemptCtx {
 export type AttemptResult = Pick<Attempt, 'reason' | 'detail' | 'branch' | 'commit' | 'verified' | 'delivered' | 'prUrl' | 'files' | 'failedCheck' | 'preexisting' | 'flaky' | 'known'> & {
   outcome: Outcome;
   limitUntil?: number;
+  /** The engine's CLI is signed out: it is paused until you sign in, which never counts against the task. */
+  loginNeeded?: boolean;
   /** Our own plumbing failed (git, disk): do not blame the engine. */
   infra?: boolean;
 };
@@ -148,7 +150,9 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
     const er = await c.engine.run({ cwd: wt, repo: repo.name, prompt: c.prompt, timeoutMs: cfg.engineTimeoutMs, signal, onData: log });
     const s1 = stopped();
     if (s1) return s1;
-    if (er.limitUntil) return { outcome: 'engine-error', reason: `${c.engine.name} is at its limit`, detail: tail(er.out, 1500), limitUntil: er.limitUntil };
+    // An API engine pauses on any provider failure (timeout, 413, bad model...), not only real limits: name the actual cause.
+    const cause = /^all providers failed: (.+)/s.exec(er.out)?.[1];
+    if (er.limitUntil) return { outcome: 'engine-error', reason: er.loginNeeded ? `${c.engine.name} is not signed in${c.engine.command ? ` (run \`${c.engine.command}\` once in a terminal and sign in)` : ''}` : cause ? `${c.engine.name} could not answer: ${oneLine(cause, 160)}` : `${c.engine.name} is at its limit`, detail: tail(er.out, 1500), limitUntil: er.limitUntil, ...(er.loginNeeded ? { loginNeeded: true } : {}) };
     if (!er.ok) return { outcome: 'engine-error', reason: er.timedOut ? `${c.engine.name} timed out` : `${c.engine.name} failed`, detail: tail(er.out, 2500) };
 
     c.phase('checking the change');
@@ -235,8 +239,9 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
       mode = 'branch';
       why = 'no origin remote, so it stays on a local branch';
     } else if (mode === 'merge' && verified !== true) {
-      mode = repo.github && which('gh') ? 'pr' : 'branch';
-      why = known.length ? knownWhy() : 'the repo has no checks, so it was not merged straight to main';
+      // Merging is the last step and needs checks that passed. Anything less waits on a branch for you.
+      mode = 'branch';
+      why = known.length ? knownWhy() : `the repo has no checks, so it was not merged to ${repo.defaultBranch}`;
     } else if (known.length) {
       why = `checks already fail on ${repo.defaultBranch} without this change (${known.join('; ')}); the change adds no new failures`;
     }
@@ -254,11 +259,10 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
       return { outcome: 'delivered', reason: r.code === 0 ? `opened a pull request. ${why}`.trim() : `pushed ${branch}, but gh pr create failed`, branch, commit, files, verified, delivered: 'pr', ...(r.code === 0 ? { prUrl: url } : { detail: tail(r.out, 800) }) };
     };
 
-    const keepOnBranch = async (): Promise<AttemptResult> => {
+    const keepOnBranch = async (detail?: string): Promise<AttemptResult> => {
       keepBranch = true;
-      return { outcome: 'delivered', reason: `kept on branch ${branch}: ${why.trim() || 'delivery is set to branch'}`, branch, commit: await git(wt, ['rev-parse', 'HEAD']), files, verified, delivered: 'branch' };
+      return { outcome: 'delivered', reason: `kept on branch ${branch}: ${why.trim() || 'delivery is set to branch'}`, branch, commit: await git(wt, ['rev-parse', 'HEAD']), files, verified, delivered: 'branch', ...(detail ? { detail } : {}) };
     };
-    const openPrOrBranch = () => (repo.github && which('gh') ? openPr() : keepOnBranch());
 
     if (mode === 'branch') return withNotes(await keepOnBranch());
     if (mode === 'pr') return withNotes(await c.lock(async () => stopped() ?? openPr()));
@@ -267,33 +271,47 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
       const early = stopped();
       if (early) return early;
       c.phase('merging to ' + repo.defaultBranch);
+      // Merging is the last step. Every way it can fall short keeps the change on its branch instead, at the commit
+      // that passed the checks, and the push to the default branch is never forced.
+      const passed = await git(wt, ['rev-parse', 'HEAD']);
+      const keep = async (reason: string, detail?: string, v = verified): Promise<AttemptResult> => {
+        await gitRaw(wt, ['reset', '-q', '--hard', passed]);
+        why = reason + flakyNote();
+        return { ...(await keepOnBranch(detail)), verified: v };
+      };
       for (let i = 0; i < 4; i++) {
-        await git(repo.path, ['fetch', 'origin', repo.defaultBranch]);
+        const fetched = await gitRaw(repo.path, ['fetch', 'origin', repo.defaultBranch]);
+        if (/couldn't find remote ref|could not find remote ref/i.test(fetched.out) || (await gitRaw(wt, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${repo.defaultBranch}`])).code !== 0) {
+          return keep(`origin has no ${repo.defaultBranch} branch to merge into`);
+        }
         const rb = await gitRaw(wt, ['rebase', `origin/${repo.defaultBranch}`]);
         if (rb.code !== 0) {
           await gitRaw(wt, ['rebase', '--abort']);
-          return { outcome: 'conflict', reason: `conflicts with newer work on ${repo.defaultBranch}; retrying from the latest`, detail: tail(rb.out, 1200), files, verified };
+          return keep(`it conflicts with newer work on ${repo.defaultBranch}, so it was not merged`, tail(rb.out, 1200));
         }
         const newBase = await git(wt, ['rev-parse', `origin/${repo.defaultBranch}`]);
         if (newBase !== baseSha) {
           baseSha = newBase;
           const f = await verifyTree();
-          if (f) return asFailure(f, `checks failed after rebasing onto newer ${repo.defaultBranch}`);
-          if (known.length) {
-            why = knownWhy() + flakyNote();
-            return { ...(await openPrOrBranch()), verified: false };
-          }
+          const s3 = stopped();
+          if (s3) return s3;
+          if (f) return keep(`the checks failed on top of newer ${repo.defaultBranch}, so it was not merged`, f.detail);
+          if (known.length) return keep(knownWhy(), undefined, false);
         }
         const late = stopped();
         if (late) return late;
         const push = await gitRaw(wt, ['push', '--no-verify', 'origin', `HEAD:${repo.defaultBranch}`]);
-        if (push.code === 0) return { outcome: 'delivered', reason: `merged to ${repo.defaultBranch}.${flakyNote()}`.replace(/\.$/, ''), commit: await git(wt, ['rev-parse', 'HEAD']), files, verified, delivered: 'merge' };
+        if (push.code === 0) return { outcome: 'delivered', reason: `merged to ${repo.defaultBranch} after the checks passed.${flakyNote()}`.replace(/\.$/, ''), commit: await git(wt, ['rev-parse', 'HEAD']), files, verified, delivered: 'merge' };
         if (/protected|GH006|GH013|rule violations|not allowed/i.test(push.out)) {
-          why = `${repo.defaultBranch} is protected`;
-          return openPr();
+          if (repo.github && which('gh')) {
+            why = `${repo.defaultBranch} is protected`;
+            return openPr();
+          }
+          return keep(`${repo.defaultBranch} is protected`, tail(push.out, 1200));
         }
+        // Anything else (the default branch moved meanwhile, a network error) tries again from the newest default branch.
       }
-      return { outcome: 'conflict', reason: `${repo.defaultBranch} kept moving while pushing; retrying`, files, verified };
+      return keep(`could not push to ${repo.defaultBranch} after 4 tries`);
     }));
   } catch (e) {
     return stopped() ?? { outcome: 'engine-error', infra: true, reason: 'unexpected error while preparing or delivering', detail: tail(String((e as Error).message ?? e), 1500) };

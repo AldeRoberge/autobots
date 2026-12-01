@@ -62,6 +62,7 @@ export type ErrorKind =
   | 'network'
   | 'server' // 5xx
   | 'bad_request' // 400/404/422: our request or model id is wrong
+  | 'context' // the conversation is bigger than this model's context window (or per-request token cap): shrink it, the provider is fine
   | 'aborted'
   | 'unknown';
 
@@ -101,6 +102,8 @@ export class ProviderError extends Error {
         return 10 * 60_000;
       case 'bad_request':
         return 30 * 60_000;
+      case 'context':
+        return 0; // the request was too big, not the provider: never leave it alone for that
       default:
         return 2 * 60_000;
     }

@@ -1,15 +1,16 @@
-// Pushes a read-only copy of the dashboard state to the hosted Worker (worker/, alderoberge.com/autobots), the same
-// way management's agent pushes its snapshot. Off unless publish.url and publish.token are set. Never throws: a failed
+// Pushes a read-only copy of the dashboard state to the hosted Worker (worker/, https://<your-domain>/autobots).
+// Off unless publish.url and publish.token are set. Never throws: a failed
 // push is logged once per kind of error and retried on the next change or heartbeat.
 import type { PublishConfig } from './config.ts';
 
 /** Push at least this often even when nothing changed, so the hosted page can tell a quiet runner from a stopped one. */
 export const HEARTBEAT_MS = 5 * 60_000;
 
-/** What the hosted copy must not show: other computers' addresses on this network. */
-export function sanitize<T extends { computers?: unknown }>(state: T): T {
-  const computers = Array.isArray(state.computers) ? state.computers.map((c: Record<string, unknown>) => ({ ...c, url: undefined })) : state.computers;
-  return { ...state, computers };
+/** What the hosted copy must not show: other computers' addresses on this network, and the email addresses of your AI accounts. */
+export function sanitize<T extends { computers?: unknown; accounts?: unknown }>(state: T): T {
+  const computers = Array.isArray(state.computers) ? state.computers.map((c: Record<string, unknown>) => ({ ...c, url: undefined, feed: undefined })) : state.computers;
+  const accounts = Array.isArray(state.accounts) ? state.accounts.map((a: Record<string, unknown>) => ({ ...a, label: typeof a.label === 'string' && a.label.includes('@') ? String(a.provider ?? 'account') : a.label })) : state.accounts;
+  return { ...state, computers, ...(accounts ? { accounts } : {}) };
 }
 
 export interface Publisher {

@@ -185,7 +185,7 @@ Ok 'Node.js' $nodeVersion
 if ($null -eq (Get-Command git -ErrorAction SilentlyContinue)) { Stop-Run 'git was not found on PATH. autobots needs it to create worktrees.' 'Install Git for Windows, then run run.bat again.' }
 Ok 'git' ((((& git --version) | Out-String).Trim()) -replace '^git version\s*', '')
 
-foreach ($tool in @(@{ Name = 'claude'; Note = 'engine: runs tasks with Claude Code' }, @{ Name = 'codex'; Note = 'engine: runs tasks with Codex' }, @{ Name = 'gh'; Note = 'opens pull requests when a branch cannot be merged' })) {
+foreach ($tool in @(@{ Name = 'claude'; Note = 'engine: runs tasks with Claude Code' }, @{ Name = 'codex'; Note = 'engine: runs tasks with Codex' }, @{ Name = 'agy'; Note = 'engine: runs tasks with Antigravity skipped until installed' }, @{ Name = 'gh'; Note = 'opens pull requests when a branch cannot be merged' })) {
   if ($null -ne (Get-Command $tool.Name -ErrorAction SilentlyContinue)) { Ok $tool.Name $tool.Note }
   else { Skip $tool.Name ('not installed; ' + $tool.Note) }
 }
@@ -264,12 +264,16 @@ if ($Command -eq 'check') {
   exit 0
 }
 
-# The read-only copy at alderoberge.com/autobots: redeploy it when worker\ or ui\ changed since the last deploy.
-# Never blocks the start. Off with AUTOBOTS_SKIP_DEPLOY=1 (environment or .env).
-Step 'Hosted dashboard (alderoberge.com/autobots)'
+# The optional read-only copy on your own domain (docs/hosting.md): redeploy it when worker\ or ui\ changed since the
+# last deploy. Off unless a site URL is set (AUTOBOTS_SITE_URL, or publish.url after a first deploy). Never blocks the
+# start. Off with AUTOBOTS_SKIP_DEPLOY=1 (environment or .env).
 . (Join-Path $PSScriptRoot 'lib\worker-fingerprint.ps1')
+. (Join-Path $PSScriptRoot 'lib\site-url.ps1')
+$siteUrl = Get-AutobotsSiteUrl $repoRoot
 $skipDeploy = $env:AUTOBOTS_SKIP_DEPLOY
 if (-not $skipDeploy) { $skipDeploy = Get-DotEnv 'AUTOBOTS_SKIP_DEPLOY' }
+if (-not $siteUrl) { $skipDeploy = '1' }
+Step 'Hosted dashboard (optional)'
 $deployState = Join-Path $repoRoot 'data\worker-deploy.json'
 $lastFp = ''
 if (Test-Path -LiteralPath $deployState) {
@@ -279,13 +283,41 @@ if (Test-Path -LiteralPath $deployState) {
     if ($ds.complete -ne $false) { $lastFp = [string]$ds.fingerprint }
   } catch { }
 }
-if ($skipDeploy -eq '1') { Skip 'deploy' 'AUTOBOTS_SKIP_DEPLOY=1' }
+if (-not $siteUrl) { Skip 'deploy' 'off (set AUTOBOTS_SITE_URL to turn it on)' }
+elseif ($skipDeploy -eq '1') { Skip 'deploy' 'AUTOBOTS_SKIP_DEPLOY=1' }
 elseif ((Get-WorkerFingerprint $repoRoot) -eq $lastFp) { Ok 'up to date' }
 else {
   Write-Host '         deploying (worker or ui changed)...' -ForegroundColor DarkGray
   & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'deploy-worker.ps1') -Auto
-  if ($LASTEXITCODE -eq 0) { Ok 'deployed' 'https://alderoberge.com/autobots' }
+  if ($LASTEXITCODE -eq 0) { Ok 'deployed' $siteUrl }
   else { Warn 'not deployed' 'starting autobots anyway; the reason is above' }
+}
+
+# Sign-in on the hosted page needs a Google client that only you can create. Offer the guided setup instead of a
+# warning. No answer within 20 seconds means "not now", so an unattended start never waits.
+$signinPending = $false
+if ($skipDeploy -ne '1' -and (Test-Path -LiteralPath $deployState)) {
+  try { $signinPending = (([IO.File]::ReadAllText($deployState) | ConvertFrom-Json).complete -eq $false) } catch { }
+}
+if ($signinPending -and [Environment]::UserInteractive -and $Host.Name -eq 'ConsoleHost') {
+  Write-Host ''
+  Write-Host "  Sign-in for $siteUrl is not set up yet, so the page cannot let you in." -ForegroundColor Yellow
+  Write-Host '  Set it up now? It takes about 2 minutes in your browser. [Y/n] ' -NoNewline
+  $answer = $null
+  $clock1 = [Diagnostics.Stopwatch]::StartNew()
+  while ($null -eq $answer -and $clock1.Elapsed.TotalSeconds -lt 20) {
+    try { if ([Console]::KeyAvailable) { $answer = [Console]::ReadKey($true).KeyChar } } catch { $answer = 'n' }
+    Start-Sleep -Milliseconds 100
+  }
+  Write-Host ''
+  if ($null -eq $answer -or "$answer" -match '^[yY\r\n ]$') {
+    if ($null -eq $answer) { Skip 'sign-in setup' 'no answer; run.bat asks again next time' }
+    else {
+      & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'deploy-worker.ps1') -Guide
+      if ($LASTEXITCODE -eq 0) { Ok 'sign-in set up' "open $siteUrl" }
+      else { Warn 'sign-in not set up' 'the reason is above' }
+    }
+  } else { Skip 'sign-in setup' 'run.bat asks again next time' }
 }
 
 Step 'Starting autobots'

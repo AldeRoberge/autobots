@@ -171,6 +171,66 @@ export function createGoal(r: Runner, text: string): Goal {
   return goal;
 }
 
+// ───────────────────────── chat box: one project, with questions back ─────────────────────────
+
+export interface IntakeAnswer {
+  q: string;
+  a: string;
+}
+export type IntakeResult = { questions: string[] } | { id: string; title: string; asked: boolean };
+interface Intake {
+  ready: boolean | string;
+  questions?: unknown;
+  title?: string;
+  prompt?: string;
+}
+
+/**
+ * Queue work for ONE project from a sentence. The model reads the project first and, when the request leaves something
+ * only the owner can decide, asks up to three short questions instead of guessing (once: after answers, or with `skip`,
+ * the task is queued). When no model can answer, the request is queued as written, so the box never blocks work.
+ */
+export async function intakeTask(r: Runner, o: { repo: string; text: string; answers?: IntakeAnswer[]; skip?: boolean }, signal: AbortSignal): Promise<IntakeResult> {
+  if (!o.text.trim() || !r.repos.some((x) => x.name === o.repo) || o.skip || r.registry.unavailable()) return intakeIn(r, o, signal);
+  return r.ops.run({ kind: 'plan', title: `Prepare a new task: "${oneLine(o.text, 60)}"`, project: o.repo, step: 'reading the project and asking a model', root: true }, () => intakeIn(r, o, signal));
+}
+
+async function intakeIn(r: Runner, o: { repo: string; text: string; answers?: IntakeAnswer[]; skip?: boolean }, signal: AbortSignal): Promise<IntakeResult> {
+  const text = o.text.trim();
+  if (!text) throw new Error('say what you want done');
+  const repo = r.repos.find((x) => x.name === o.repo);
+  if (!repo) throw new Error(`unknown project "${o.repo}"`);
+  const answers = (o.answers ?? []).filter((x) => x.a?.trim()).map((x) => ({ q: oneLine(String(x.q), 200), a: oneLine(String(x.a), 600) }));
+  const asked = answers.length > 0;
+  const qa = answers.map((x) => `Q: ${x.q}\nA: ${x.a}`).join('\n');
+  const queue = (title: string, prompt: string): IntakeResult => {
+    const t = r.add({ repo: repo.name, prompt: `${title}\n\n${prompt}`, priority: 2, source: 'manual' });
+    if (!t) throw new Error('that task already exists');
+    return { id: t.id, title: t.title, asked };
+  };
+  const asWritten = () => queue(oneLine(text.split('\n')[0]!, 90), `${text}${qa ? `\n\nThe owner's answers to follow-up questions:\n${qa}` : ''}`);
+  if (o.skip || r.registry.unavailable()) return asWritten();
+  try {
+    const { value: p } = await askJson(
+      r,
+      `intake for ${repo.name}`,
+      'You take a request from the owner of ONE git repository and prepare it for an autonomous coding agent that cannot ask anything while it works. Reply with a single JSON object only: no prose, no code fence. Inside strings, write line breaks as \\n and quotes as \\".',
+      `REQUEST: "${text}"\n${qa ? `\nThe owner already answered:\n${qa}\n` : ''}\n${await repoContext(repo)}\n\n${asked ? 'Ready is true now: write the task.' : 'If the request is clear enough to act on, ready=true. Ask only when a wrong guess would waste the work (which of several things is meant, a choice only the owner can make): 1 to 3 short questions, each answerable in a sentence, never about things the repo itself shows. Do not ask for permission or confirmation.'}\nReply: {"ready":boolean,"questions":["…"],"title":"short imperative title","prompt":"precise, self-contained instructions for the coding agent: which files, what to change, how to confirm"}`,
+      signal,
+      undefined,
+      (t) => extractObject<Intake>(t, ['ready']),
+    );
+    const qs = Array.isArray(p.questions) ? p.questions.map((x) => oneLine(String(x), 240)).filter(Boolean).slice(0, 3) : [];
+    if (!asked && (p.ready === false || p.ready === 'false') && qs.length) return { questions: qs };
+    if (!p.prompt?.trim()) return asWritten();
+    return queue(oneLine(p.title?.trim() || text.split('\n')[0]!, 90), p.prompt);
+  } catch (e) {
+    if (signal.aborted) throw e;
+    r.log.add('warn', `could not prepare "${oneLine(text, 50)}" for ${repo.name}: ${oneLine(String((e as Error).message), 120)}; queued it as written`);
+    return asWritten();
+  }
+}
+
 // ───────────────────────── scouts: find → debate → pick ─────────────────────────
 
 // Scouts think like the people who use the project, not like its janitors: features, flow, quality of life.
@@ -209,6 +269,38 @@ export function riskyIdea(text: string): string | null {
   if (new RegExp(String.raw`\b(delete|deleting|remove|removing)\b[^.\n]{0,40}\b(folder|director(y|ies))\b`).test(t)) return 'it deletes folders';
   return null;
 }
+
+// Words that say nothing about what an idea is ("Add a …", "Let users …"), ignored when comparing titles.
+const FILLER = new Set('a an the to for of in on at by and or with from into your their its this that it be is are can add make show let allow enable support new better users user people player players'.split(' '));
+const titleWords = (s: string) =>
+  new Set(
+    s
+      .toLowerCase()
+      .normalize('NFKD')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .split(' ')
+      .filter((w) => w && !FILLER.has(w))
+      .map((w) => (w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w)),
+  );
+
+/**
+ * The idea you vetoed that `title` repeats, if any: the same title, or nearly the same words
+ * ("Add an undo keyboard shortcut" repeats a vetoed "Undo shortcut"). Scouts' proposals that repeat a veto are refused.
+ */
+export function vetoedMatch(title: string, vetoed: readonly Pick<Idea, 'title'>[]): Pick<Idea, 'title'> | undefined {
+  const a = titleWords(title);
+  return vetoed.find((v) => {
+    const b = titleWords(v.title);
+    if (!a.size || !b.size) return title.trim().toLowerCase() === v.title.trim().toLowerCase();
+    const both = [...a].filter((w) => b.has(w)).length;
+    const small = Math.min(a.size, b.size);
+    // Nearly the same words, or every word of a two-word-or-longer title found in the other.
+    return both / (a.size + b.size - both) >= 0.6 || (small >= 2 && both === small);
+  });
+}
+
+/** Ideas you vetoed for one project, newest first. */
+export const vetoedIdeas = (ideas: readonly Idea[], repo: string) => ideas.filter((i) => i.repo === repo && i.vetoed).sort((a, b) => b.vetoed!.at - a.vetoed!.at);
 
 /** Score and accept an idea from its reviews: value counts, risk counts more, and any reviewer seeing real risk vetoes it. */
 export function judge(reviews: Pick<Opinion, 'value' | 'risk' | 'effort'>[]): { score: number; ok: boolean } {
@@ -350,7 +442,10 @@ export class Council {
     for (const pe of PERSONAS) this.set(pe.name, 'working', `reading ${repo.name}`);
     const ctx = await repoContext(repo);
     this.stage(repo.name, 'proposing', `${PERSONAS.length} scouts are proposing ideas`);
-    const known = [...r.store.state.ideas.filter((i) => i.repo === repo.name).map((i) => i.title), ...r.store.state.tasks.filter((t) => t.repo === repo.name).map((t) => t.title)].slice(-25);
+    const known = [...r.store.state.ideas.filter((i) => i.repo === repo.name && !i.vetoed).map((i) => i.title), ...r.store.state.tasks.filter((t) => t.repo === repo.name).map((t) => t.title)].slice(-25);
+    // Your vetoes are listed in full, apart from `known`, so they are never cut off by its limit.
+    const vetoes = () => vetoedIdeas(r.store.state.ideas, repo.name);
+    const vetoNote = vetoes().length ? `\n\nVetoed by the project's owner. Never propose these again, nor anything close to them: ${vetoes().slice(0, 60).map((i) => i.title).join(' | ')}` : '';
 
     // 1. propose. Each persona's ideas are saved as soon as it replies, so the Ideas list matches
     // the "proposed N ideas" status instead of staying empty until the slowest persona is done.
@@ -364,7 +459,7 @@ export class Council {
             r,
             `${pe.name} ideas for ${repo.name}`,
             `You are the "${pe.name}" on a team that improves software repos. You look for ${pe.focus} ${WANTED} Propose only changes a coding agent can finish in one sitting and that are safe. ${NEVER} Proposing nothing is a good answer. Reply with JSON only.`,
-            `${ctx}\n\nAlready done or proposed (do not repeat): ${known.join(' | ') || 'none'}\n\nReply: {"ideas":[{"title":"short imperative, in the user's terms","prompt":"precise instructions for the coding agent","why":"one sentence: what the user gains"}]} with at most 2 ideas. {"ideas":[]} if nothing is clearly worth doing.`,
+            `${ctx}\n\nAlready done or proposed (do not repeat): ${known.join(' | ') || 'none'}${vetoNote}\n\nReply: {"ideas":[{"title":"short imperative, in the user's terms","prompt":"precise instructions for the coding agent","why":"one sentence: what the user gains"}]} with at most 2 ideas. {"ideas":[]} if nothing is clearly worth doing.`,
             signal,
             i,
             (text) => extractList<Proposal>(text, 'ideas'),
@@ -384,10 +479,11 @@ export class Council {
             }));
           // Some ideas are refused outright, before anyone spends a review on them.
           for (const idea of mine) {
-            const why = riskyIdea(`${idea.title}\n${idea.prompt}`) ?? humanIdea(`${idea.title}\n${idea.prompt}`) ?? choreIdea(idea.title);
+            const repeat = vetoedMatch(idea.title, vetoes());
+            const why = (repeat ? `it repeats "${repeat.title}", which you vetoed` : null) ?? riskyIdea(`${idea.title}\n${idea.prompt}`) ?? humanIdea(`${idea.title}\n${idea.prompt}`) ?? choreIdea(idea.title);
             if (!why) continue;
             idea.status = 'rejected';
-            idea.opinions.push({ agent: 'Safety rule', provider: '', text: `Rejected: ${why}.` });
+            idea.opinions.push({ agent: repeat ? 'Your veto' : 'Safety rule', provider: '', text: `Rejected: ${why}.` });
           }
           ideas.push(...mine);
           if (mine.length) r.store.mutate((s) => void s.ideas.unshift(...mine));
@@ -447,7 +543,8 @@ export class Council {
       const { score, ok } = judge(idea.opinions);
       if (idea.opinions.some((o) => o.value !== undefined)) idea.score = score;
       idea.status = ok ? 'debating' : 'rejected';
-      if (ok && (!best || score > (best.score ?? 0))) best = idea;
+      // Vetoed during the debate: it keeps its score but can never be picked.
+      if (ok && !idea.vetoed && (!best || score > (best.score ?? 0))) best = idea;
     }
     r.store.mutate(() => {
       for (const i of ideas) if (i.status === 'debating' && i !== best) i.status = 'rejected';
