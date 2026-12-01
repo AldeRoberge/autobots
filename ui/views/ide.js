@@ -210,7 +210,7 @@ export function ideView() {
     const raw = String(m.content || 'The turn failed.');
     const failed = backends.find((b) => b.id === (m.backend || st.chat?.backend));
     const unavailable = /not ready|paused|limit|no key|not signed in|not installed|quota|rate/i.test(raw);
-    const alts = backends.filter((b) => b.ready && b.id !== failed?.id).sort((a, b) => (b.kind === 'engine') - (a.kind === 'engine')).slice(0, 3);
+    const alts = backends.filter((b) => b.ready && b.id !== failed?.id).sort((a, b) => Number(b.kind === 'engine') - Number(a.kind === 'engine')).slice(0, 3);
     const fix = [];
     if (text && autoPick() && autoPick().id !== failed?.id) fix.push(h('button', { class: 'btn primary sm', type: 'button', onclick: () => retryWith(text, 'auto') }, `Retry with Auto (${pretty(autoPick())})`));
     else if (text && !unavailable) fix.push(h('button', { class: 'btn primary sm', type: 'button', onclick: () => retryWith(text) }, 'Retry'));
