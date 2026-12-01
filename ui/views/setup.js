@@ -207,7 +207,6 @@ export function setupView() {
   const todo = ob.steps.filter((s) => s.status === 'todo').length;
   return h('div', { class: 'stack' },
     h('h2', null, 'Setup'),
-    h('p', { class: 'muted sm' }, ob.done ? 'Setup was finished. You can come back here any time to change folders or add keys.' : 'A few steps get autobots working: where your projects are, a coding engine, optionally API keys, and a first task. Nothing here is permanent.'),
     ob.next ? h('div', { class: 'bn warn', role: 'status', 'data-next': '' }, h('b', null, 'Next: '), ob.next) : null,
     h('div', { class: 'box' }, ob.steps.map((s) => h('div', { class: 'row', style: 'padding:8px 16px;align-items:center;flex-wrap:wrap;row-gap:2px' },
       h('span', { class: `dot ${SU_DOT[s.status]}`, style: 'margin-top:0' }), h('b', { style: 'min-width:110px' }, s.label), h('span', { class: 'meta', style: 'margin:0;flex:1 1 220px;min-width:0;overflow-wrap:anywhere' }, s.detail)))),

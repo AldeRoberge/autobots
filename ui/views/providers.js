@@ -31,6 +31,38 @@ export async function testProvider(p) {
   render(true);
 }
 
+/** Paste boxes for a provider's missing keys. Saving sends each key to the server, which tests the provider. */
+function providerKeyForm(p) {
+  const fields = p.missing.map((name) => ({
+    name,
+    inp: h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', 'data-nodraft': '', placeholder: 'paste it here', 'aria-label': `${p.name} ${name}`, style: 'flex:1;min-width:160px' }),
+  }));
+  const go = h('button', { class: 'btn sm primary', type: 'submit' }, 'Save and test');
+  return h('form', { style: 'display:flex;flex-direction:column;gap:6px;margin-top:8px', onsubmit: async (e) => {
+    e.preventDefault();
+    const filled = fields.filter((f) => f.inp.value.trim());
+    if (!filled.length) return fields[0].inp.focus();
+    go.disabled = true;
+    go.textContent = 'Saving…';
+    try {
+      let last = null;
+      for (const f of filled) last = await api(`/api/providers/${p.id}/key`, { var: f.name, value: f.inp.value });
+      for (const f of filled) f.inp.value = '';
+      const hl = last?.health;
+      if (hl?.status === 'ok') toast(`${p.name} works: ${hl.latencyMs} ms`);
+      else if (last?.missing?.length) toast(`${p.name}: saved, still needs ${last.missing.join(', ')}`);
+      else toast(`${p.name}: saved, but the test failed (${hl?.lastError?.message || hl?.status || 'no answer'})`, true);
+      render(true);
+    } catch (err) {
+      toast(err.message, true);
+    }
+    go.disabled = false;
+    go.textContent = 'Save and test';
+  } },
+  ...fields.map((f) => h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('span', { class: 'mono muted sm', style: 'min-width:120px' }, f.name), f.inp)),
+  h('div', null, go));
+}
+
 /** Tiny inline-SVG line chart. `vals` may hold nulls (gaps). Built with DOM calls only. */
 function sparkline(vals, title, opts = {}) {
   const W = 80, H = 22, P = 2;
@@ -432,6 +464,7 @@ export function providersView() {
           hl.lastError ? prettyError(hl.lastError, hl.holdUntil) : null,
           p.missing.length ? h('div', { class: 'meta' }, `needs ${p.missing.join(', ')} in data/keys.json or env`) : null,
           p.missing.length && p.signup ? h('div', { style: 'margin-top:6px' }, h('a', { class: 'btn sm', href: p.signup, target: '_blank', rel: 'noopener noreferrer' }, ico('key'), ' Open API key page')) : null,
+          p.missing.length ? providerKeyForm(p) : null,
           p.limits ? h('div', { class: 'meta' }, p.limits) : null,
           hl.calls ? h('div', { class: 'meta' }, explainable(`pcalls:${p.id}`, `${hl.calls.toLocaleString()} calls since start`, `Calls this provider has handled since autobots started (not saved across restarts). ${hl.failures.toLocaleString()} of them failed, which is ${Math.round((100 * hl.failures) / hl.calls)}%.`)) : null,
           providerStatsView(p.stats, p.id),

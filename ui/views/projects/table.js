@@ -346,9 +346,7 @@ function statusSection() {
     h('div', { class: 'proj-head' },
       h('div', { class: 'grow' },
         h('h2', null, 'Projects', h('span', { class: 'label', title: S.manualOrder ? 'You set this order by hand' : 'No custom order yet: projects are listed A to Z' }, S.manualOrder ? 'Custom order' : 'A to Z')),
-        h('p', { class: 'muted sm', style: 'margin:0' }, ro
-          ? 'Projects higher up run first when tasks have the same priority, and get scouted first. The switch columns show what autobots does in each project on its own. Change them from the dashboard on that computer.'
-          : 'Where each project stands right now, in priority order. Drag a project by its handle, or use the arrows: when tasks share a priority, projects higher up run first and get scouted first. The switch columns choose what autobots does in each project on its own; hover a column name for details. Tick rows (shift-click for a range) to fetch, pull or push several at once. The order and the switches are saved on the runner and survive reloads and restarts.')),
+      ),
       S.manualOrder && !ro ? h('button', { type: 'button', class: 'btn sm', title: 'Forget your order and list projects A to Z', onclick: async () => (await askDialog({ title: 'Reset the project order?', icon: 'undo', message: 'Projects go back to A to Z. The order you set by hand is forgotten.', note: 'Tasks still run by priority; only the tie-break between projects changes.', confirmLabel: 'Reset to A to Z' })) && saveOrder(null, null, 'Back to A to Z') }, 'Reset to A to Z') : null),
     statusBox);
 }
