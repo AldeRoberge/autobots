@@ -52,6 +52,8 @@ Prefer containers? See [Docker](docs/docker.md).
 
 🌙 **All day, every day.** Many projects at once, on one computer or several.
 
+<img width="1885" height="913" alt="image" src="https://github.com/user-attachments/assets/8b488ed2-9cce-486e-95c7-815462ae7f3a" />
+
 ## Learn more
 
 - 📘 [Documentation](docs/README.md): guides, examples and use cases
