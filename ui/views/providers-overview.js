@@ -23,6 +23,7 @@ const POV_METRICS = {
  * What the same tokens would have cost on OpenAI's API, in USD per million tokens [in, out]. Each provider's model is matched to the
  * closest OpenAI tier by size: small models to gpt-5-nano, mid-size to gpt-5-mini, large or unknown to gpt-5. List prices; a rough guide.
  */
+/** @type {Record<string, [string, number, number]>} */
 const OPENAI_TIERS = {
   nano: ['gpt-5-nano', 0.05, 0.4],
   mini: ['gpt-5-mini', 0.25, 2],
@@ -36,8 +37,8 @@ function openaiTier(model) {
   return OPENAI_TIERS.full;
 }
 /** Money saved by one provider's tokens versus the OpenAI tier of its current model. */
-const savedOf = (model, tin, tout) => { const [, pi, po] = openaiTier(model); return (tin * pi + tout * po) / 1e6; };
-const usd = (v) => (v >= 100 ? `$${Math.round(v).toLocaleString()}` : v >= 0.01 || v === 0 ? `$${v.toFixed(2)}` : '<$0.01');
+export const savedOf = (model, tin, tout) => { const [, pi, po] = openaiTier(model); return (tin * pi + tout * po) / 1e6; };
+export const usd = (v) => (v >= 100 ? `$${Math.round(v).toLocaleString()}` : v >= 0.01 || v === 0 ? `$${v.toFixed(2)}` : '<$0.01');
 const pctOf = (v) => (v == null ? '–' : `${Math.round(v * 100)}%`);
 
 /** The six busiest providers get a colour each (fixed order, same in every chart); the rest fold into one grey "others" series. */

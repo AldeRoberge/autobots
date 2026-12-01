@@ -52,6 +52,11 @@ Vous préférez les conteneurs ? Voir [Docker](docs/docker.fr.md).
 
 🌙 **Toute la journée, tous les jours.** Plusieurs projets à la fois, sur un ou plusieurs ordinateurs.
 
+<p align="center">
+  <img src="docs/images/dreams.png" width="400" alt="Don't let your dreams be dreams."><br>
+  <sub><i>Vous avez déjà eu un, euh…</i></sub>
+</p>
+
 ## En savoir plus
 
 - 📘 [Documentation](docs/fr/README.md) : guides, exemples et cas d'usage

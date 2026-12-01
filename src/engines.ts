@@ -29,6 +29,8 @@ export interface RunCtx {
   chat?: boolean;
   signal: AbortSignal;
   onData: (s: string) => void;
+  /** Tokens one model call used, for engines that know (the built-in agent). */
+  onUsage?: (u: { model: string; in: number; out: number }) => void;
 }
 export interface Engine {
   name: string;
@@ -390,7 +392,9 @@ function apiEngine(reg: Registry, getIndex: () => CodeIndex | null, repos: () =>
         if (conversationSize(messages) < before) log(`context compacted: ${ktok(before)} → ${ktok(conversationSize(messages))} (limit ${ktok(budget)})`);
         for (;;) {
           try {
-            ({ message } = await reg.chat(messages, tools, signal, log, undefined, only));
+            const answer = await reg.chat(messages, tools, signal, log, undefined, only);
+            message = answer.message;
+            if (answer.use) ctx.onUsage?.(answer.use);
             break;
           } catch (e) {
             if (signal.aborted) return { ok: false, out: 'stopped', aborted: ctx.signal.aborted, timedOut: !ctx.signal.aborted };

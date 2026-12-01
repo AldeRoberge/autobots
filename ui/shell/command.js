@@ -4,6 +4,7 @@ import { api } from '../lib/api.js';
 import { toast } from '../lib/dialog.js';
 import { $, h, ico } from '../lib/dom.js';
 import { forgetDraft } from '../lib/drafts.js';
+import { addTemplate, templates } from '../lib/templates.js';
 import { askSend, askToggle } from '../panels/ask.js';
 import { openTask } from '../panels/drawer.js';
 import { view } from './nav.js';
@@ -32,6 +33,23 @@ export function buildCmd() {
   const label = (t) => btn.replaceChildren(ico('send'), h('span', null, t));
   const qbox = h('div', { class: 'cmd-q', hidden: true });
   const chipsEl = h('div', { class: 'chips' });
+  // Saved prompts: pick one to fill the box. Hidden until there is something saved or something typed to save.
+  const tpl = h('select', { 'aria-label': 'Saved prompts' });
+  const tplWrap = h('label', { class: 'cmd-scope', title: 'Reuse a saved prompt, or save the one you are writing' }, tpl, ico('chev', 'cmd-caret'));
+  const paintTpl = () => {
+    const list = templates();
+    const text = ta.value.trim();
+    tplWrap.hidden = !list.length && !text;
+    tpl.replaceChildren(h('option', { value: '' }, 'Saved prompts'),
+      ...list.map((x, i) => h('option', { value: String(i), 'data-notr': true }, x.length > 60 ? x.slice(0, 60) + '…' : x)),
+      ...(text && !list.includes(text) ? [h('option', { value: 'save' }, 'Save this prompt')] : []));
+    tpl.value = '';
+  };
+  tpl.onchange = () => {
+    if (tpl.value === 'save') (addTemplate(ta.value), toast('Prompt saved'));
+    else if (tpl.value) (ta.value = templates()[Number(tpl.value)] || '', ta.dispatchEvent(new Event('input', { bubbles: true })), ta.focus());
+    paintTpl();
+  };
   const fit = () => ((ta.style.height = 'auto'), (ta.style.height = Math.min(180, ta.scrollHeight) + 'px'));
   const clear = () => ((ta.value = ''), forgetDraft(ta)); // sent on purpose: the saved copy must not come back
   const all = () => CMD.repo === CMD_ALL;
@@ -123,7 +141,7 @@ export function buildCmd() {
     };
     const pick = h('select', { 'aria-label': 'Which project?', onchange: (e) => e.target.value && choose(e.target.value) }, h('option', { value: '' }, 'Pick a project…'), ...(S?.repos || []).map((r) => h('option', { value: r.name }, r.name)), h('option', { value: CMD_ALL }, 'All projects (plan across every repo)'));
     qbox.replaceChildren(
-      h('div', { class: 'cmd-qh' }, h('b', { class: 'ico-l' }, ico('sparkle'), 'In which project?'), h('span', { class: 'muted sm' }, 'Your text did not name one. Next time, start with it: "In Hexalt, …"')),
+      h('div', { class: 'cmd-qh' }, h('b', { class: 'ico-l' }, ico('sparkle'), 'In which project?'), h('span', { class: 'muted sm' }, 'Could not tell from your text. Pick one, or start with it next time: "In Hexalt, …"')),
       pending.suggestions.length ? h('div', { class: 'chips' }, pending.suggestions.map((n) => h('button', { type: 'button', class: 'chip', onclick: () => choose(n) }, n))) : null,
       h('div', { class: 'cmd-qa' }, pick, h('button', { type: 'button', class: 'btn sm', onclick: () => { pending = null; paint(); ta.focus(); } }, 'Cancel')));
   }
@@ -167,11 +185,13 @@ export function buildCmd() {
     pending = { pick: true, text, suggestions: suggest(found.candidates || []) };
     paint();
   };
-  ta.addEventListener('input', () => (fit(), paintLabel()));
+  ta.addEventListener('input', () => (fit(), paintLabel(), paintTpl()));
+  ta.addEventListener('focus', paintTpl); // picks up prompts added or removed in Settings
   ta.addEventListener('keydown', (e) => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), submit()));
   for (const c of ['Ensure all projects have a version defined like V1.0.0', 'Add a README to every repo that lacks one', 'Add a LICENSE file where missing', 'Fix any failing CI']) chipsEl.append(h('button', { type: 'button', class: 'chip', onclick: () => ((ta.value = c), fit(), ta.focus()) }, c));
   $('#cmd').replaceChildren(
-    h('form', { class: 'cmd-box', onsubmit: submit }, ta, h('div', { class: 'cmd-bar' }, scopeWrap, h('span', { class: 'grow' }), btn)),
+    h('form', { class: 'cmd-box', onsubmit: submit }, ta, h('div', { class: 'cmd-bar' }, scopeWrap, tplWrap, h('span', { class: 'grow' }), btn)),
     qbox, chipsEl);
   paint();
+  paintTpl();
 }

@@ -98,6 +98,9 @@ curl -X POST http://127.0.0.1:4790/api/tasks \
 | POST | `/api/tasks/:id/deploy` | | Deploy a merged task again. |
 | POST | `/api/tasks/:id/done` | `commit`?, `note`? (body or query) | Look now for a fix made outside autobots. `202`. |
 | POST | `/api/tasks/:id/pr-text` | | Draft a pull request title and description from the request and the change, with the model. Answers `{ title, body, provider, reason? }`; `body` ends with `Autobots-Task: <id>`. Nothing is pushed or opened. No branch or no change gives `title` and `body` empty with a `reason`, and asks no model. A model that returns no title gives `502`. |
+| POST | `/api/tasks/:id/open-pr` | `{ title?, body? }` | Push a delivered task's branch and open its pull request with `gh`. Answers `{ url }`; `409` when there is no branch to open one from (or no origin, or no `gh`). |
+| GET | `/api/settings/export` | | The safe part of `config.json`: no tokens, keys or commands. |
+| POST | `/api/settings/import` | `{ settings }` | Merge the safe keys into `config.json`. Answers `{ applied, ignored }`; takes effect after a restart. |
 | POST | `/api/inbox/approve` | `{ "repo"? }` | Queue every inbox task, or one project's. |
 
 ### Runner and projects

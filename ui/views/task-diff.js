@@ -2,7 +2,9 @@
 // The Changes part of the task panel: the diff of a delivered task's branch, per file and folded, and a drafted pull request text.
 import { api } from '../lib/api.js';
 import { copyBtn } from '../lib/clipboard.js';
+import { act } from '../lib/dialog.js';
 import { h } from '../lib/dom.js';
+import { S } from '../state.js';
 
 /** @type {Map<string, { key: string, data?: any, error?: string, loading?: boolean }>} */
 const diffs = new Map();
@@ -70,6 +72,13 @@ async function draftPr(t, refresh) {
   refresh();
 }
 
+/** Push the branch and open the pull request. Offered only for delivered work still waiting on a branch. */
+function openPrBtn(t, title, body) {
+  const last = t.attempts.at(-1);
+  if (S.hosted || t.merged || t.status !== 'delivered' || !last?.branch || last.prUrl) return null;
+  return h('button', { class: 'btn primary', type: 'button', title: 'Push the branch and open a pull request on GitHub with this text (needs gh)', onclick: () => act(`/api/tasks/${encodeURIComponent(t.id)}/open-pr`, { title, body }, 'Pull request opened') }, 'Open pull request');
+}
+
 /** The Draft PR text button and, once drafted, the title and description with copy buttons. */
 export function prTextBox(t, refresh) {
   const st = prTexts.get(t.id) || {};
@@ -84,7 +93,7 @@ export function prTextBox(t, refresh) {
       h('div', { class: 'mono', style: 'font-weight:600;word-break:break-word' }, title),
       h('div', { class: 'meta', style: 'margin-top:8px' }, 'Description ', copyBtn(() => body)),
       h('pre', { class: 'log mono', style: 'max-height:320px;white-space:pre-wrap;margin-top:6px' }, body),
-      h('div', { style: 'margin-top:6px' }, copyBtn(() => `${title}\n\n${body}`)));
+      h('div', { style: 'margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap' }, copyBtn(() => `${title}\n\n${body}`), openPrBtn(t, title, body)));
   }
   return h('div', null, h('div', { style: 'display:flex;gap:8px;align-items:center' }, button), result);
 }

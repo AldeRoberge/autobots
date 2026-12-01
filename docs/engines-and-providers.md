@@ -67,6 +67,8 @@ Providers are OpenAI-compatible chat endpoints. They are tried in priority order
 | Id | Provider | Key variable | Notes |
 | --- | --- | --- | --- |
 | `lmstudio` | [LM Studio](https://lmstudio.ai) on this computer | none | `http://localhost:1234/v1`; uses the loaded model. `LMSTUDIO_BASE_URL`, `LMSTUDIO_MODEL`. |
+| `ollama` | [Ollama](https://ollama.com) on this computer | none | `http://localhost:11434/v1`; picks a served model. `OLLAMA_BASE_URL`, `OLLAMA_MODEL`. |
+| `llamacpp` | a llama.cpp server on this computer | none | `http://localhost:8080/v1`. `LLAMACPP_BASE_URL`, `LLAMACPP_MODEL`. |
 | `bionic`, `lmlink` | a local model server | none | See [above](#lmlink-and-bionic-local-models). |
 | `ollama` | [Ollama](https://ollama.com) on this computer | none | `http://localhost:11434/v1`; uses the loaded model. `OLLAMA_BASE_URL`, `OLLAMA_MODEL`. |
 | `groq` | [Groq](https://console.groq.com/keys) | `GROQ_API_KEY` | free tier |
@@ -86,6 +88,7 @@ Providers are OpenAI-compatible chat endpoints. They are tried in priority order
 | `pollinations` | [Pollinations](https://enter.pollinations.ai) | `POLLINATIONS_API_KEY` | free pollen grant, then pay as you go |
 | `vercel` | [Vercel AI Gateway](https://vercel.com/dashboard/ai-gateway) | `AI_GATEWAY_API_KEY` | monthly credit |
 | `deepseek` | [DeepSeek](https://platform.deepseek.com/api_keys) | `DEEPSEEK_API_KEY` | paid, cheap |
+| `huggingface` | [Hugging Face](https://huggingface.co/settings/tokens) | `HF_TOKEN` | pay as you go |
 | `llm7` | [LLM7](https://token.llm7.io) | none | anonymous; reliability varies |
 
 The model each one uses can be changed on the **Providers** tab. Turn a provider off with `disabledProviders`.

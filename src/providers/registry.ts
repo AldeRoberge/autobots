@@ -286,7 +286,7 @@ export class Registry {
   }
 
   /** One completion with failover down the priority list. Only throws ProviderError('unknown'|last error) when all fail. */
-  async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}, prefer?: number, only?: string, model?: string, hooks?: { onDelta?: (s: string) => void; onReset?: () => void }): Promise<{ message: ChatMessage; provider: string }> {
+  async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}, prefer?: number, only?: string, model?: string, hooks?: { onDelta?: (s: string) => void; onReset?: () => void }): Promise<{ message: ChatMessage; provider: string; use?: { model: string; in: number; out: number } }> {
     // Text already streamed to the caller by an attempt that then failed: the next attempt starts the answer over.
     let streamed = false;
     const onDelta = hooks?.onDelta ? (s: string) => { streamed = true; hooks.onDelta!(s); } : undefined;
@@ -308,9 +308,11 @@ export class Registry {
         const usage: { tokensIn?: number; tokensOut?: number; quota?: QuotaWindow[] } = {};
         let message: ChatMessage | undefined;
         const models = model ? [model] : [p.model, ...(p.fallbackModels ?? [])];
+        let answeredBy = p.model;
         for (let i = 0; i < models.length; i++) {
           try {
             message = await chat(i || model ? { ...p, model: models[i]! } : p, messages, tools, signal, usage, onDelta);
+            answeredBy = models[i]!;
             if (i) onNote(`${p.id}: ${models[0]} unavailable; answered by ${models[i]}`);
             break;
           } catch (me) {
@@ -339,7 +341,7 @@ export class Registry {
           if (quota) h.quota = { windows: quota, at: Date.now() };
           else if (h.quota?.exhausted) delete h.quota;
         });
-        return { message, provider: p.id };
+        return { message, provider: p.id, use: { model: answeredBy, in: stat.tokensIn!, out: stat.tokensOut! } };
       } catch (e) {
         const err = e instanceof ProviderError ? e : new ProviderError('unknown', p.id, String((e as Error)?.message ?? e));
         if (err.kind === 'aborted') throw err;

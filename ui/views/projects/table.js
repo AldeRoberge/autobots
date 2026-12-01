@@ -121,8 +121,15 @@ function nameCell(x, ro) {
       repoTag(x.name), r.view?.version ? h('span', { class: 'label ver', title: 'Version: the latest release, else the latest tag, else package.json on the default branch' }, r.view.version) : null, x.github?.archived ? archivedLabel() : null,
       x.github?.movedTo ? [movedLabel(x.name), ' ', PS.busy ? null : h('button', { type: 'button', class: 'btn sm', title: 'Point origin at the new address', onclick: (e) => { e.stopPropagation(); followMove(x.name); } }, 'Update origin')] : null,
       S.manualOrder && !r.ranked ? h('span', { class: 'label', title: 'Found after you set the order. It sits below your placed projects until you move it.' }, 'new') : null,
-      paused ? h('span', { class: 'label paused', title: 'Run tasks is off: queued tasks for this project wait until you turn it back on' }, 'Paused') : null),
-    h('div', { class: 'meta' }, r.remote && r.view?.htmlUrl ? h('a', { href: r.view.htmlUrl, target: '_blank', rel: 'noopener noreferrer', title: `Open ${r.remote} on GitHub` }, r.remote) : r.remote || (r.hasOrigin ? 'origin' : 'local only'), r.view?.pushedAt ? h('span', { class: 'pushed', title: 'Last push to GitHub' }, ' · pushed ', when(r.view.pushedAt)) : null, ' · ', !r.hasOrigin ? 'keeps a local branch (no origin)' : { merge: 'merges to ' + (r.defaultBranch || 'main') + ' when checks pass', pr: 'opens pull requests', branch: 'keeps a local branch' }[r.deliver] || r.deliver));
+      paused ? h('span', { class: 'label paused', title: 'Run tasks is off: queued tasks for this project wait until you turn it back on' }, 'Paused') : null));
+}
+/** Where the project lives, when it last pushed and what happens to finished work: one cell each, so rows stay one line. */
+const REPO_COLS = [['remote', 'Repository'], ['pushed', 'Pushed'], ['deliver', 'Delivery']];
+function repoCell(x, k) {
+  const r = x.repo;
+  if (k === 'remote') return h('td', { class: 'p-meta' }, r.remote && r.view?.htmlUrl ? h('a', { href: r.view.htmlUrl, target: '_blank', rel: 'noopener noreferrer', title: `Open ${r.remote} on GitHub` }, r.remote) : r.remote || (r.hasOrigin ? 'origin' : 'local only'));
+  if (k === 'pushed') return h('td', { class: 'p-meta', title: 'Last push to GitHub' }, r.view?.pushedAt ? when(r.view.pushedAt) : h('span', { class: 'muted' }, '–'));
+  return h('td', { class: 'p-meta' }, !r.hasOrigin ? 'local branch (no origin)' : { merge: 'merges to ' + (r.defaultBranch || 'main') + ' when checks pass', pr: 'opens pull requests', branch: 'keeps a local branch' }[r.deliver] || r.deliver);
 }
 const openCell = (x) => h('td', null, x.open ? h('a', { href: '#tasks', onclick: (e) => (e.preventDefault(), showRepo(x.name)) }, x.open) : h('span', { class: 'muted' }, '0'));
 /** The git and GitHub cells (branch to last commit); a row whose status is not read yet shows dashes. */
@@ -178,6 +185,7 @@ export function paintStatus() {
 const orderBtn = (kind, label, onclick, disabled) => h('button', { type: 'button', class: 'btn sm icon', title: label, 'aria-label': label, disabled, onclick }, svg(ARROW[kind]));
 /** @type {[string, string[][]][]} */
 const COL_GROUPS = [
+  ['Repository', REPO_COLS.map(([k, l]) => [k, l])],
   ['Health from GitHub', PS_FACTS.map(([k, l]) => [k, l])],
   ['Git and GitHub status', PS_STATUS.map(([k, l]) => [k, l])],
   ['Tasks', [['open', 'Open tasks']]],
@@ -222,6 +230,7 @@ function buildStatus() {
     ro ? null : h('th', { class: 'p-grip' }),
     sortTh('rank', '#', 'p-rank', 'Priority: projects higher up run first when tasks have the same priority, and are scouted first'),
     sortTh('name', 'Project'),
+    REPO_COLS.filter(([k]) => colOn(k)).map(([k, label]) => h('th', null, label)),
     PS_FACTS.filter(([k]) => colOn(k)).map(([k, label, tip]) => sortTh(k, label, '', tip)),
     ro ? null : PS_STATUS.filter(([k]) => colOn(k)).map(([k, label]) => sortTh(k, label)),
     colOn('open') ? sortTh('open', 'Open tasks') : null,
@@ -229,7 +238,7 @@ function buildStatus() {
     ro || !colOn('order') ? null : h('th', { class: 'p-acts' }, 'Order'),
   ];
   const lead = ro ? 1 : 3; // columns before the project name: tick box, grip, rank
-  const span = lead + 1 + PS_FACTS.filter(([k]) => colOn(k)).length + (ro ? 0 : PS_STATUS.filter(([k]) => colOn(k)).length) + (colOn('open') ? 1 : 0) + SWITCHES.filter(([k]) => colOn('sw:' + k)).length + (ro || !colOn('order') ? 0 : 1); // every shown column
+  const span = lead + 1 + REPO_COLS.filter(([k]) => colOn(k)).length + PS_FACTS.filter(([k]) => colOn(k)).length + (ro ? 0 : PS_STATUS.filter(([k]) => colOn(k)).length) + (colOn('open') ? 1 : 0) + SWITCHES.filter(([k]) => colOn('sw:' + k)).length + (ro || !colOn('order') ? 0 : 1); // every shown column
   const n = PS.sel.size;
   // What each button would do to the ticked projects right now: how many it touches, and a tooltip that says what happens.
   const picked = statusRows().filter((x) => PS.sel.has(x.name));
@@ -296,6 +305,7 @@ function buildStatus() {
       ro ? null : h('td', { class: 'p-grip' }, grip),
       h('td', { class: 'p-rank rank', 'aria-hidden': 'true' }, x.rank),
       nameCell(x, ro),
+      REPO_COLS.filter(([k]) => colOn(k)).map(([k]) => repoCell(x, k)),
       PS_FACTS.filter(([k]) => colOn(k)).map(([k, label]) => h('td', { class: 'p-fact', 'data-col': k }, factCell(x.repo, k, label, x.repo.view?.[k]))),
       ro ? null : statusCells(x).filter((_, j) => colOn(PS_STATUS[j][0])),
       colOn('open') ? openCell(x) : null,

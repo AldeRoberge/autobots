@@ -3,6 +3,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join, normalize, sep } from 'node:path';
 import { PROJECT_ROOT } from './config.ts';
+import { postNews, statusWatcher, webhookUrl } from './webhook.ts';
 import { HttpError, json, matchRoute, readBody, sendFile, type Route } from './http.ts';
 import { isNonce, proofFor } from './lan.ts';
 import { onboardingStatus, Scans } from './onboarding.ts';
@@ -122,6 +123,14 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     push();
     publisher?.poke();
   };
+  // ── optional webhook: told when a task finishes, fails or needs you (off unless notifyWebhook is set) ──
+  const hook = webhookUrl(cfg.notifyWebhook);
+  const watch = statusWatcher();
+  watch(store.state.tasks); // learn where things stand, so a restart announces nothing
+  const tell = () => {
+    if (hook) for (const n of watch(store.state.tasks)) void postNews(hook, n, (m) => r.log.add('warn', m));
+  };
+  store.on('change', tell);
   store.on('change', changed);
   r.facts.on('change', changed);
   r.log.on('activity', changed);
@@ -230,6 +239,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
             clearInterval(beat);
             peers.stop();
             r.facts.off('change', changed);
+            store.off('change', tell);
             publisher?.stop();
             for (const c of clients) c.end();
             server.close(() => done());

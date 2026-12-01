@@ -3,9 +3,10 @@ import { join } from 'node:path';
 import { askAssistant, type ChatTurn } from '../assistant.ts';
 import { createGoal, intakeTask, type IntakeAnswer } from '../brain.ts';
 import { HttpError, json, type Route } from '../http.ts';
+import { noPrReason, openPr } from '../openpr.ts';
 import { draftPrText } from '../prtext.ts';
 import { taskDiff } from '../taskdiff.ts';
-import { oneLine } from '../util.ts';
+import { oneLine, which } from '../util.ts';
 import type { ServerCtx } from './context.ts';
 
 // Tasks, goals, ideas and the inbox.
@@ -43,6 +44,31 @@ export function taskRoutes(s: ServerCtx): Route[] {
         } catch (e) {
           throw new HttpError(502, 'draft_failed', `could not write the pull request text: ${oneLine(String((e as Error).message), 200)}`);
         }
+      },
+    },
+    // Pushes the delivered branch and opens the pull request. Only a person's click calls this.
+    {
+      method: 'POST',
+      path: /^\/api\/tasks\/([^/]+)\/open-pr$/,
+      handle: async ({ res, params, body: b }) => {
+        const t = need(params[0]!);
+        const repo = r.repos.find((x) => x.name === t.repo);
+        const why = noPrReason(repo, t, !!which('gh'));
+        if (why) throw new HttpError(409, 'no_pr', why);
+        const title = String(b.title ?? '').trim() || t.title;
+        let url: string;
+        try {
+          ({ url } = await openPr(repo!, t, title, String(b.body ?? '')));
+        } catch (e) {
+          throw new HttpError(502, 'pr_failed', oneLine(String((e as Error).message), 300));
+        }
+        store.mutate(() => {
+          const a = t.attempts.at(-1)!;
+          a.prUrl = url;
+          a.delivered = 'pr';
+        });
+        push();
+        json(res, 200, { url });
       },
     },
     {

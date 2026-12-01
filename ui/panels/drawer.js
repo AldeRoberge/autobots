@@ -6,7 +6,8 @@ import { copyBtn } from '../lib/clipboard.js';
 import { makeConsole } from '../lib/console.js';
 import { act } from '../lib/dialog.js';
 import { $, h, ico, relabel } from '../lib/dom.js';
-import { when } from '../lib/format.js';
+import { compact, when } from '../lib/format.js';
+import { savedOf, usd } from '../views/providers-overview.js';
 import { chatSection, closeChat, openChat } from './task-chat.js';
 import { TABS, view } from '../shell/nav.js';
 import { VIEWS } from '../shell/render.js';
@@ -166,6 +167,12 @@ export function renderDrawer() {
   else menu.push(promptBtn('dmenu-i'));
   menu.push(h('button', { class: 'dmenu-i', type: 'button', title: 'Copy the task id', onclick: async (e) => { const b = e.currentTarget; try { await navigator.clipboard.writeText(t.id); relabel(b, 'Copied!'); } catch { relabel(b, 'Copy failed'); } setTimeout(() => relabel(b, 'Copy task id'), 1500); } }, 'Copy task id'));
   if (canCancel && t.status === 'blocked' && !S.hosted) menu.push(h('button', { class: 'dmenu-i danger', type: 'button', onclick: () => act(`/api/tasks/${t.id}/cancel`, {}, 'Cancelled') }, 'Cancel task'));
+  // A stuck task can be handed to a different engine than the one that failed it.
+  if (['blocked', 'cancelled'].includes(t.status) && !S.hosted) {
+    for (const e of (S.engines || []).filter((x) => x.ready && x.name !== last?.engine)) {
+      menu.push(h('button', { class: 'dmenu-i', type: 'button', onclick: () => act(`/api/tasks/${t.id}/apply`, { type: 'retry_with_engine', value: e.name }, 'Queued on the new engine') }, `Retry with ${engineName(e.name)}`));
+    }
+  }
   menu.push(h('div', { class: 'dmenu-m' }, h('span', { class: 'mono' }, t.id), ' · from ', t.source));
   const more = h('details', { class: 'dmenu', open: dOpen.has('menu') || null, ontoggle: (e) => (e.currentTarget.open ? dOpen.add('menu') : dOpen.delete('menu')) },
     h('summary', { class: 'btn icon', 'aria-label': 'More actions', title: 'More actions' }, ico('more', '', 16)),
@@ -179,7 +186,13 @@ export function renderDrawer() {
   if (last?.files) facts.push(['Changes', [`${last.files} file${last.files > 1 ? 's' : ''}`, last.commit ? [' · ', h('span', { class: 'mono' }, last.commit.slice(0, 7))] : null]]);
   if (last?.outcome === 'delivered' || last?.verified != null) facts.push(['Checks', last.verified != null ? (last.verified ? 'Passed' : 'Failed') : 'Not run: this repo has no checks', last.verified === true ? 's-delivered' : last.verified === false ? 's-blocked' : 'muted']);
   if (problem.length) facts.push(['Error', problem.map((p, i) => h('div', { class: i ? 'mono sm' : '' }, p)), 's-blocked']);
-  if (last) facts.push(['Attempt', [`${last.n} of ${t.attempts.length} · ${engineName(last.engine)}`, last.endedAt ? [' · ', when(last.endedAt)] : null]]);
+  // What the built-in agent sent and got back over every attempt. CLI engines do not report tokens, so those show nothing.
+  const used = t.attempts.flatMap((a) => a.tokens || []);
+  if (used.length) {
+    const sum = (f) => used.reduce((n, u) => n + f(u), 0);
+    facts.push(['Tokens', [`${compact(sum((u) => u.in))} in · ${compact(sum((u) => u.out))} out · about ${usd(sum((u) => savedOf(u.model, u.in, u.out)))} at OpenAI prices`]]);
+  }
+  if (last) facts.push(['Attempt',[`${last.n} of ${t.attempts.length} · ${engineName(last.engine)}`, last.endedAt ? [' · ', when(last.endedAt)] : null]]);
   const summary = facts.length ? h('dl', { class: 'dfacts' }, facts.map(([k, v, c]) => [h('dt', null, k), h('dd', { class: c || null }, v)])) : null;
 
   const tl = t.attempts.map((a) => h('div', null,

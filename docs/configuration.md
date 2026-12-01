@@ -107,6 +107,9 @@ See [Engines and providers](engines-and-providers.md) for what each engine does 
 | `publish.token` | `""` (or env `AUTOBOTS_PUBLISH_TOKEN`) | The Worker's `INGEST_TOKEN`. |
 | `publish.minGapSeconds` | `120` | Shortest time between two pushes (at least 60). |
 | `publish.allowedEmails` | | Read only by the Windows deploy script: the Google accounts allowed to open the hosted copy. |
+| `notifyWebhook` | `""` (or env `AUTOBOTS_NOTIFY_WEBHOOK`) | Address to `POST` to when a task finishes, is blocked or needs approval: `{ "event": "task", "id", "repo", "title", "status", "text" }`. The request text and code are never sent. Empty means off. |
+
+**Settings → Export and import** carries only plain values (delivery, capacity and time limits, switches, `scout`, `engines.order`, `disabledProviders`). Tokens, keys, peers, publishing, webhooks, custom engines, MCP servers and `repos` are never included.
 
 The four `publish` keys go together in one block:
 
@@ -174,7 +177,7 @@ Set them in your shell, or as `KEY=VALUE` lines in a `.env` file in the autobots
 | `CURSOR_COOKIE` | Track a Cursor account's usage. |
 | `CODEX_HOME` | Where the Codex CLI keeps its sign-in, if not `~/.codex`. |
 | Provider keys | `GROQ_API_KEY`, `GEMINI_API_KEY`, `MODELSCOPE_API_KEY` and others. See [Engines and providers](engines-and-providers.md#providers). |
-| Local model servers | `LMSTUDIO_BASE_URL`, `LMSTUDIO_MODEL`, `BIONIC_BASE_URL`, `BIONIC_MODEL`, `LMLINK_BASE_URL`, `LMLINK_MODEL`, `OLLAMA_BASE_URL`, `OLLAMA_MODEL`. |
+| Local model servers | `LMSTUDIO_BASE_URL`, `LMSTUDIO_MODEL`, `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `LLAMACPP_BASE_URL`, `LLAMACPP_MODEL`, `BIONIC_BASE_URL`, `BIONIC_MODEL`, `LMLINK_BASE_URL`, `LMLINK_MODEL`. |
 
 ## Files autobots keeps
 

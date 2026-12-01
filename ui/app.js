@@ -10,3 +10,5 @@ import './lib/splash.js';
 // The catalog loads first so the very first render is already translated.
 await initI18n();
 boot();
+// Lets the dashboard install as an app (needs localhost or HTTPS; elsewhere there is no service worker and nothing changes).
+navigator.serviceWorker?.register('sw.js').catch(() => {});

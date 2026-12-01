@@ -737,6 +737,14 @@ export class Runner {
       n,
       evidence: (f) => this.set(task, (x) => void (x.evidence = [...(x.evidence ?? []), f])),
       lock: this.lock(repo.name),
+      usage: (u) => this.set(task, (x) => {
+        const a = x.attempts.at(-1);
+        if (!a) return;
+        const all = (a.tokens ??= []);
+        const row = all.find((r) => r.model === u.model);
+        if (row) (row.in += u.in), (row.out += u.out);
+        else all.push({ ...u });
+      }),
     })
       .catch((e): AttemptResult => ({ outcome: 'engine-error', reason: 'runner error', detail: String(e?.message ?? e) }))
       .then((r) => this.finish(task, engine, r, repo))

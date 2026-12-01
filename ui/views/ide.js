@@ -9,14 +9,10 @@ import { h, ico } from '../lib/dom.js';
 import { md } from '../lib/markdown.js';
 import { S } from '../state.js';
 
-<<<<<<< HEAD
 const st = { repo: '', chat: /** @type {any} */ (null), file: '', open: /** @type {Set<string>} */ (new Set()), busy: false, none: false };
 
 /** Open the IDE fresh, as Ask AI does: no project picked, a blank chat on Auto. */
 export function ideStartBlank() { st.repo = ''; st.none = true; st.chat = null; st.file = ''; st.busy = false; try { sessionStorage.removeItem('ide.chat'); } catch { /* none */ } }
-=======
-const st = { repo: '', chat: /** @type {any} */ (null), file: '', open: /** @type {Set<string>} */ (new Set()), busy: false, openP: /** @type {Set<string>} */ (new Set()) };
->>>>>>> 3816a5d817eccd94776d69a89d716169ae079287
 
 /**
  * Stream one turn from /send: calls `on` for every server-sent frame.
@@ -77,15 +73,10 @@ export function ideView() {
       }));
     } catch (e) { into.replaceChildren(h('div', { class: 'muted', style: 'padding:6px' }, e.message)); }
   }
-<<<<<<< HEAD
   const SRC = { claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor' };
-=======
-  /** Every project with its most recent chats, newest activity first; the project you are in stays open. */
->>>>>>> 3816a5d817eccd94776d69a89d716169ae079287
   async function refreshChats() {
     const repo = st.repo, mine = ++chatsAsk; // a slower answer for a project we already left must not overwrite this one
     try {
-<<<<<<< HEAD
       const { sessions } = await api(`/api/chat/sessions?${repo ? `repo=${q(repo)}` : 'none=1'}`);
       if (mine !== chatsAsk) return;
       paintChatList(sessions, []);
@@ -129,29 +120,6 @@ export function ideView() {
     }), ...(st.repo ? [filesBox] : []));
   }
   paintSide();
-=======
-      const { projects } = await api('/api/chat/projects');
-      st.openP.add(st.repo);
-      chatList.replaceChildren(...projects.map((p) => {
-        const open = st.openP.has(p.name);
-        const head = h('button', { type: 'button', class: `ide-row ide-prow${p.name === st.repo ? ' cur' : ''}`, 'aria-expanded': String(open), title: p.path,
-          onclick: () => { if (p.name !== st.repo) { switchRepo(p.name); st.openP.add(p.name); } else if (open) st.openP.delete(p.name); else st.openP.add(p.name); refreshChats(); } },
-        ico('chevron', `ide-pc${open ? ' open' : ''}`), h('span', { class: 'ide-t' }, p.name), p.chats ? h('span', { class: 'cnt' }, p.chats) : null);
-        const kids = !open ? null : h('div', { class: 'ide-kids' }, p.recent.length
-          ? p.recent.map((c) => h('button', { type: 'button', class: `ide-row${st.chat?.id === c.id ? ' on' : ''}`, title: c.preview, onclick: () => { if (p.name !== st.repo) switchRepo(p.name); root.classList.remove('nav-on'); openChat(c.id); } }, c.busy ? h('span', { class: 'spinner', style: 'width:10px;height:10px' }) : null, h('span', { class: 'ide-t' }, c.title || 'New chat')))
-          : [h('div', { class: 'muted', style: 'padding:4px 8px;font-size:12px' }, 'No chats yet.')]);
-        return h('div', { class: 'ide-proj-g' }, head, kids);
-      }));
-    } catch (e) { chatList.replaceChildren(h('div', { class: 'muted', style: 'padding:6px 8px' }, e.message)); }
-  }
-  function switchRepo(n) {
-    st.repo = n; st.chat = null; sel = 'auto'; model = ''; st.file = ''; st.open.clear();
-    navBtn.lastChild.textContent = n;
-    loadDir('', tree, 0); paintChat(); paintCode(null);
-  }
-  const newBtn = h('button', { class: 'ide-new', type: 'button', title: 'New chat', 'aria-label': 'New chat', onclick: () => { st.chat = null; st.busy = false; sel = 'auto'; model = ''; root.classList.remove('nav-on'); paintChat(); refreshChats(); input.focus(); } }, ico('plus'));
-  side.append(h('div', { class: 'ide-proj' }, h('b', { class: 'grow' }, 'Projects'), newBtn), chatList, filesBox);
->>>>>>> 3816a5d817eccd94776d69a89d716169ae079287
 
   // ───────── right: code viewer, only while a file is open ─────────
   async function openFile(path) {
@@ -247,18 +215,12 @@ export function ideView() {
     else if (e.key === 'ArrowDown' && hist >= 0) { e.preventDefault(); hist -= 1; input.value = hist < 0 ? '' : sent[sent.length - 1 - hist]; fit(); }
   });
   const composer = h('div', { class: 'ide-composer' }, input, h('div', { class: 'ide-ctl' }, backendBtn, modelBtn, h('span', { class: 'grow' }), stopBtn, sendBtn));
-<<<<<<< HEAD
   const menuBtn = h('button', { class: 'ide-menu-btn', type: 'button', title: 'Chats and files', 'aria-label': 'Chats and files', onclick: () => root.classList.toggle('show-side') }, ico('repo'));
   const titleText = h('span', { class: 'ide-tt' });
   const newTop = h('button', { class: 'ide-new ide-new-top', type: 'button', title: 'New chat', 'aria-label': 'New chat', onclick: () => { newChat(); root.classList.remove('show-side'); } }, ico('plus'));
   const title = h('div', { class: 'ide-title', hidden: true }, menuBtn, titleText, newTop);
   root.append(h('div', { class: 'ide-scrim', onclick: () => root.classList.remove('show-side') }));
   main.append(title, log, h('div', { class: 'ide-dock' }, composer, h('div', { class: 'ide-hint muted' }, 'Enter to send · Shift+Enter for a new line · Esc to stop')));
-=======
-  const title = h('div', { class: 'ide-title', hidden: true });
-  const navBtn = h('button', { class: 'ide-navbtn', type: 'button', 'aria-label': 'Projects and chats', title: 'Projects and chats', onclick: () => root.classList.toggle('nav-on') }, ico('projects'), h('span', { class: 'ide-t' }, st.repo));
-  main.append(h('div', { class: 'ide-top' }, navBtn), title, log, h('div', { class: 'ide-dock' }, composer, h('div', { class: 'ide-hint muted' }, 'Enter to send · Shift+Enter for a new line · Esc to stop')));
->>>>>>> 3816a5d817eccd94776d69a89d716169ae079287
   api('/api/chat/backends').then((r) => {
     backends = r.backends; paintCtl();
   }).catch(() => {});
@@ -279,7 +241,6 @@ export function ideView() {
     return out;
   }
   const who = (m) => (m.backend || 'assistant').replace(/^(engine|provider):/, '');
-<<<<<<< HEAD
   const ago = (t) => {
     const s = Math.max(0, (Date.now() - t) / 1000);
     if (s < 45) return 'just now';
@@ -307,10 +268,6 @@ export function ideView() {
   const asstMsg = (m, ctx) => h('div', { class: `ide-msg assistant${m.error ? ' err' : ''}` }, h('span', { class: 'ide-dot', title: who(m) + (m.ms ? ` · ${Math.round(m.ms / 1000)}s` : '') }, '●'), h('div', { class: 'ide-body' }, body(m.content), actions(m, ctx)));
   /** What the answer at index `i` was a reply to: the user message before it, and the message before that. */
   const replyTo = (all, i) => { const u = all.slice(0, i).map((x, k) => [x, k]).reverse().find(([x]) => x.role === 'user'); return u ? { prompt: u[0].content, before: all[u[1] - 1]?.id } : undefined; };
-=======
-  const userMsg = (m) => h('div', { class: 'ide-msg user' }, m.content);
-  const asstMsg = (m) => h('div', { class: `ide-msg assistant${m.error ? ' err' : ''}` }, h('span', { class: 'ide-dot', title: who(m) + (m.ms ? ` · ${Math.round(m.ms / 1000)}s` : '') }, '●'), h('div', { class: 'ide-body' }, body(m.content), m.error || !m.content ? null : h('div', { class: 'ide-foot' }, copyBtn(() => m.content))));
->>>>>>> 3816a5d817eccd94776d69a89d716169ae079287
   /** Re-send `text`, first moving the chat to `backendId` ('auto' lets the server's order decide). */
   async function retryWith(text, backendId) {
     if (st.busy) return;
@@ -383,22 +340,52 @@ export function ideView() {
     log.append(userMsg({ content: text })); // shown at once; the stored copy replaces it when the turn ends
     const out = h('div', { class: 'ide-body' });
     const t0 = Date.now();
-    const status = h('div', { class: 'ide-status muted' }, h('span', null, 'Working… 0s · esc to interrupt'));
+    // What is happening under the hood: a live phase line (connecting, waiting for the first text, streaming) and a timestamped feed
+    // of every step, retry, fallback and error. The feed stays under the answer when something went wrong.
+    const phase = h('span', null, 'Working… 0s · esc to interrupt');
+    const feed = h('div', { class: 'ide-feed mono' });
+    const status = h('div', { class: 'ide-status muted' }, phase, feed);
     const live = h('div', { class: 'ide-msg assistant' }, h('span', { class: 'ide-dot pulse' }, '●'), out);
-    const tick = setInterval(() => { if (!stopping) status.firstChild.textContent = `Working… ${Math.round((Date.now() - t0) / 1000)}s · esc to interrupt`; }, 1000);
+    let who = '', firstAt = 0, chars = 0, trouble = 0;
+    const secs = (ms) => (ms / 1000).toFixed(1);
+    const step = (msg, cls = '') => { if (cls === 'warn' || cls === 'err') trouble++; feed.append(h('div', { class: cls }, h('span', { class: 'ide-ts' }, `+${secs(Date.now() - t0)}s`), ' ', msg)); log.scrollTop = log.scrollHeight; };
+    const paintPhase = () => {
+      if (stopping) return;
+      const s = Math.round((Date.now() - t0) / 1000);
+      const wait = firstAt ? 0 : Date.now() - t0;
+      const rate = firstAt && Date.now() - firstAt > 1500 ? ` · ${Math.round(chars / ((Date.now() - firstAt) / 1000))} chars/s` : '';
+      const head = !who ? 'Connecting…' : firstAt ? `Streaming from ${who} · ${chars} chars${rate}` : `Waiting for ${who} to start answering${wait > 15000 ? ' (slow, still waiting)' : '…'}`;
+      phase.textContent = `${head} · ${s}s · esc to interrupt`;
+    };
+    const tick = setInterval(paintPhase, 1000);
     log.append(live, status);
     log.scrollTop = log.scrollHeight;
     let acc = '', pending = false;
-    const paintLive = () => { pending = false; out.replaceChildren(...body(acc)); log.scrollTop = log.scrollHeight; };
+    const paintLive = () => { pending = false; out.replaceChildren(...body(acc)); log.scrollTop = log.scrollHeight; paintPhase(); };
     streaming = true;
     try {
       await stream(id, text, (e) => {
-        if (e.type === 'delta') { acc += e.text; if (!pending) { pending = true; requestAnimationFrame(paintLive); } }
-        else if (e.type === 'note') status.append(h('div', null, e.text));
-        else if (e.type === 'reset') { acc = ''; out.replaceChildren(); } // Auto moved on to the next backend: start the answer over
-        else if (e.type === 'message') live.replaceWith(e.message.error ? errorCard(e.message, text) : asstMsg(e.message));
+        if (e.type === 'start') step(`Sent to ${e.backend === 'auto' ? 'Auto (first ready backend, falls back on failure)' : e.backend}${e.model ? ` · ${e.model}` : ''}`);
+        else if (e.type === 'trying') { who = e.backend.slice(e.backend.indexOf(':') + 1); firstAt = 0; chars = 0; step(`${e.total > 1 ? `Attempt ${e.index} of ${e.total}: ` : ''}asking ${who}${e.model ? ` · ${e.model}` : ''}`); paintPhase(); }
+        else if (e.type === 'delta') {
+          if (!firstAt) { firstAt = Date.now(); step(`First text from ${who || 'the backend'} after ${secs(firstAt - t0)}s`, 'ok'); }
+          acc += e.text; chars += e.text.length;
+          if (!pending) { pending = true; requestAnimationFrame(paintLive); }
+        }
+        else if (e.type === 'note') step(e.text, e.level === 'error' ? 'err' : 'warn');
+        else if (e.type === 'reset') { acc = ''; chars = 0; firstAt = 0; out.replaceChildren(); step('Partial answer dropped; starting over', 'warn'); } // the backend failed midway: the next one starts the answer over
+        else if (e.type === 'error') step(e.message, 'err');
+        else if (e.type === 'message') {
+          step(`${e.message.error ? 'Failed' : 'Done'} after ${secs(Date.now() - t0)}s`, e.message.error ? '' : 'ok');
+          const card = e.message.error ? errorCard(e.message, text) : asstMsg(e.message);
+          live.replaceWith(card);
+          if (trouble) { // retries or errors happened: keep the trail, folded away
+            const keep = h('details', { class: 'ide-trail muted' }, h('summary', null, `What happened (${trouble} issue${trouble === 1 ? '' : 's'})`), feed);
+            card.after(keep);
+          }
+        }
       });
-    } catch (e) { toast(e.message, true); live.remove(); }
+    } catch (e) { toast(e.message, true); step(e.message, 'err'); live.remove(); }
     clearInterval(tick); status.remove();
     streaming = false; stopping = false; stopBtn.disabled = false;
     st.busy = false;

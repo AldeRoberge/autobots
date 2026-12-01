@@ -4,6 +4,7 @@ import { ask, codeHitsFor, codeTools, type AskEvent, type AskTurn } from '../ask
 import { HttpError, json, sendFile, type Route } from '../http.ts';
 import { routeRequest } from '../brain.ts';
 import { routeText } from '../route.ts';
+import { exportSettings, importSettings } from '../settingsfile.ts';
 import { oneLine } from '../util.ts';
 import type { ServerCtx } from './context.ts';
 
@@ -12,6 +13,19 @@ export function coreRoutes(s: ServerCtx): Route[] {
   const { r, cfg, store } = s;
   return [
     { method: 'GET', path: '/api/state', handle: ({ res }) => json(res, 200, s.view()) },
+    // The non-secret, non-executable part of config.json (src/settingsfile.ts), to carry to another computer.
+    { method: 'GET', path: '/api/settings/export', handle: ({ res }) => json(res, 200, exportSettings(cfg.home)) },
+    {
+      method: 'POST',
+      path: '/api/settings/import',
+      handle: ({ res, body: b }) => {
+        try {
+          json(res, 200, importSettings(cfg.home, b.settings));
+        } catch (e) {
+          throw new HttpError(400, 'bad_settings', oneLine(String((e as Error).message), 200));
+        }
+      },
+    },
     { method: 'GET', path: '/api/summary', handle: ({ res }) => json(res, 200, s.summary()) },
     {
       method: 'GET',

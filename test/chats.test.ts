@@ -107,7 +107,7 @@ describe('runTurn', () => {
       const s = new ChatStore(home);
       const c = s.create({ repo: 'demo', backend: 'engine:fake' });
       const ev = await turn(s, host(), c.id, 'hi there');
-      assert.deepEqual(ev.map((e) => e.type), ['start', 'delta', 'delta', 'message', 'done']);
+      assert.deepEqual(ev.map((e) => e.type), ['start', 'trying', 'delta', 'delta', 'message', 'done']);
       const got = s.get(c.id)!;
       assert.deepEqual(got.log.map((m) => m.role), ['user', 'assistant']);
       assert.equal(got.log[1]!.content, 'echo: hi there');
@@ -128,7 +128,7 @@ describe('runTurn', () => {
       const broken = { name: 'broken', ready: true, run: async (o: { onData: (s: string) => void }) => { o.onData('partial'); return { ok: false, out: 'no provider' }; } };
       const h = host({ engines: [broken, ...host().engines], order: ['broken', 'fake'] });
       const ev = await turn(s, h, c.id, 'hi');
-      assert.deepEqual(ev.map((e) => e.type), ['start', 'delta', 'note', 'reset', 'delta', 'delta', 'message', 'done']);
+      assert.deepEqual(ev.map((e) => e.type), ['start', 'trying', 'delta', 'note', 'note', 'reset', 'trying', 'delta', 'delta', 'message', 'done']);
       const m = s.get(c.id)!.log[1]!;
       assert.equal(m.backend, 'engine:fake');
       assert.equal(m.error, undefined);
