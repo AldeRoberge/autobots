@@ -38,6 +38,7 @@ services:
       # A model server on your computer (Bionic, LM Studio, Ollama...) is reached through host.docker.internal.
       BIONIC_BASE_URL: ${BIONIC_BASE_URL:-http://host.docker.internal:1235/v1}
       LMSTUDIO_BASE_URL: ${LMSTUDIO_BASE_URL:-http://host.docker.internal:1234/v1}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
     extra_hosts:
       # Docker Desktop defines host.docker.internal already; this makes it work on Linux too.
       - "host.docker.internal:host-gateway"

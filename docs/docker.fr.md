@@ -98,7 +98,7 @@ Ces variables ont été ajoutées pour les conteneurs et marchent aussi sur une 
 | `AUTOBOTS_PORT` | port sur votre ordinateur (compose seulement ; dans le conteneur c'est toujours 4790) |
 | `AUTOBOTS_UID`, `AUTOBOTS_GID` | Linux : l'utilisateur du conteneur, pour que les fichiers écrits dans vos dépôts restent à vous |
 | `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL` | identité des commits faits par autobots |
-| `BIONIC_BASE_URL`, `LMSTUDIO_BASE_URL`, `LMLINK_BASE_URL` | un serveur de modèles sur votre ordinateur, via `host.docker.internal` |
+| `BIONIC_BASE_URL`, `LMSTUDIO_BASE_URL`, `OLLAMA_BASE_URL`, `LMLINK_BASE_URL` | un serveur de modèles sur votre ordinateur, via `host.docker.internal` |
 
 Tous les autres réglages restent dans `/data/config.json`, que le tableau de bord modifie pour vous. Pour le modifier à la main, utilisez le dossier monté ci-dessus, ou copiez-le aller-retour : `docker compose cp autobots:/data/config.json .`, modifiez, `docker compose cp config.json autobots:/data/config.json`, `docker compose restart`.
 
