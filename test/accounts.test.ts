@@ -225,7 +225,7 @@ describe('runner gating', () => {
       assert.equal(hx.taskOf(t.id).attempts[0]!.engine, 'fake');
 
       // A spend cap that is reached pauses the engine until next month, even with account room.
-      hx.runner.accounts = { list: () => [acct({ id: 'codex-bill', provider: 'codex', spendUsd: 40, source: 'manual' })], stop() {} } as unknown as Accounts;
+      hx.runner.accounts = { list: () => [acct({ id: 'codex-bill', provider: 'codex', spendUsd: 40, source: 'manual', fetchedAt: Date.now() })], stop() {} } as unknown as Accounts;
       writeFileSync(join(sb.home, 'limits.json'), JSON.stringify({ monthlyUsd: { codex: 30 } }));
       const q = hx.runner.quota('codex');
       assert.equal(q.state, 'exhausted');
