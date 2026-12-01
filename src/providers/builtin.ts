@@ -3,6 +3,46 @@ import type { ProviderPlugin } from './types.ts';
 /** Built-in provider plugins. All speak the OpenAI chat-completions protocol. */
 export const builtin: ProviderPlugin[] = [
   {
+    // LM Studio's local server. Held like any provider when it is not running.
+    id: 'lmstudio',
+    name: 'LM Studio (this computer)',
+    vars: [],
+    keyless: true,
+    baseUrl: 'http://localhost:1234/v1',
+    urlVar: 'LMSTUDIO_BASE_URL',
+    modelVar: 'LMSTUDIO_MODEL',
+    autoModel: true,
+    model: 'local-model',
+    priority: 12,
+    limits: 'none (your hardware)',
+  },
+  {
+    id: 'ollama',
+    name: 'Ollama (this computer)',
+    vars: [],
+    keyless: true,
+    baseUrl: 'http://localhost:11434/v1',
+    urlVar: 'OLLAMA_BASE_URL',
+    modelVar: 'OLLAMA_MODEL',
+    autoModel: true,
+    model: 'local-model',
+    priority: 13,
+    limits: 'none (your hardware)',
+  },
+  {
+    id: 'llamacpp',
+    name: 'llama.cpp server (this computer)',
+    vars: [],
+    keyless: true,
+    baseUrl: 'http://localhost:8080/v1',
+    urlVar: 'LLAMACPP_BASE_URL',
+    modelVar: 'LLAMACPP_MODEL',
+    autoModel: true,
+    model: 'local-model',
+    priority: 14,
+    limits: 'none (your hardware)',
+  },
+  {
     id: 'bionic',
     name: 'Bionic (this computer)',
     vars: [],
@@ -16,11 +56,11 @@ export const builtin: ProviderPlugin[] = [
     limits: 'none (your hardware)',
   },
   {
-    // The 4090's model, reached through Bionic. LM Link joins the computers and Bionic's local API answers for
-    // all of them, so this is the same server as `bionic`, pinned to the model that runs on the 4090 instead of
+    // A model on another of your computers (e.g. a GPU box), reached through Bionic. LM Link joins the computers and
+    // Bionic's local API answers for all of them, so this is the same server as `bionic`, pinned to that model instead of
     // whatever happens to be loaded here. Uses BIONIC_BASE_URL too, so one setting moves both.
     id: 'lmlink',
-    name: 'LM Link (4090, via Bionic)',
+    name: 'LM Link (via Bionic)',
     vars: [],
     keyless: true,
     baseUrl: 'http://localhost:1235/v1',
@@ -28,7 +68,7 @@ export const builtin: ProviderPlugin[] = [
     modelVar: 'LMLINK_MODEL',
     model: 'qwen/qwen3.8-27b',
     priority: 8,
-    limits: 'none (your 4090)',
+    limits: 'none (your linked computer)',
   },
   {
     id: 'groq',
@@ -150,12 +190,102 @@ export const builtin: ProviderPlugin[] = [
     signup: 'https://vercel.com/dashboard/ai-gateway',
   },
   {
+    // Models Ollama hosts at ollama.com, called directly (no local Ollama needed). Ids are the names ollama.com/api/tags lists.
+    id: 'ollamacloud',
+    name: 'Ollama Cloud',
+    vars: ['OLLAMA_API_KEY'],
+    baseUrl: 'https://ollama.com/v1',
+    model: 'glm-5.2',
+    fallbackModels: ['deepseek-v4-pro', 'gpt-oss:20b'],
+    priority: 54,
+    limits: 'free plan with a usage allowance that resets, more on paid plans',
+    signup: 'https://ollama.com/settings/keys',
+  },
+  {
+    // ModelScope API-Inference. Free daily credits: about 2 per call to a large model, 1 to a standard one.
+    // The international endpoint by default; set MODELSCOPE_BASE_URL to https://api-inference.modelscope.cn/v1 for a modelscope.cn account.
+    id: 'modelscope',
+    name: 'ModelScope',
+    vars: ['MODELSCOPE_API_KEY'],
+    baseUrl: 'https://api-inference.modelscope.ai/v1',
+    urlVar: 'MODELSCOPE_BASE_URL',
+    model: 'Qwen/Qwen3.5-397B-A17B',
+    fallbackModels: ['deepseek-ai/DeepSeek-V4.1-Flash', 'Qwen/Qwen3.5-122B-A10B'],
+    priority: 56,
+    limits: 'free, 200 credits a day (about 100 calls to a large model)',
+    quota: { requestsPerDay: 100 },
+    signup: 'https://modelscope.ai/my/myaccesstoken',
+  },
+  {
+    // SiliconFlow (siliconflow.cn). A few small models are free; set SILICONFLOW_BASE_URL to https://api.siliconflow.com/v1 for a siliconflow.com account.
+    id: 'siliconflow',
+    name: 'SiliconFlow',
+    vars: ['SILICONFLOW_API_KEY'],
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    urlVar: 'SILICONFLOW_BASE_URL',
+    model: 'Qwen/Qwen3-8B',
+    fallbackModels: ['THUDM/glm-4-9b-chat', 'deepseek-ai/DeepSeek-R1-0528-Qwen3-8B'],
+    priority: 58,
+    limits: 'free small models: 1,000 req/min, 50k tokens/min',
+    quota: { requestsPerMinute: 1000, tokensPerMinute: 50_000 },
+    signup: 'https://cloud.siliconflow.cn/account/ak',
+  },
+  {
+    // Requesty's router. Its free models share one allowance across all of them.
+    id: 'requesty',
+    name: 'Requesty (free models)',
+    vars: ['REQUESTY_API_KEY'],
+    baseUrl: 'https://router.requesty.ai/v1',
+    model: 'nvidia/nemotron-3-ultra-550b-a55b',
+    fallbackModels: ['google/gemma-4-31b-it', 'nvidia/nemotron-3-super-120b-a12b'],
+    priority: 62,
+    limits: 'free models: 20 req/min, 200 req/day',
+    quota: { requestsPerMinute: 20, requestsPerDay: 200 },
+    signup: 'https://app.requesty.ai/api-keys',
+  },
+  {
+    // MegaNova. Its $0 models are listed with zero prices on /models; the bigger Manta models need a $1 deposit.
+    id: 'meganova',
+    name: 'MegaNova',
+    vars: ['MEGANOVA_API_KEY'],
+    baseUrl: 'https://api.meganova.ai/v1',
+    model: 'mistralai/Mistral-Small-3.2-24B-Instruct-2506',
+    fallbackModels: ['meganova-ai/manta-pro-1.0', 'meganova-ai/manta-flash-1.0'],
+    priority: 68,
+    limits: 'free models on the free tier, daily message cap',
+    signup: 'https://console.meganova.ai/apiKeys',
+  },
+  {
+    // Pollinations' gen API. Every generation needs a key (sk_ or pk_), paid in "pollen" that the free tier tops up.
+    id: 'pollinations',
+    name: 'Pollinations',
+    vars: ['POLLINATIONS_API_KEY'],
+    baseUrl: 'https://gen.pollinations.ai/v1',
+    model: 'qwen-coder',
+    fallbackModels: ['openai', 'mistral'],
+    priority: 75,
+    limits: 'free pollen grant, then pay as you go',
+    signup: 'https://enter.pollinations.ai',
+  },
+  {
+    id: 'huggingface',
+    name: 'Hugging Face Inference Providers',
+    vars: ['HF_TOKEN'],
+    baseUrl: 'https://router.huggingface.co/v1',
+    model: 'deepseek-ai/DeepSeek-V4.1-Flash',
+    priority: 72,
+    limits: 'pay as you go (monthly credits on PRO)',
+    signup: 'https://huggingface.co/settings/tokens/new?ownUserPermissions=inference.serverless.write&tokenType=fineGrained',
+  },
+  {
     id: 'llm7',
     name: 'LLM7',
     vars: [],
     keyless: true,
     baseUrl: 'https://api.llm7.io/v1',
     model: 'gpt-oss-120b',
+    // LLM7's "whatever is up" selector, for when the pinned model is unavailable.
+    fallbackModels: ['default'],
     priority: 80,
     limits: 'anonymous about 30 req/min, higher with a free key; reliability varies',
     signup: 'https://token.llm7.io',

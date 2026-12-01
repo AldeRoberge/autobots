@@ -1,5 +1,4 @@
-// Google sign-in for the hosted dashboard. Copied from alderoberge/management (apps/worker/src/auth.ts), which follows
-// alderoberge/storage (apps/api/src/auth.ts). Only addresses in ALLOWED_EMAILS get a session.
+// Google sign-in for the hosted dashboard. Only addresses in ALLOWED_EMAILS get a session.
 // Dependency-free on purpose: HS256 sessions and RS256 Google identity tokens use WebCrypto only.
 // With any of the four settings missing, sign-in is closed, never open.
 
@@ -93,7 +92,7 @@ export function isConfigured(env: AuthEnv): boolean {
   );
 }
 
-// `base` is "/management" on the public host, "" on workers.dev.
+// `base` is "/autobots" on the public host, "" on workers.dev.
 export const redirectUri = (origin: string, base: string): string => `${origin}${base}/auth/callback`;
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);

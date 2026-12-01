@@ -6,7 +6,7 @@ import { sanitize, startPublisher } from '../src/publish.ts';
 
 const SECRET = 's'.repeat(40);
 const INGEST = 'i'.repeat(40);
-const ORIGIN = 'https://alderoberge.com';
+const ORIGIN = 'https://example.com';
 
 function env(over: Partial<Env> = {}): Env & { kv: Map<string, string> } {
   const kv = new Map<string, string>();
@@ -60,6 +60,30 @@ test('worker: ingest needs the token, then signed-in readers get the state marke
   assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
 });
 
+test('worker: every publishing computer shows up, with its tasks marked and its running branch', async () => {
+  const e = env();
+  const push = (body: unknown) => handle(new Request(ORIGIN + '/autobots/ingest', { method: 'PUT', headers: { authorization: `Bearer ${INGEST}` }, body: JSON.stringify(body) }), e);
+  const running = (id: string, repo: string) => ({ id, title: 't', repo, branch: `autobots/${id}` });
+  const pc = (name: string, taskId: string, repo: string) => ({
+    now: 1,
+    computer: { name, running: [running(taskId, repo)] },
+    tasks: [{ id: taskId, repo, status: 'running' }],
+    repos: [{ name: repo, open: 1 }, { name: 'shared', open: 1 }],
+    activity: [{ t: 1, level: 'info', msg: 'hi' }],
+    computers: [{ name, self: true, online: true, data: { name, running: [running(taskId, repo)] } }],
+  });
+  assert.equal((await push(pc('desk', 'a1', 'autobots'))).status, 200);
+  assert.equal((await push(pc('laptop', 'b2', 'management'))).status, 200);
+  assert.equal((await push(pc('desk', 'a1', 'autobots'))).status, 200); // a second push replaces, never duplicates
+  const s = await (await handle(get('/autobots/api/state', { cookie: await session() }), e)).json();
+  assert.deepEqual(s.computers.map((c: { name: string }) => c.name).sort(), ['desk', 'laptop']);
+  assert.ok(s.computers.every((c: { online: boolean }) => c.online));
+  assert.deepEqual(s.tasks.map((t: { id: string; computer: string }) => `${t.id}@${t.computer}`).sort(), ['a1@desk', 'b2@laptop']);
+  assert.equal(s.repos.find((r: { name: string }) => r.name === 'shared').open, 2);
+  assert.equal(s.computers.find((c: { name: string }) => c.name === 'laptop').data.running[0].branch, 'autobots/b2');
+  assert.equal(s.computer.running.length, 2);
+});
+
 test('worker: a short INGEST_TOKEN never authorizes a push', async () => {
   const e = env({ INGEST_TOKEN: 'short' });
   const r = await handle(new Request(ORIGIN + '/autobots/ingest', { method: 'PUT', headers: { authorization: 'Bearer short' }, body: JSON.stringify(state) }), e);
@@ -101,13 +125,13 @@ test('publish: off without url or token; pushes the state with the bearer token'
   assert.equal(startPublisher({ url: '', token: 't', minGapMs: 60_000 }, () => ({}), () => {}), null);
   const calls: { url: string; init: RequestInit }[] = [];
   const f = (async (url: string, init: RequestInit) => (calls.push({ url, init }), new Response('{}'))) as unknown as typeof fetch;
-  const p = startPublisher({ url: 'https://alderoberge.com/autobots', token: 'tok', minGapMs: 60_000 }, () => state, () => {}, f)!;
+  const p = startPublisher({ url: 'https://example.com/autobots', token: 'tok', minGapMs: 60_000 }, () => state, () => {}, f)!;
   await new Promise((r) => setTimeout(r, 20));
   p.poke(); // within the gap: waits, does not push again now
   await new Promise((r) => setTimeout(r, 20));
   p.stop();
   assert.equal(calls.length, 1);
-  assert.equal(calls[0]!.url, 'https://alderoberge.com/autobots/ingest');
+  assert.equal(calls[0]!.url, 'https://example.com/autobots/ingest');
   assert.equal(calls[0]!.init.method, 'PUT');
   assert.equal((calls[0]!.init.headers as Record<string, string>).authorization, 'Bearer tok');
   assert.ok(p.status().lastOkAt > 0);

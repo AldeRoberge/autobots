@@ -8,7 +8,7 @@ export type Outcome =
   | 'interrupted'
   | 'cancelled';
 export type Deliver = 'merge' | 'pr' | 'branch';
-export type Source = 'manual' | 'file' | 'ci' | 'goal' | 'scout' | 'deploy' | 'checks';
+export type Source = 'manual' | 'file' | 'ci' | 'goal' | 'scout' | 'deploy' | 'checks' | 'todo';
 
 /** A request typed into the chat box, fanned out into one child per repo. */
 export interface Goal {
@@ -94,6 +94,14 @@ export interface Attempt {
   delivered?: Deliver;
   prUrl?: string;
   files?: number;
+  /** Tokens the built-in agent sent and got back, per model. CLI engines do not report them. */
+  tokens?: TokenUse[];
+}
+
+export interface TokenUse {
+  model: string;
+  in: number;
+  out: number;
 }
 
 export interface Task {
@@ -131,6 +139,26 @@ export interface Task {
   parent?: string;
   /** How many deploy fixes in a row led to this task (0 for an ordinary task). */
   fixDepth?: number;
+  /**
+   * The newest fix found outside autobots: a commit or pull request carrying `Autobots-Task: <id>`, made by any AI or
+   * person from a copied prompt. Kept so the same commit is checked only once. `ok` is whether the repo's checks passed on it.
+   */
+  outside?: OutsideFix & { at: number; ok: boolean };
+  /** When someone reported this task done with POST /api/tasks/:id/done; autobots then looks for the fix right away. */
+  reportedAt?: number;
+}
+
+/** Where a fix made outside autobots was found. */
+export interface OutsideFix {
+  /** merged = on the default branch; pr = an open pull request; branch = a pushed or local branch not merged yet. */
+  kind: 'merged' | 'pr' | 'branch';
+  /** The commit that carries the marker (for a merged pull request, its merge commit). */
+  commit: string;
+  /** The commit the fix sits on, to tell its failures from ones that were already there. */
+  base?: string;
+  branch?: string;
+  prUrl?: string;
+  prNumber?: number;
 }
 
 /** What `repos.<name>.deploy` asks for. At least one of workflow, command or healthUrl is set. */
@@ -191,6 +219,8 @@ export interface State {
   projects?: Record<string, ProjectSwitches>;
   /** Per-provider request log, newest last, capped per provider (see Store.recordStat). */
   providerStats?: Record<string, ProviderStat[]>;
+  /** Per-provider, per-day roll-up of the same calls, kept for months (see providerhistory.ts). */
+  providerDaily?: Record<string, Record<string, import('./providerhistory.ts').DayRoll>>;
 }
 
 /**

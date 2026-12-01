@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
+import { backfill, rollStat } from './providerhistory.ts';
 import type { Activity, ProviderStat, State, Task } from './types.ts';
 
 /** Max request-log entries kept per provider. */
@@ -62,6 +63,8 @@ export class Store extends EventEmitter {
         renameSync(this.file, this.file + '.bad-' + Date.now());
       }
     }
+    // State saved before the daily roll-up existed: start it from the calls still in the log.
+    this.state.providerDaily ??= backfill(this.state.providerStats);
   }
 
   mutate(fn: (s: State) => void) {
@@ -78,6 +81,7 @@ export class Store extends EventEmitter {
       const log = (all[provider] ??= []);
       log.push(stat);
       if (log.length > STATS_CAP) log.splice(0, log.length - STATS_CAP);
+      rollStat((s.providerDaily ??= {}), provider, stat);
     });
   }
 
