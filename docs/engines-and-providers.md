@@ -68,6 +68,7 @@ Providers are OpenAI-compatible chat endpoints. They are tried in priority order
 | --- | --- | --- | --- |
 | `lmstudio` | [LM Studio](https://lmstudio.ai) on this computer | none | `http://localhost:1234/v1`; uses the loaded model. `LMSTUDIO_BASE_URL`, `LMSTUDIO_MODEL`. |
 | `bionic`, `lmlink` | a local model server | none | See [above](#lmlink-and-bionic-local-models). |
+| `ollama` | [Ollama](https://ollama.com) on this computer | none | `http://localhost:11434/v1`; uses the loaded model. `OLLAMA_BASE_URL`, `OLLAMA_MODEL`. |
 | `groq` | [Groq](https://console.groq.com/keys) | `GROQ_API_KEY` | free tier |
 | `cerebras` | [Cerebras](https://cloud.cerebras.ai) | `CEREBRAS_API_KEY` | free tier |
 | `sambanova` | [SambaNova](https://cloud.sambanova.ai/apis) | `SAMBANOVA_API_KEY` | free tier |
@@ -77,6 +78,12 @@ Providers are OpenAI-compatible chat endpoints. They are tried in priority order
 | `zai` | [Z.ai](https://z.ai/manage-apikey/apikey-list) | `ZAI_API_KEY` | free flash model |
 | `openrouter` | [OpenRouter](https://openrouter.ai/keys) | `OPENROUTER_API_KEY` | `:free` models |
 | `cloudflare` | [Cloudflare Workers AI](https://dash.cloudflare.com/profile/api-tokens) | `CLOUDFLARE_AI_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | free daily allowance |
+| `ollamacloud` | [Ollama Cloud](https://ollama.com/settings/keys) | `OLLAMA_API_KEY` | free plan allowance; models hosted at ollama.com, no local Ollama needed |
+| `modelscope` | [ModelScope](https://modelscope.ai) | `MODELSCOPE_API_KEY` | free daily credits. A modelscope.cn account: set `MODELSCOPE_BASE_URL=https://api-inference.modelscope.cn/v1`. |
+| `siliconflow` | [SiliconFlow](https://cloud.siliconflow.cn/account/ak) | `SILICONFLOW_API_KEY` | a few free small models. A siliconflow.com account: set `SILICONFLOW_BASE_URL=https://api.siliconflow.com/v1`. |
+| `requesty` | [Requesty](https://app.requesty.ai/api-keys) | `REQUESTY_API_KEY` | free models, 200 requests a day shared |
+| `meganova` | [MegaNova](https://console.meganova.ai/apiKeys) | `MEGANOVA_API_KEY` | free models on the free tier |
+| `pollinations` | [Pollinations](https://enter.pollinations.ai) | `POLLINATIONS_API_KEY` | free pollen grant, then pay as you go |
 | `vercel` | [Vercel AI Gateway](https://vercel.com/dashboard/ai-gateway) | `AI_GATEWAY_API_KEY` | monthly credit |
 | `deepseek` | [DeepSeek](https://platform.deepseek.com/api_keys) | `DEEPSEEK_API_KEY` | paid, cheap |
 | `llm7` | [LLM7](https://token.llm7.io) | none | anonymous; reliability varies |
