@@ -198,7 +198,7 @@ The notice after a veto has **Undo**. Vetoed ideas are listed, however old, in t
 
 Providers are OpenAI-compatible chat endpoints. The registry tries usable providers in priority order (lower runs first), and fails over on any error. A provider that fails is held for a time chosen by its error kind. `lmlink` at priority 8 is a linked computer's model through Bionic and LM Link, `bionic` at priority 10 is the local model; hosted free tiers follow.
 
-Built-in providers: `lmlink` (see below), `bionic` (keyless, `http://localhost:1235/v1` by default; override with the `BIONIC_BASE_URL` env var or `vars.BIONIC_BASE_URL` for `bionic` in `data/keys.json`; it uses whichever model the local server has loaded, or the one you name with `BIONIC_MODEL`), `groq`, `cerebras`, `nvidia`, `gemini`, `mistral`, `zai`, `openrouter`, `cloudflare`, `deepseek`, `sambanova`, `vercel`, `llm7`.
+Built-in providers: `lmlink` (see below), `bionic` (keyless, `http://localhost:1235/v1` by default; override with the `BIONIC_BASE_URL` env var or `vars.BIONIC_BASE_URL` for `bionic` in `data/keys.json`; it uses whichever model the local server has loaded, or the one you name with `BIONIC_MODEL`), `groq`, `cerebras`, `nvidia`, `gemini`, `mistral`, `zai`, `openrouter`, `cloudflare`, `deepseek`, `sambanova`, `vercel`, `ollama` (keyless, `http://localhost:11434/v1`; `OLLAMA_BASE_URL`, `OLLAMA_MODEL`), `ollamacloud`, `modelscope`, `siliconflow`, `requesty`, `meganova`, `pollinations`, `llm7`.
 
 ### LM Link
 
@@ -521,6 +521,7 @@ Replace the path with your own. If `node` is not on the PATH for scheduled tasks
 - **Usage history.** Every account poll is sampled into `data/history.json` (14 days). Trends and "full around" times are estimates (`autobots usage`).
 - **Desktop notifications** when an account window crosses 90%, reaches 100% or resets: a toast on Windows, Notification Center on macOS, `notify-send` on Linux. `NOTIFY=off` turns them off.
 - **LM Studio** is a provider (`lmstudio`, `http://localhost:1234/v1`; `LMSTUDIO_BASE_URL`, `LMSTUDIO_MODEL`).
+- **Ollama** is a provider too (`ollama`, `http://localhost:11434/v1`; `OLLAMA_BASE_URL`, `OLLAMA_MODEL`).
 - **Other agents** running on this computer: `autobots agents`.
 - **Read-only commands** against the running server: `why <id>`, `runs [n]`, `repos`, `spend`, `usage`, `ai`.
 - **Start at logon:** `powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1` (`-Remove` undoes it).

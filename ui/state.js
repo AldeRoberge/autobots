@@ -72,6 +72,6 @@ const ENGINES = {
 export const engineInfo = (id) => ENGINES[id] || { icon: '🛠️', name: id ? id[0].toUpperCase() + id.slice(1) : '?', what: 'custom command' };
 export const engineName = (id) => engineInfo(id).name;
 
-export const PROVIDER_ICONS = { lmlink: '🔗', bionic: '🖥️', groq: '⚡', cerebras: '🧠', nvidia: '🟩', gemini: '✨', mistral: '🌬️', zai: '🔷',openrouter: '🔀', cloudflare: '☁️', deepseek: '🐋', github: '🐙' };
+export const PROVIDER_ICONS = { lmlink: '🔗', bionic: '🖥️', groq: '⚡', cerebras: '🧠', nvidia: '🟩', gemini: '✨', mistral: '🌬️', zai: '🔷',openrouter: '🔀', cloudflare: '☁️', deepseek: '🐋', ollama: '🦙', ollamacloud: '🦙', modelscope: '🔭', siliconflow: '🪨', requesty: '🧭', meganova: '🌟', pollinations: '🐝', github: '🐙' };
 /** Seconds between the connection help's own tries to reach the runner. */
 export const RETRY_EVERY = 10;

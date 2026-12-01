@@ -92,7 +92,7 @@ export function chatRoutes(s: ServerCtx): Route[] {
     { method: 'GET', path: '/api/chat/external', handle: ({ res, url }) => json(res, 200, { chats: listExternal(needRepo(url.searchParams.get('repo')).path) }) },
     {
       method: 'GET',
-      path: /^\/api\/chat\/external\/([a-z]+:[A-Za-z0-9._-]+)$/,
+      path: /^\/api\/chat\/external\/([a-z]+(?::|%3A)[A-Za-z0-9._-]+)$/i, // the dashboard sends the colon encoded (claude%3A<uuid>)
       handle: ({ res, params }) => {
         const c = readExternal(decodeURIComponent(params[0]!));
         if (!c) throw new HttpError(404, 'no_such_chat', `no outside chat matches "${params[0]}"`);
