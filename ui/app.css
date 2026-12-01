@@ -1130,3 +1130,28 @@ a.orch:hover, a.orch-h:hover { text-decoration: none; background: var(--subtle);
 .utab[aria-current="page"] .ico { color: var(--fg); }
 .utab[aria-current="page"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 6px 6px 0 0; background: var(--c2); }
 .utab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-md); }
+
+/* ───────── IDE work surface (panels/workspace.js) ───────── */
+.ws { display: flex; height: 100%; min-height: 320px; border: 1px solid var(--line, #2a2f3a); border-radius: 8px; overflow: hidden; font-size: 13px; }
+.ws-side { width: 240px; flex: none; overflow: auto; border-right: 1px solid var(--line, #2a2f3a); }
+.ws-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.ws-head { display: flex; gap: 4px; padding: 6px; position: sticky; top: 0; background: inherit; }
+.ws-seg { background: none; border: 0; color: inherit; opacity: .6; padding: 3px 8px; border-radius: 6px; cursor: pointer; }
+.ws-seg.on { opacity: 1; background: rgba(127, 127, 127, .18); }
+.ws-row { display: flex; align-items: center; gap: 4px; padding: 2px 8px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ws-row:hover, .ws-row:focus-visible { background: rgba(127, 127, 127, .15); outline: none; }
+.ws-ic { width: 12px; opacity: .7; }
+.ws-st { margin-left: auto; font-size: 11px; opacity: .85; }
+.ws-M { color: #d9a441; } .ws-A, .ws-U { color: #4cb782; } .ws-D { color: #e5534b; }
+.ws-tabs { display: flex; overflow-x: auto; border-bottom: 1px solid var(--line, #2a2f3a); flex: none; min-height: 30px; }
+.ws-tab { display: flex; align-items: center; gap: 6px; padding: 5px 10px; cursor: pointer; opacity: .65; white-space: nowrap; }
+.ws-tab.on { opacity: 1; box-shadow: inset 0 -2px 0 currentColor; }
+.ws-x { background: none; border: 0; color: inherit; cursor: pointer; opacity: .6; }
+.ws-body { flex: 1; overflow: auto; }
+.ws-empty { padding: 14px; opacity: .6; }
+.ws-code-wrap { display: flex; min-width: max-content; }
+.ws-gutter { padding: 8px 10px; text-align: right; opacity: .4; user-select: none; font: 12px/1.55 ui-monospace, Menlo, Consolas, monospace; }
+.ws-code { margin: 0; padding: 8px 12px; font: 12px/1.55 ui-monospace, Menlo, Consolas, monospace; tab-size: 2; flex: 1; }
+.ws-diff .df-add { background: rgba(76, 183, 130, .16); } .ws-diff .df-del { background: rgba(229, 83, 75, .16); } .ws-diff .df-hunk { color: #6cb6ff; }
+.tk-c { color: #7d8590; font-style: italic; } .tk-s { color: #8bc47a; } .tk-n { color: #d9a441; } .tk-k { color: #c586c0; }
+@media (max-width: 760px) { .ws { flex-direction: column; } .ws-side { width: auto; max-height: 40%; border-right: 0; border-bottom: 1px solid var(--line, #2a2f3a); } }
