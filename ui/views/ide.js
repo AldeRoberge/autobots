@@ -3,12 +3,13 @@
 // The code viewer opens on the right only while a file is open. Built on /api/chat/* and /api/files/* (docs/chat-api.md).
 // It is built once and updates itself, so a runner update does not wipe a half-typed message.
 import { api } from '../lib/api.js';
+import { copyBtn } from '../lib/clipboard.js';
 import { toast } from '../lib/dialog.js';
 import { h, ico } from '../lib/dom.js';
 import { md } from '../lib/markdown.js';
 import { S } from '../state.js';
 
-const st = { repo: '', chat: /** @type {any} */ (null), file: '', open: /** @type {Set<string>} */ (new Set()), busy: false };
+const st = { repo: '', chat: /** @type {any} */ (null), file: '', open: /** @type {Set<string>} */ (new Set()), busy: false, openP: /** @type {Set<string>} */ (new Set()) };
 
 /**
  * Stream one turn from /send: calls `on` for every server-sent frame.
@@ -42,7 +43,7 @@ export function ideView() {
   const side = h('aside', { class: 'ide-side' });
   const code = h('section', { class: 'ide-code', hidden: true });
   const main = h('section', { class: 'ide-main' });
-  const root = h('div', { class: 'ide' }, side, main, code);
+  const root = h('div', { class: 'ide' }, side, main, code, h('div', { class: 'ide-scrim', onclick: () => root.classList.remove('nav-on') }));
   const q = encodeURIComponent;
   /** @type {string[]} */ const sent = []; // what was typed this visit, for the Up arrow
   let hist = -1;
@@ -67,20 +68,30 @@ export function ideView() {
       }));
     } catch (e) { into.replaceChildren(h('div', { class: 'muted', style: 'padding:6px' }, e.message)); }
   }
+  /** Every project with its most recent chats, newest activity first; the project you are in stays open. */
   async function refreshChats() {
     try {
-      const { sessions } = await api(`/api/chat/sessions?repo=${q(st.repo)}`);
-      chatList.replaceChildren(...(sessions.length
-        ? sessions.map((c) => h('button', { type: 'button', class: `ide-row${st.chat?.id === c.id ? ' on' : ''}`, title: c.preview, onclick: () => openChat(c.id) }, c.busy ? h('span', { class: 'spinner', style: 'width:10px;height:10px' }) : null, h('span', { class: 'ide-t' }, c.title || 'New chat')))
-        : [h('div', { class: 'muted', style: 'padding:6px 8px' }, 'No chats yet.')]));
+      const { projects } = await api('/api/chat/projects');
+      st.openP.add(st.repo);
+      chatList.replaceChildren(...projects.map((p) => {
+        const open = st.openP.has(p.name);
+        const head = h('button', { type: 'button', class: `ide-row ide-prow${p.name === st.repo ? ' cur' : ''}`, 'aria-expanded': String(open), title: p.path,
+          onclick: () => { if (p.name !== st.repo) { switchRepo(p.name); st.openP.add(p.name); } else if (open) st.openP.delete(p.name); else st.openP.add(p.name); refreshChats(); } },
+        ico('chevron', `ide-pc${open ? ' open' : ''}`), h('span', { class: 'ide-t' }, p.name), p.chats ? h('span', { class: 'cnt' }, p.chats) : null);
+        const kids = !open ? null : h('div', { class: 'ide-kids' }, p.recent.length
+          ? p.recent.map((c) => h('button', { type: 'button', class: `ide-row${st.chat?.id === c.id ? ' on' : ''}`, title: c.preview, onclick: () => { if (p.name !== st.repo) switchRepo(p.name); root.classList.remove('nav-on'); openChat(c.id); } }, c.busy ? h('span', { class: 'spinner', style: 'width:10px;height:10px' }) : null, h('span', { class: 'ide-t' }, c.title || 'New chat')))
+          : [h('div', { class: 'muted', style: 'padding:4px 8px;font-size:12px' }, 'No chats yet.')]);
+        return h('div', { class: 'ide-proj-g' }, head, kids);
+      }));
     } catch (e) { chatList.replaceChildren(h('div', { class: 'muted', style: 'padding:6px 8px' }, e.message)); }
   }
-  const picker = h('select', {
-    'aria-label': 'Project',
-    onchange: (e) => { st.repo = e.target.value; st.chat = null; sel = 'auto'; model = ''; st.file = ''; st.open.clear(); loadDir('', tree, 0); refreshChats(); paintChat(); paintCode(null); },
-  }, repos.map((n) => h('option', { value: n, selected: n === st.repo }, n)));
-  const newBtn = h('button', { class: 'ide-new', type: 'button', title: 'New chat', 'aria-label': 'New chat', onclick: () => { st.chat = null; st.busy = false; sel = 'auto'; model = ''; paintChat(); refreshChats(); input.focus(); } }, ico('plus'));
-  side.append(h('div', { class: 'ide-proj' }, picker, newBtn), chatList, filesBox);
+  function switchRepo(n) {
+    st.repo = n; st.chat = null; sel = 'auto'; model = ''; st.file = ''; st.open.clear();
+    navBtn.lastChild.textContent = n;
+    loadDir('', tree, 0); paintChat(); paintCode(null);
+  }
+  const newBtn = h('button', { class: 'ide-new', type: 'button', title: 'New chat', 'aria-label': 'New chat', onclick: () => { st.chat = null; st.busy = false; sel = 'auto'; model = ''; root.classList.remove('nav-on'); paintChat(); refreshChats(); input.focus(); } }, ico('plus'));
+  side.append(h('div', { class: 'ide-proj' }, h('b', { class: 'grow' }, 'Projects'), newBtn), chatList, filesBox);
 
   // ───────── right: code viewer, only while a file is open ─────────
   async function openFile(path) {
@@ -176,7 +187,8 @@ export function ideView() {
   });
   const composer = h('div', { class: 'ide-composer' }, input, h('div', { class: 'ide-ctl' }, backendBtn, modelBtn, h('span', { class: 'grow' }), stopBtn, sendBtn));
   const title = h('div', { class: 'ide-title', hidden: true });
-  main.append(title, log, h('div', { class: 'ide-dock' }, composer, h('div', { class: 'ide-hint muted' }, 'Enter to send · Shift+Enter for a new line · Esc to stop')));
+  const navBtn = h('button', { class: 'ide-navbtn', type: 'button', 'aria-label': 'Projects and chats', title: 'Projects and chats', onclick: () => root.classList.toggle('nav-on') }, ico('projects'), h('span', { class: 'ide-t' }, st.repo));
+  main.append(h('div', { class: 'ide-top' }, navBtn), title, log, h('div', { class: 'ide-dock' }, composer, h('div', { class: 'ide-hint muted' }, 'Enter to send · Shift+Enter for a new line · Esc to stop')));
   api('/api/chat/backends').then((r) => {
     backends = r.backends; paintCtl();
   }).catch(() => {});
@@ -198,7 +210,7 @@ export function ideView() {
   }
   const who = (m) => (m.backend || 'assistant').replace(/^(engine|provider):/, '');
   const userMsg = (m) => h('div', { class: 'ide-msg user' }, m.content);
-  const asstMsg = (m) => h('div', { class: `ide-msg assistant${m.error ? ' err' : ''}` }, h('span', { class: 'ide-dot', title: who(m) + (m.ms ? ` · ${Math.round(m.ms / 1000)}s` : '') }, '●'), h('div', { class: 'ide-body' }, body(m.content)));
+  const asstMsg = (m) => h('div', { class: `ide-msg assistant${m.error ? ' err' : ''}` }, h('span', { class: 'ide-dot', title: who(m) + (m.ms ? ` · ${Math.round(m.ms / 1000)}s` : '') }, '●'), h('div', { class: 'ide-body' }, body(m.content), m.error || !m.content ? null : h('div', { class: 'ide-foot' }, copyBtn(() => m.content))));
   /** Re-send `text`, first moving the chat to `backendId` ('auto' lets the server's order decide). */
   async function retryWith(text, backendId) {
     if (st.busy) return;
