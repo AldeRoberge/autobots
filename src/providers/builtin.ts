@@ -71,20 +71,6 @@ export const builtin: ProviderPlugin[] = [
     limits: 'none (your linked computer)',
   },
   {
-    // Ollama's local server. Keyless like LM Studio; held like any provider when it is not running.
-    id: 'ollama',
-    name: 'Ollama (this computer)',
-    vars: [],
-    keyless: true,
-    baseUrl: 'http://localhost:11434/v1',
-    urlVar: 'OLLAMA_BASE_URL',
-    modelVar: 'OLLAMA_MODEL',
-    autoModel: true,
-    model: 'local-model',
-    priority: 14,
-    limits: 'none (your hardware)',
-  },
-  {
     id: 'groq',
     name: 'Groq',
     vars: ['GROQ_API_KEY'],
