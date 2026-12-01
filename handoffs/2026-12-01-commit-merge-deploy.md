@@ -4,9 +4,9 @@
 User asked: "commit all, merge all, deploy". Interpreted as: commit the working tree on `main`, merge `origin/main` (4 commits ahead of local), push, and deploy the hosted dashboard worker via `scripts/deploy-worker.ps1`. The ~60 stale remote feature branches are NOT merged (no sensible way to merge them all; most are already merged or superseded).
 
 ## Status
-- [ ] Commit working tree
-- [ ] Merge origin/main
-- [ ] Typecheck/tests
+- [x] Commit working tree (conflict markers had been committed; resolved in follow-up commit)
+- [x] Merge origin/main (conflicts in configuration.md, builtin.ts, app.css, ide.js; IDE took local side, duplicate ollama provider removed)
+- [x] Typecheck/tests (598 pass)
 - [ ] Push
 - [ ] Deploy worker
 
