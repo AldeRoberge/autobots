@@ -1,6 +1,7 @@
 // @ts-check
 // The Settings tab and themes.
 import { h } from '../lib/dom.js';
+import { LANGS, currentLang, setLang } from '../lib/i18n.js';
 import { view } from '../shell/nav.js';
 import { render } from '../shell/render.js';
 import { S } from '../state.js';
@@ -37,8 +38,14 @@ export function settingsView() {
       sw, h('b', null, t.name), h('span', { class: 'muted sm' }, t.note));
   }));
   const ob = S.onboarding;
+  const lang = currentLang();
+  const langs = h('div', { class: 'theme-grid', role: 'group', 'aria-label': 'Language' }, LANGS.map((l) =>
+    h('button', { type: 'button', class: 'theme-opt', 'aria-pressed': lang === l.id ? 'true' : 'false', lang: l.id, 'data-notr': true, onclick: () => setLang(l.id) },
+      h('b', null, l.name))));
   return h('div', null,
     h('h2', null, 'Settings'),
+    h('h3', null, 'Language'),
+    langs,
     h('h3', null, 'Theme'),
     grid,
     ob && !S.hosted ? [

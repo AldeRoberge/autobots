@@ -38,7 +38,8 @@ export async function saveOrder(names, focus, msg = 'Project order saved') {
   refocus(focus);
   try {
     await api('/api/repos/order', { order: names });
-    toast(msg);
+    const back = prev.manualOrder ? prev.repos.map((r) => r.name) : null;
+    toast(msg, false, { label: 'Undo', icon: 'undo', run: () => saveOrder(back, focus, 'Order restored') });
   } catch (e) {
     Object.assign(S, prev);
     render(true);

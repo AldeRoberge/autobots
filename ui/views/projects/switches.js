@@ -16,7 +16,7 @@ async function setSwitch(name, key, on) {
   $(`tr.p-row[data-name="${CSS.escape(name)}"] [data-switch="${key}"]`)?.focus({ preventScroll: true });
   try {
     await api('/api/repos/switch', { repo: name, key, on });
-    toast(`${SWITCH_SAID[key]} ${on ? 'on' : 'off'} for ${name}`);
+    toast(`${SWITCH_SAID[key]} ${on ? 'on' : 'off'} for ${name}`, false, { label: 'Undo', icon: 'undo', run: () => setSwitch(name, key, !on) });
   } catch (e) {
     r.switches = prev;
     render(true);

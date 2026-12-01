@@ -228,10 +228,14 @@ export function modelPicker(p) {
       note.textContent = 'could not list models (' + e.message + '); use Other…';
     }
   };
-  const save = async (value) => {
+  const save = async (value, quiet = false) => {
+    const before = p.model;
     try {
       await api('/api/providers/' + p.id + '/model', { model: value });
-      toast(value ? p.name + ' will use ' + value : p.name + ' is back on its default model');
+      p.model = value || null;
+      const said = value ? p.name + ' will use ' + value : p.name + ' is back on its default model';
+      if (quiet) toast(said);
+      else toast(said, false, { label: 'Undo', icon: 'undo', run: async () => { await save(before || '', true); sel.value = before || ''; } });
     } catch (e) {
       toast(e.message, true);
       sel.value = p.model;

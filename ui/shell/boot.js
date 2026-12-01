@@ -7,6 +7,7 @@ import { act } from '../lib/dialog.js';
 import { $, h } from '../lib/dom.js';
 import { fmtKB } from '../lib/format.js';
 import { spinner } from '../lib/progress.js';
+import { ideStartBlank } from '../views/ide.js';
 import { ASK, askToggle } from '../panels/ask.js';
 import { closeDrawer, drawerId } from '../panels/drawer.js';
 import { buildCmd } from './command.js';
@@ -91,7 +92,7 @@ export function boot() {
   sizeHeader();
   $('#pause').onclick = () => act('/api/runner', { paused: !S.computer.paused });
   $('#scrim').onclick = closeDrawer;
-  $('#askbtn').onclick = () => askToggle();
+  $('#askbtn').onclick = () => { ideStartBlank(); if (location.hash === '#ide') render(true); else location.hash = '#ide'; };
   $('#theme').onclick = () => {
     const cur = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
     applyTheme(cur === 'dark' ? 'light' : 'dark');

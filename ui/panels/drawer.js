@@ -12,6 +12,7 @@ import { TABS, view } from '../shell/nav.js';
 import { VIEWS } from '../shell/render.js';
 import { S, STATUS, askLine, engineName, task, taskBadge } from '../state.js';
 import { branchChip } from '../views/team.js';
+import { diffBody, diffMeta, prTextBox } from '../views/task-diff.js';
 
 // ───────── drawer ─────────
 export let drawerId = null;
@@ -28,7 +29,7 @@ export function setUrl(name, id) {
 export function parseUrl() {
   const [n, ...rest] = location.hash.slice(1).split('/');
   if (n === 'project') return rest[0] ? { name: n, project: decodeURIComponent(rest[0]), id: rest[1] ? decodeURIComponent(rest.slice(1).join('/')) : null } : { name: 'projects', id: null };
-  return { name: VIEWS[n] ? n : 'home', id: rest.length ? decodeURIComponent(rest.join('/')) : null };
+  return { name: VIEWS[n === 'stats' ? 'activity' : n] ? (n === 'stats' ? 'activity' : n) : 'home', id: rest.length ? decodeURIComponent(rest.join('/')) : null };
 }
 /** The breadcrumb trail in the header, like GitHub's "owner / repo": autobots / Projects / <project> / <task>. The last crumb is the page you are on. */
 export function paintCrumbs() {
@@ -128,7 +129,8 @@ function deploySection(d) {
 const dOpen = new Set();
 /** A folded part of the task panel: a one-line summary that opens to the full detail. */
 function fold(key, title, meta, ...kids) {
-  return h('details', { class: 'dfold', open: dOpen.has(key) || null, ontoggle: (e) => (e.currentTarget.open ? dOpen.add(key) : dOpen.delete(key)) },
+  // The Changes part loads its diff when opened, so opening it redraws the panel once.
+  return h('details', { class: 'dfold', open: dOpen.has(key) || null, ontoggle: (e) => ((e.currentTarget.open ? dOpen.add(key) : dOpen.delete(key)), key === 'changes' && renderDrawer()) },
     h('summary', null, h('span', { class: 'dfold-t' }, title), meta ? h('span', { class: 'dfold-m' }, meta) : null, h('span', { class: 'dfold-c', 'aria-hidden': 'true' }, ico('chevron', '', 12))),
     h('div', { class: 'dfold-b' }, kids));
 }
@@ -209,6 +211,7 @@ export function renderDrawer() {
         chatSection(),
         fold('request', 'Request', t.prompt ? null : 'not saved', t.prompt ? h('div', { class: 'prompt' }, t.prompt) : h('div', { class: 'muted dempty' }, 'No request text was saved for this task.')),
         fold('attempts', 'Attempts', t.attempts.length ? `${t.attempts.length}${failedN ? ` · ${failedN} failed` : ''}` : 'none yet', t.attempts.length ? h('div', { class: 'tl' }, tl) : h('div', { class: 'muted dempty' }, 'No attempts yet. Progress shows up here once work starts.')),
+        fold('changes', 'Changes', diffMeta(t), dOpen.has('changes') ? h('div', null, diffBody(t, renderDrawer), h('div', { style: 'margin-top:12px' }, prTextBox(t, renderDrawer))) : null),
         fold('output', 'Live output', logEl?.meta, h('div', { class: 'dfold-tools' }, copyBtn(() => logEl?.plain() || '')), logEl))),
   );
 }

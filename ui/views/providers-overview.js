@@ -19,6 +19,25 @@ const POV_METRICS = {
   tokens: ['Tokens', (r) => r.tokens, (v) => compact(v)],
   failed: ['Failures', (r) => r.errors + r.timeouts, (v) => v.toLocaleString()],
 };
+/**
+ * What the same tokens would have cost on OpenAI's API, in USD per million tokens [in, out]. Each provider's model is matched to the
+ * closest OpenAI tier by size: small models to gpt-5-nano, mid-size to gpt-5-mini, large or unknown to gpt-5. List prices; a rough guide.
+ */
+const OPENAI_TIERS = {
+  nano: ['gpt-5-nano', 0.05, 0.4],
+  mini: ['gpt-5-mini', 0.25, 2],
+  full: ['gpt-5', 1.25, 10],
+};
+function openaiTier(model) {
+  const m = String(model || '').toLowerCase();
+  const size = Number(/(\d+(?:\.\d+)?)\s*b\b/.exec(m)?.[1]);
+  if (/nano|tiny|\b(1|3)b\b|-8b|-7b/.test(m) || (size && size <= 10)) return OPENAI_TIERS.nano;
+  if (/mini|small|flash|lite|haiku|-(20|32|70|72|120)b|gpt-oss-120b|scout|maverick/.test(m) || (size && size < 200)) return OPENAI_TIERS.mini;
+  return OPENAI_TIERS.full;
+}
+/** Money saved by one provider's tokens versus the OpenAI tier of its current model. */
+const savedOf = (model, tin, tout) => { const [, pi, po] = openaiTier(model); return (tin * pi + tout * po) / 1e6; };
+const usd = (v) => (v >= 100 ? `$${Math.round(v).toLocaleString()}` : v >= 0.01 || v === 0 ? `$${v.toFixed(2)}` : '<$0.01');
 const pctOf = (v) => (v == null ? '–' : `${Math.round(v * 100)}%`);
 
 /** The six busiest providers get a colour each (fixed order, same in every chart); the rest fold into one grey "others" series. */
@@ -38,6 +57,8 @@ function povModel() {
       perDay: { n: hist.days.map((_, i) => sum((r) => r.perDay.n[i])), ok: hist.days.map((_, i) => sum((r) => r.perDay.ok[i])), tokens: hist.days.map((_, i) => sum((r) => r.perDay.tokens[i])), rate7: hist.days.map(() => null) },
     });
   }
+  const modelOf = (id) => S.providers.find((p) => p.id === id)?.model;
+  for (const r of ranked) r.saved = savedOf(modelOf(r.id), r.tokensIn || 0, r.tokensOut || 0);
   const colorOf = new Map(series.map((s) => [s.id, s.color]));
   const calls = ranked.reduce((s, r) => s + r.calls, 0);
   const ok = ranked.reduce((s, r) => s + r.ok, 0);
@@ -46,7 +67,7 @@ function povModel() {
   return {
     days: hist.days, starts: hist.starts || hist.days.map((d) => Date.parse(d + 'T00:00:00Z')), stepMs: hist.stepMs || 86400000, series, ranked, nameOf,
     colorOf: (id) => colorOf.get(id) || 'var(--s-other)',
-    total: { calls, ok, rate: calls ? ok / calls : null, avgMs: okLatN ? Math.round(okLat / okLatN) : null, tokens: ranked.reduce((s, r) => s + r.tokens, 0) },
+    total: { calls, ok, rate: calls ? ok / calls : null, avgMs: okLatN ? Math.round(okLat / okLatN) : null, tokens: ranked.reduce((s, r) => s + r.tokens, 0), saved: ranked.reduce((s, r) => s + r.saved, 0) },
   };
 }
 
@@ -304,6 +325,7 @@ export function providersOverview() {
       kpi('worked', pctOf(t.rate), rateCls),
       kpi('typical reply', t.avgMs == null ? '–' : niceMs(t.avgMs)),
       kpi('tokens', compact(t.tokens)),
+      Object.assign(kpi('money saved', usd(t.saved), 's-delivered'), { title: "What these tokens would have cost on OpenAI instead. Each provider's model is priced as the closest of gpt-5-nano, gpt-5-mini or gpt-5 (list prices, last 30 days)." }),
       kpi('providers used', String(real.length))),
     h('div', { class: 'pov-grid' },
       h('div', { class: 'pov-card' }, h('h3', null, 'Reliability over time', h('span', { class: 'muted' }, `calls that worked, trailing ${povTrail(m)}`)), povLegend(m.series.filter((s) => s.id !== '_other')), povLine(m)),
@@ -316,7 +338,7 @@ export function providersOverview() {
         top(timed).map((r) => ({ id: r.id, name: m.nameOf(r.id), color: m.colorOf(r.id), value: niceMs(r.avgMs), detail: r.ok.toLocaleString() })), 'Needs a provider with 3 working calls.', ['Provider', 'Typical reply', 'Working calls']),
       povBoard('Busiest', 'calls sent',
         top([...real].sort((a, b) => b.calls - a.calls)).map((r) => ({ id: r.id, name: m.nameOf(r.id), color: m.colorOf(r.id), value: r.calls.toLocaleString(), detail: compact(r.tokens) })), 'No calls yet.', ['Provider', 'Calls sent', 'Tokens']),
-      povBoard('Engines', 'attempts delivered, same ranking as Stats',
+      povBoard('Engines', 'attempts delivered, same ranking as Activity',
         engines.map((e) => ({ name: cap(e.engine), color: null, value: pctOf(e.rate), detail: `${e.delivered} of ${e.runs}`, tip: `Score ${pctOf(e.score)}` })), 'No engine has finished an attempt yet.', ['Engine', 'Delivered', 'Attempts'])));
   povFocus(null, root); // a pinned provider stays lit across a redraw
   requestAnimationFrame(povResync); // and so does whatever the pointer is resting on
@@ -372,7 +394,7 @@ function improvement() {
       const seen = probeSeen.get(p.id);
       const tested = seen ? ` Tested ${fmtWhen(seen.at, 'ago')}: ${seen.text}.${seen.ok ? ' The percentage is past calls, so it only rises as new calls succeed. A faster model helps.' : ''}` : '';
       const pick = S.hosted ? null : h('button', { type: 'button', class: 'btn sm', title: 'Open this provider and pick another model', onclick: () => changeModel(p) }, 'Change model');
-      g.fix.push({ ...row, why: `Reachable, but only ${pctOf(r.rate)} of its last ${r.calls.toLocaleString()} calls worked. ${r.errors > r.timeouts ? 'Mostly errors: check the model and key.' : 'Mostly timeouts: try a faster model.'}${tested}`, acts: [pick, testBtn(p)] });
+      g.fix.push({ ...row, why: `Reachable, but ${r.ok ? `only ${pctOf(r.rate)}` : 'none'} of its last ${r.calls.toLocaleString()} calls worked. ${r.errors > r.timeouts ? 'Mostly errors: check the model and key.' : 'Mostly timeouts: try a faster model.'}${tested}`, acts: [pick, testBtn(p)] });
     }
     else g.good.push({ ...row, score: r?.score ?? 0, why: r ? `${pctOf(r.rate)} of ${r.calls.toLocaleString()} calls worked${r.avgMs != null ? ` · ${niceMs(r.avgMs)} typical reply` : ''}${r.avgMs > 20000 ? '. Slow: a smaller model would be quicker' : ''}` : 'Working. No calls recorded yet.', acts: [] });
   }

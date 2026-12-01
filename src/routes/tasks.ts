@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import { askAssistant, type ChatTurn } from '../assistant.ts';
 import { createGoal, intakeTask, type IntakeAnswer } from '../brain.ts';
 import { HttpError, json, type Route } from '../http.ts';
+import { draftPrText } from '../prtext.ts';
+import { taskDiff } from '../taskdiff.ts';
 import { oneLine } from '../util.ts';
 import type { ServerCtx } from './context.ts';
 
@@ -19,6 +21,28 @@ export function taskRoutes(s: ServerCtx): Route[] {
         const f = join(cfg.home, 'runs', `${t.id}-${n}.log`);
         const text = existsSync(f) ? readFileSync(f, 'utf8') : '';
         json(res, 200, { attempt: n, text: text.slice(-30_000) });
+      },
+    },
+    // The change the task delivered, per file, read from its branch. No branch or no change is an empty answer with a reason.
+    {
+      method: 'GET',
+      path: /^\/api\/tasks\/([^/]+)\/diff$/,
+      handle: async ({ res, params }) => {
+        const t = need(params[0]!);
+        json(res, 200, await taskDiff(r.repos.find((x) => x.name === t.repo), t));
+      },
+    },
+    // A pull request title and description drafted from the request and the change. Nothing is pushed or opened.
+    {
+      method: 'POST',
+      path: /^\/api\/tasks\/([^/]+)\/pr-text$/,
+      handle: async ({ res, params }) => {
+        const t = need(params[0]!);
+        try {
+          json(res, 200, await draftPrText(r.registry, r.repos.find((x) => x.name === t.repo), t, AbortSignal.timeout(60_000)));
+        } catch (e) {
+          throw new HttpError(502, 'draft_failed', `could not write the pull request text: ${oneLine(String((e as Error).message), 200)}`);
+        }
       },
     },
     {

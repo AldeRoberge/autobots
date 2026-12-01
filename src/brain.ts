@@ -156,6 +156,67 @@ export function createGoal(r: Runner, text: string): Goal {
   return goal;
 }
 
+// ───────────────────────── chat box: which project is this about ─────────────────────────
+
+/** One short line per project for the router: what it is, read from the default branch. Cached, since it runs on every submit. */
+const blurbs = new Map<string, { at: number; text: string }>();
+async function repoBlurb(repo: Repo): Promise<string> {
+  const hit = blurbs.get(repo.path);
+  if (hit && Date.now() - hit.at < 600_000) return hit.text;
+  const ref = repo.hasOrigin ? `origin/${repo.defaultBranch}` : repo.defaultBranch;
+  let about = '';
+  try {
+    const pkg = (await gitRaw(repo.path, ['show', `${ref}:package.json`])).stdout;
+    about = (JSON.parse(pkg) as { description?: string }).description ?? '';
+  } catch { /* no package.json */ }
+  if (!about) {
+    try {
+      const md = (await gitRaw(repo.path, ['show', `${ref}:README.md`])).stdout;
+      about = md.split('\n').map((l) => l.trim()).find((l) => l && !/^[#!<[`|-]/.test(l)) ?? '';
+    } catch { /* no README */ }
+  }
+  const text = `${repo.name}${repo.remote ? ` (${repo.remote})` : ''}${repo.ci ? ' [has CI]' : ''}${about ? `: ${oneLine(about, 140)}` : ''}`;
+  blurbs.set(repo.path, { at: Date.now(), text });
+  return text;
+}
+
+export interface Routing {
+  repo: string | null;
+  all: boolean;
+  candidates: string[];
+}
+
+/**
+ * Work out which project (or all of them) a sentence in the command box is about, by asking a model that is shown every project.
+ * `fallback` is the word-matching answer, used when no model can answer so the box never blocks.
+ */
+export async function routeRequest(r: Runner, text: string, fallback: Routing, signal: AbortSignal): Promise<Routing> {
+  const names = r.repos.map((x) => x.name);
+  if (!text.trim() || !names.length || r.registry.unavailable()) return fallback;
+  try {
+    const list = (await Promise.all(r.repos.map(repoBlurb))).map((l) => `- ${l}`).join('\n');
+    const { value: p } = await askJson(
+      r,
+      'route request',
+      'You decide which of the owner\'s git projects a request is about. Reply with a single JSON object only: no prose, no code fence.',
+      `PROJECTS:\n${list}\n\nREQUEST: "${text.trim().slice(0, 1500)}"\n\nDecide the scope:\n- The request names a project, or clearly describes only one (its topic, tech or purpose) → "repo" is that project's exact name.\n- The request is about every project, or about projects in general ("no project fails CI", "keep dependencies current") → "all":true.\n- It could be one of several → "repo":null and "candidates" lists up to 5 likely names, most likely first.\n- It says nothing that points to any project → "repo":null, "candidates":[].\nReply: {"repo":string|null,"all":boolean,"candidates":["…"]}`,
+      signal,
+      undefined,
+      (t) => extractObject<{ repo?: unknown; all?: unknown; candidates?: unknown }>(t, ['all']),
+    );
+    const pick = (x: unknown) => names.find((n) => n.toLowerCase() === String(x ?? '').trim().toLowerCase()) ?? null;
+    const all = p.all === true || p.all === 'true';
+    const candidates = [...new Set((Array.isArray(p.candidates) ? p.candidates : []).map(pick).filter((n): n is string => !!n))];
+    const repo = all ? null : pick(p.repo);
+    if (repo && !candidates.includes(repo)) candidates.unshift(repo);
+    return { repo, all, candidates };
+  } catch (e) {
+    if (signal.aborted) throw e;
+    r.log.add('warn', `could not route "${oneLine(text, 50)}" with a model: ${oneLine(String((e as Error).message), 120)}; used word matching`);
+    return fallback;
+  }
+}
+
 // ───────────────────────── chat box: one project, with questions back ─────────────────────────
 
 export interface IntakeAnswer {

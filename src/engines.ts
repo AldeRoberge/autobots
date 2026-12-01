@@ -25,6 +25,8 @@ export interface RunCtx {
   /** A model for engines that take one (claude, codex); others ignore it. */
   model?: string;
   timeoutMs: number;
+  /** A chat turn, not a task: answer the person; edits are optional and no change is not a failure. */
+  chat?: boolean;
   signal: AbortSignal;
   onData: (s: string) => void;
 }
@@ -366,7 +368,10 @@ function apiEngine(reg: Registry, getIndex: () => CodeIndex | null, repos: () =>
         {
           role: 'system',
           content:
-            'You are an autonomous coding agent working in a git checkout. Inspect with list_dir/read_file, edit with replace_in_file or write_file, verify with run when the repo has tests, then call finish. Make the smallest correct change.' +
+            (ctx.chat
+              ? 'You are chatting with a developer about the project in the current git checkout. Answer their last message directly and briefly. Only use the tools when you need them to answer, or when they ask for a change; for a greeting or a plain question, just reply and stop. Never run commands or edit files unless asked.'
+              : 'You are an autonomous coding agent working in a git checkout.') +
+            ' Inspect with list_dir/read_file, edit with replace_in_file or write_file, verify with run when the repo has tests, then call finish. Make the smallest correct change.' +
             ' read_file returns big files in parts (use its offset and limit to jump to the part you need) and your context window is small: read only what you need, never the same part twice.' +
             (local.length ? ' search_code finds relevant code across all of the user\'s local repos; use it before reading files, and read_repo_file to look at other repos.' : '') +
             ' Never run git add, commit or push: autobots stages, commits and delivers your edits itself. Do not edit TASKS.md or TODO.md.',
@@ -410,7 +415,7 @@ function apiEngine(reg: Registry, getIndex: () => CodeIndex | null, repos: () =>
         messages.push({ role: 'assistant', content: message.content ?? null, ...(message.tool_calls ? { tool_calls: message.tool_calls } : {}) });
         if (message.content) log(oneLine(message.content, 300));
         if (!message.tool_calls?.length) {
-          if (edits > 0) return { ok: true, out: message.content ?? 'done' };
+          if (edits > 0 || ctx.chat) return { ok: true, out: message.content ?? 'done' };
           if (nudged) return { ok: false, out: 'model made no edits' };
           nudged = true;
           messages.push({ role: 'user', content: 'Use the tools to make the change, then call finish.' });
@@ -421,7 +426,7 @@ function apiEngine(reg: Registry, getIndex: () => CodeIndex | null, repos: () =>
           try {
             const args = JSON.parse(c.function.arguments || '{}') as Record<string, string>;
             log(`→ ${c.function.name} ${oneLine(args.path ?? args.command ?? '', 80)}${args.offset !== undefined ? ` @${args.offset}${args.limit !== undefined ? `+${args.limit}` : ''}` : ''}  [context ${ktok(conversationSize(messages) + toolChars)}]`);
-            if (c.function.name === 'finish') return { ok: edits > 0, out: args.summary ?? 'done' };
+            if (c.function.name === 'finish') return { ok: edits > 0 || !!ctx.chat, out: args.summary ?? 'done' };
             const lt = local.find((t) => t.name === c.function.name);
             result = lt ? await lt.run(args) : await runTool(ctx.cwd, c.function.name, args, signal);
             if (c.function.name === 'write_file' || c.function.name === 'replace_in_file') edits++;
