@@ -1,0 +1,82 @@
+# Chat API (IDE backend)
+
+The HTTP API behind the IDE view: chats that belong to a project, kept on disk, resumable, and answered by any engine or provider that autobots already knows. The IDE layout and the code viewer are built on these routes.
+
+All routes follow the rules in [CLI and HTTP API](cli-and-api.md#http-api): JSON in and out, `POST` needs the `x-autobots: 1` header, and off loopback every request needs the token. Errors are `{"error": {"code", "message"}}`. Only `GET` and `POST` exist, so changes and deletes are `POST`s.
+
+## Concepts
+
+- **Project**: a git clone autobots found (the `name` in `/api/state` → `repos`). A chat belongs to exactly one project and runs in that project's folder.
+- **Backend**: what answers. Its id is `engine:<name>` for a coding agent (`engine:claude`, `engine:codex`, `engine:antigravity`, `engine:api`, `engine:<custom>`; these can read and edit files in the project folder) or `provider:<id>` for a plain model provider (`provider:groq`, `provider:gemini`; these only talk, no file access). Same names as in the Providers tab.
+- **Model**: optional, per chat. `provider:*` backends accept any model id the provider serves; `engine:claude` and `engine:codex` pass it to their CLI (`--model`, `-m`); other engines ignore it. Empty means the backend's default.
+- **Session**: one chat, stored as `data/chats/<id>.json`. The whole conversation is sent to the backend on every turn, so the backend and model can be switched in the middle of a chat.
+
+## Types
+
+```ts
+interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;          // Markdown
+  at: number;               // ms since epoch
+  backend?: string;         // assistant messages: who answered, e.g. "engine:claude"
+  model?: string;
+  ms?: number;              // how long the answer took
+  error?: boolean;          // the turn failed; content says why
+}
+
+interface ChatSummary {     // sidebar rows
+  id: string;
+  repo: string;             // project name
+  title: string;            // set from the first message until renamed
+  backend: string;
+  model?: string;
+  createdAt: number;
+  updatedAt: number;        // last message; the list is sorted by this, newest first
+  busy: boolean;            // an answer is being written right now
+  messages: number;
+  preview: string;          // last message, one line, up to 120 characters
+  archived?: boolean;
+}
+
+interface ChatSession extends ChatSummary { log: ChatMessage[] }   // GET one session
+```
+
+## Routes
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/chat/backends` | `{backends: [{id, kind: "engine"\|"provider", name, ready, reason, canEdit, models}]}`. `ready` false means `reason` says why (not installed, not signed in, no key). `models` are suggestions, not a limit. |
+| `GET /api/chat/projects` | `{projects: [{name, path, branch, chats, recent: ChatSummary[]}]}`: every project with its five most recent chats, for the sidebar. Projects with recent chats come first. |
+| `GET /api/chat/sessions?repo=&limit=&q=&archived=1` | `{sessions: ChatSummary[]}`, newest first. `repo` filters by project, `q` matches title and text, `limit` defaults to 50 (max 200). |
+| `POST /api/chat/sessions` | Body `{repo, backend?, model?, title?}` → `ChatSession`. `backend` defaults to the first ready engine in `engines.order`. |
+| `GET /api/chat/sessions/<id>` | The full `ChatSession`, including `log`. Use it to resume a chat or reload after a disconnect. |
+| `POST /api/chat/sessions/<id>` | Body with any of `{title, backend, model, archived}` → the updated `ChatSession`. |
+| `POST /api/chat/sessions/<id>/delete` | → `{ok: true}`. Stops a running answer first. |
+| `POST /api/chat/sessions/<id>/send` | Body `{text}`. Answers as a server-sent event stream (below). `409 busy` while an answer is already being written. |
+| `POST /api/chat/sessions/<id>/stop` | Stops the running answer → `{ok: true, stopped: boolean}`. What was written so far is kept as the assistant message. |
+
+## Streaming a turn
+
+`/send` answers with `content-type: text/event-stream`. Each frame is `data: <json>\n\n` with a `type`:
+
+| `type` | Fields | Meaning |
+| --- | --- | --- |
+| `start` | `user: ChatMessage`, `backend`, `model` | The user message was saved; the answer begins. |
+| `delta` | `text` | More of the answer. Append it. Engines stream what the CLI prints; providers answer in one piece. |
+| `note` | `text` | A status line (a provider failed and another answered, an engine is starting). Show it small, not as part of the answer. |
+| `message` | `message: ChatMessage` | The finished assistant message, as saved. Replace the streamed text with it. |
+| `error` | `message` | The turn failed. A `message` with `error: true` is saved too, so a reload shows it. |
+| `done` | `ms` | Always last. |
+
+Closing the connection does not stop the answer; call `/stop` for that. Reload the chat with `GET` to see an answer that finished while nobody was watching, and check `busy` to know it is still going.
+
+## Live updates
+
+`GET /api/events` (the existing stream) also sends `event: chat` frames, `data: {"id", "repo", "updatedAt", "busy"}`, whenever a chat is created, changed, answered or deleted (`"deleted": true`). Refetch `/api/chat/sessions` or the one session when you see one for a chat you are showing.
+
+## Notes
+
+- Engines run with the permissions their [engine page](engines-and-providers.md#engines) describes, in the project folder itself (not a worktree), so a chat can change the files you have open. autobots never commits or pushes for a chat.
+- History sent to a backend is capped (the newest turns that fit), so very long chats forget their start but the stored log stays whole.
+- Chats are local to this computer and are not published to the hosted dashboard.
