@@ -173,8 +173,8 @@ Set them in your shell, or as `KEY=VALUE` lines in a `.env` file in the autobots
 | `BRAVE_API_KEY` | Web search for **Ask AI** through Brave; DuckDuckGo is used without it. |
 | `CURSOR_COOKIE` | Track a Cursor account's usage. |
 | `CODEX_HOME` | Where the Codex CLI keeps its sign-in, if not `~/.codex`. |
-| Provider keys | `GROQ_API_KEY`, `GEMINI_API_KEY` and others. See [Engines and providers](engines-and-providers.md#providers). |
-| Local model servers | `LMSTUDIO_BASE_URL`, `LMSTUDIO_MODEL`, `BIONIC_BASE_URL`, `BIONIC_MODEL`, `LMLINK_BASE_URL`, `LMLINK_MODEL`. |
+| Provider keys | `GROQ_API_KEY`, `GEMINI_API_KEY`, `MODELSCOPE_API_KEY` and others. See [Engines and providers](engines-and-providers.md#providers). |
+| Local model servers | `LMSTUDIO_BASE_URL`, `LMSTUDIO_MODEL`, `BIONIC_BASE_URL`, `BIONIC_MODEL`, `LMLINK_BASE_URL`, `LMLINK_MODEL`, `OLLAMA_BASE_URL`, `OLLAMA_MODEL`. |
 
 ## Files autobots keeps
 

@@ -13,8 +13,9 @@ import { proofFor } from '../src/lan.ts';
 import { startServer } from '../src/server.ts';
 import { Log, Store } from '../src/store.ts';
 
-// Keep the developer's own token out of the fixtures.
+// Keep the developer's own token and provider keys out of the fixtures.
 delete process.env.AUTOBOTS_TOKEN;
+for (const v of builtin.flatMap((b) => b.vars)) delete process.env[v];
 
 type Json = any;
 type Over = Parameters<typeof loadConfig>[1];
