@@ -286,7 +286,7 @@ export class Registry {
   }
 
   /** One completion with failover down the priority list. Only throws ProviderError('unknown'|last error) when all fail. */
-  async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}, prefer?: number, only?: string): Promise<{ message: ChatMessage; provider: string }> {
+  async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}, prefer?: number, only?: string, model?: string): Promise<{ message: ChatMessage; provider: string }> {
     let last: ProviderError | undefined;
     // A provider that said "too big" is not broken, and the providers tried after it may fail for unrelated reasons (no credit, rate limit).
     // Report the size problem, so the caller shrinks the conversation instead of treating the whole list as down.
@@ -303,10 +303,10 @@ export class Registry {
       try {
         const usage: { tokensIn?: number; tokensOut?: number; quota?: QuotaWindow[] } = {};
         let message: ChatMessage | undefined;
-        const models = [p.model, ...(p.fallbackModels ?? [])];
+        const models = model ? [model] : [p.model, ...(p.fallbackModels ?? [])];
         for (let i = 0; i < models.length; i++) {
           try {
-            message = await chat(i ? { ...p, model: models[i]! } : p, messages, tools, signal, usage);
+            message = await chat(i || model ? { ...p, model: models[i]! } : p, messages, tools, signal, usage);
             if (i) onNote(`${p.id}: ${models[0]} unavailable; answered by ${models[i]}`);
             break;
           } catch (me) {

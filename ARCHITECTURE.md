@@ -104,6 +104,7 @@ Files are flat on purpose (one module per concern, no barrels). Grouped by role:
 | `providers/` | `types.ts` is the plugin contract, `builtin.ts` the OpenAI-compatible providers, `client.ts` the HTTP client, `registry.ts` failover, probing and per-provider stats. Extra providers load from `data/plugins/`. |
 | `brain.ts` | Goals → tasks, task intake questions, and the scout `Council` (ideas that are debated and scored by several providers). |
 | `reply.ts` | Robust JSON extraction from model replies. |
+| `chats.ts` | IDE chats: the on-disk `ChatStore` and one chat turn over any engine or provider. |
 | `ask.ts`, `asktools.ts`, `assistant.ts` | Ask AI (questions about your code and tasks), its read-only tools, and the assistant's click-to-apply proposals. |
 | `route.ts` | Which project a sentence in the command box is about. |
 | `commitmsg.ts` | Drafts commit messages for the Commit button. |
@@ -176,6 +177,7 @@ Everything is under the data directory (`data/` by default, `--home` to change i
 | `limits.json`, `history.json` | Spend caps and usage history. |
 | `wt/`, `runs/`, `evidence/`, `replies/` | Worktrees, engine logs, screenshots, unparseable model replies. |
 | `index.db` | The code search index. |
+| `chats/` | IDE chats, one JSON file each (`chats.ts`, routes in `routes/chat.ts`, docs/chat-api.md). |
 | `plugins/` | Extra provider plugins. |
 
 ## Tests

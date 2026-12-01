@@ -195,5 +195,6 @@ Everything is in `data/` (or `AUTOBOTS_HOME`), which git ignores. Back it up to 
 | `wt/` | Worktrees of running tasks. |
 | `evidence/` | Screenshots. |
 | `replies/` | The last 50 model replies that could not be read, for debugging. |
+| `chats/` | IDE chats, one JSON file per chat (see the [Chat API](chat-api.md)). |
 | `plugins/` | Your provider plugins. |
 | `claude-settings.json` | Generated permissions for the Claude Code engine. |
