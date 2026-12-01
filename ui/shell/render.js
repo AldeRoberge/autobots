@@ -23,11 +23,10 @@ import { projectsView } from '../views/projects/table.js';
 import { providersView } from '../views/providers.js';
 import { settingsView } from '../views/settings.js';
 import { setupView } from '../views/setup.js';
-import { statsView } from '../views/stats.js';
 import { tasksView } from '../views/tasks.js';
 import { allAgents, teamView } from '../views/team.js';
 
-export const VIEWS = { home: homeView, team: teamView, project: projectView, tasks: tasksView, projects: projectsView, ide: ideView, branches: branchesView, ideas: ideasView, providers: providersView, stats: statsView, computers: computersView, activity: activityView, onboarding: setupView, settings: settingsView };
+export const VIEWS = { home: homeView, team: teamView, project: projectView, tasks: tasksView, projects: projectsView, ide: ideView, branches: branchesView, ideas: ideasView, providers: providersView, computers: computersView, activity: activityView, onboarding: setupView, settings: settingsView };
 let lastSig = '';
 
 // The sidebar sticks just under the header, so tell the CSS how tall the header is right now.
@@ -40,15 +39,19 @@ addEventListener('resize', sizeHeader);
 // Show or hide the sidebar (desktop); the choice is remembered on this device.
 export function initSidebar() {
   const btn = $('#sidebtn');
+  // Menu lines while the sidebar is hidden; a "collapse" icon (panel with a left arrow) while it is open.
+  const icon = (off) => { const p = btn.querySelector('svg'); if (p) p.innerHTML = off ? '<path d="M2 4h12M2 8h12M2 12h12"/>' : '<rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11M11 6 9 8l2 2"/>'; btn.title = off ? 'Show the sidebar' : 'Collapse the sidebar'; };
   const set = (off) => {
     document.body.classList.toggle('side-off', off);
     btn.setAttribute('aria-expanded', String(!off));
+    icon(off);
     try { localStorage.setItem('ab-side-off', off ? '1' : '0'); } catch { /* ignore */ }
   };
   let off = false;
   try { off = localStorage.getItem('ab-side-off') === '1'; } catch { /* ignore */ }
   document.body.classList.toggle('side-off', off);
   btn.setAttribute('aria-expanded', String(!off));
+  icon(off);
   btn.onclick = () => set(!document.body.classList.contains('side-off'));
 }
 

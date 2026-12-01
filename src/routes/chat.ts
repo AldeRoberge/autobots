@@ -1,5 +1,6 @@
 import { HttpError, json, type Route } from '../http.ts';
-import { listBackends, runTurn, type ChatEvent, type ChatHost } from '../chats.ts';
+import { AUTO, listBackends, runTurn, type ChatEvent, type ChatHost, type ChatMessage } from '../chats.ts';
+import { listExternal, readExternal } from '../externalchats.ts';
 import type { ServerCtx } from './context.ts';
 
 /** What a chat turn needs from the runner (engines, providers, project folders). */
@@ -10,17 +11,18 @@ export function chatHost(s: ServerCtx): ChatHost {
       name: e.name,
       ready: e.ready,
       reason: e.reason,
-      run: (o) => r.engines.get(e.name)!.run({ cwd: o.cwd, repo: o.repo, prompt: o.prompt, ...(o.model ? { model: o.model } : {}), timeoutMs: 15 * 60_000, signal: o.signal, onData: o.onData }),
+      run: (o) => r.engines.get(e.name)!.run({ cwd: o.cwd, repo: o.repo, prompt: o.prompt, ...(o.chat ? { chat: true } : {}),...(o.model ? { model: o.model } : {}), timeoutMs: 15 * 60_000, signal: o.signal, onData: o.onData }),
     })),
     providers: r.registry.list().map((p) => {
       const ok = p.health.status !== 'no-key' && p.health.status !== 'disabled';
       return { id: p.id, name: p.name, model: p.model, ready: ok, reason: ok ? null : p.health.status === 'no-key' ? 'no key yet' : 'turned off' };
     }),
-    chat: async (messages, signal, onNote, provider, model) => {
-      const a = await r.registry.chat(messages, [], signal, onNote, undefined, provider, model);
+    chat: async (messages, signal, onNote, provider, model, hooks) => {
+      const a = await r.registry.chat(messages, [], signal, onNote, undefined, provider, model, hooks);
       return { text: a.message.content ?? '', ...(model ? { model } : {}) };
     },
     repoPath: (repo) => r.repos.find((x) => x.name === repo)?.path,
+    order: r.cfg.engines.order,
   };
 }
 
@@ -38,7 +40,7 @@ export function chatRoutes(s: ServerCtx): Route[] {
     return repo;
   };
   const backendOk = (host: ChatHost, id: string) => {
-    if (!listBackends(host).some((b) => b.id === id)) throw new HttpError(400, 'unknown_backend', `unknown backend "${id}"; GET /api/chat/backends lists them`);
+    if (id !== AUTO && !listBackends(host).some((b) => b.id === id)) throw new HttpError(400, 'unknown_backend', `unknown backend "${id}"; GET /api/chat/backends lists them`);
   };
   return [
     { method: 'GET', path: '/api/chat/backends', handle: ({ res }) => json(res, 200, { backends: listBackends(chatHost(s)) }) },
@@ -59,23 +61,42 @@ export function chatRoutes(s: ServerCtx): Route[] {
       path: '/api/chat/sessions',
       handle: ({ res, url }) => {
         const q = url.searchParams;
-        json(res, 200, { sessions: chats.list({ repo: q.get('repo') || undefined, q: q.get('q') || undefined, archived: q.get('archived') === '1', limit: Number(q.get('limit')) || undefined }) });
+        json(res, 200, { sessions: chats.list({ repo: q.get('repo') || undefined, none: q.get('none') === '1', q: q.get('q') || undefined, archived: q.get('archived') === '1', limit: Number(q.get('limit')) || undefined }) });
       },
     },
     {
       method: 'POST',
       path: '/api/chat/sessions',
       handle: ({ res, body: b }) => {
-        const repo = needRepo(b.repo);
+        const repoName = typeof b.repo === 'string' && b.repo ? needRepo(b.repo).name : ''; // no project is allowed: a general chat
         const host = chatHost(s);
-        const backend = typeof b.backend === 'string' && b.backend ? b.backend : (() => {
-          const ready = listBackends(host).filter((x) => x.kind === 'engine' && x.ready);
-          const first = r.cfg.engines.order.map((n) => ready.find((x) => x.id === `engine:${n}`)).find(Boolean) ?? ready[0] ?? listBackends(host).find((x) => x.ready);
-          if (!first) throw new HttpError(400, 'no_backend', 'no engine or provider is ready; see the Setup tab');
-          return first.id;
-        })();
+        const backend = typeof b.backend === 'string' && b.backend ? b.backend : AUTO;
         backendOk(host, backend);
-        json(res, 200, chats.create({ repo: repo.name, backend, ...(typeof b.model === 'string' && b.model.trim() ? { model: b.model.trim() } : {}), ...(typeof b.title === 'string' ? { title: b.title } : {}) }));
+        let log: ChatMessage[] | undefined;
+        if (typeof b.forkFrom === 'string' && b.forkFrom) { // fork: copy the messages up to and including `forkUpto`
+          const src = need(b.forkFrom);
+          const at = src.log.findIndex((m) => m.id === b.forkUpto);
+          if (at < 0) throw new HttpError(400, 'bad_fork', `message "${String(b.forkUpto)}" is not in chat ${b.forkFrom}`);
+          log = src.log.slice(0, at + 1);
+        }
+        if (typeof b.importFrom === 'string' && b.importFrom) { // continue an outside chat here: copy its messages
+          const src = readExternal(b.importFrom);
+          if (!src) throw new HttpError(404, 'no_such_chat', `no outside chat matches "${b.importFrom}"`);
+          log = src.log;
+          if (typeof b.title !== 'string') b.title = src.title;
+        }
+        json(res, 200, chats.create({ repo: repoName, backend, ...(log ? { log } : {}),...(typeof b.model === 'string' && b.model.trim() ? { model: b.model.trim() } : {}), ...(typeof b.title === 'string' ? { title: b.title } : {}) }));
+      },
+    },
+    // Chats other tools (Claude Code, Codex, Cursor) kept on this computer for a project: listed, read, or copied into a chat here.
+    { method: 'GET', path: '/api/chat/external', handle: ({ res, url }) => json(res, 200, { chats: listExternal(needRepo(url.searchParams.get('repo')).path) }) },
+    {
+      method: 'GET',
+      path: /^\/api\/chat\/external\/([a-z]+(?::|%3A)[A-Za-z0-9._-]+)$/i, // the dashboard sends the colon encoded (claude%3A<uuid>)
+      handle: ({ res, params }) => {
+        const c = readExternal(decodeURIComponent(params[0]!));
+        if (!c) throw new HttpError(404, 'no_such_chat', `no outside chat matches "${params[0]}"`);
+        json(res, 200, c);
       },
     },
     { method: 'GET', path: /^\/api\/chat\/sessions\/([a-f0-9]{8})$/, handle: ({ res, params }) => json(res, 200, need(params[0]!)) },

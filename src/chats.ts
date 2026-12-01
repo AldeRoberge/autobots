@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProviderError, type ChatMessage as ModelMessage } from './providers/types.ts';
 import { newId, now, oneLine } from './util.ts';
@@ -60,14 +61,39 @@ export function trimHistory(log: ChatMessage[], budget = HISTORY_CHARS): ChatMes
 export function enginePrompt(repo: string, log: ChatMessage[], budget = HISTORY_CHARS): string {
   const turns = trimHistory(log, budget);
   if (turns.length === 1) return turns[0]!.content;
-  const head = `You are helping with the project "${repo}", in the current folder. Below is the conversation so far; answer the last message from the user.`;
+  const head = `${repo ? `You are helping with the project "${repo}", in the current folder.` : 'You are a helpful assistant answering general questions; no project is attached.'} Below is the conversation so far; answer the last message from the user.`;
   return `${head}\n\n${turns.map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}:\n${m.content}`).join('\n\n')}\n\nAssistant:`;
 }
 
 /** Messages for a model provider (no file access, so the system line says so). */
-export function providerMessages(repo: string, log: ChatMessage[], budget = HISTORY_CHARS): ModelMessage[] {
-  const system = `You are a coding assistant in a chat about the project "${repo}". You cannot see its files unless the user pastes them. Be concise and use Markdown.`;
+/** What a plain model can be told about a project without file access: the root file names and the start of the README. */
+export function projectContext(cwd: string | undefined): string {
+  if (!cwd) return '';
+  try {
+    const names = readdirSync(cwd).filter((n) => n !== '.git' && n !== 'node_modules').slice(0, 60);
+    const readme = names.find((n) => /^readme(.w+)?$/i.test(n));
+    const text = readme ? readFileSync(join(cwd, readme), 'utf8').slice(0, 3000) : '';
+    return `
+
+Files in the project root: ${names.join(', ')}.${text ? `
+
+Start of its README:
+${text}` : ''}`;
+  } catch {
+    return '';
+  }
+}
+
+export function providerMessages(repo: string, log: ChatMessage[], budget = HISTORY_CHARS, context = ''): ModelMessage[] {
+  const system = repo ? `You are a coding assistant in a chat about the project "${repo}". You cannot open its files, so you only know what is below and what the user pastes. Never invent details about the project: say what you cannot see.${context} Be concise and use Markdown.` : 'You are a helpful assistant in a chat with no project attached. You cannot open files. Be concise and use Markdown.';
   return [{ role: 'system', content: system }, ...trimHistory(log, budget).map((m) => ({ role: m.role, content: m.content }))];
+}
+
+/** Where chats without a project run: an empty folder of their own. */
+function scratchDir(): string {
+  const d = join(tmpdir(), 'autobots-chat');
+  mkdirSync(d, { recursive: true });
+  return d;
 }
 
 export class ChatStore {
@@ -116,20 +142,22 @@ export class ChatStore {
     return c ? this.view(c) : undefined;
   }
 
-  list(o: { repo?: string; q?: string; archived?: boolean; limit?: number } = {}): ChatSummary[] {
+  list(o: { repo?: string; none?: boolean; q?: string; archived?: boolean; limit?: number } = {}): ChatSummary[] {
     const q = o.q?.toLowerCase();
     return [...this.cache.values()]
-      .filter((c) => (!o.repo || c.repo === o.repo) && !!c.archived === !!o.archived && (!q || c.title.toLowerCase().includes(q) || c.log.some((m) => m.content.toLowerCase().includes(q))))
+      .filter((c) => (o.none ? !c.repo : (!o.repo || c.repo === o.repo)) && !!c.archived === !!o.archived && (!q || c.title.toLowerCase().includes(q) || c.log.some((m) => m.content.toLowerCase().includes(q))))
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, Math.min(200, Math.max(1, o.limit ?? 50)))
       .map((c) => this.summary(c));
   }
 
-  create(o: { repo: string; backend: string; model?: string; title?: string }): ChatSession {
+  /** `log` seeds the chat with earlier messages (a fork); they are copied, with new ids. */
+  create(o: { repo: string; backend: string; model?: string; title?: string; log?: ChatMessage[] }): ChatSession {
     let id = newId();
     while (this.cache.has(id)) id = newId();
     const t = now();
-    const c: Stored = { id, repo: o.repo, title: o.title?.trim() ? titleFrom(o.title) : 'New chat', backend: o.backend, ...(o.model ? { model: o.model } : {}), createdAt: t, updatedAt: t, log: [] };
+    const log = (o.log ?? []).map((m) => ({ ...m, id: newId() }));
+    const c: Stored = { id, repo: o.repo, title: o.title?.trim() ? titleFrom(o.title) : 'New chat', backend: o.backend, ...(o.model ? { model: o.model } : {}), createdAt: t, updatedAt: t, log };
     this.save(c);
     return this.view(c);
   }
@@ -211,17 +239,36 @@ export interface BackendInfo {
 export type ChatEvent =
   | { type: 'start'; user: ChatMessage; backend: string; model?: string }
   | { type: 'delta'; text: string }
-  | { type: 'note'; text: string }
+  | { type: 'trying'; backend: string; model?: string; index: number; total: number } // a backend is about to be asked (Auto may try several)
+  | { type: 'note'; text: string; level?: 'info' | 'warn' | 'error' } // a retry, a fallback, a failure: what happens under the hood
+  | { type: 'reset' } // the backend that was answering failed: drop the text streamed so far, the next one starts over
   | { type: 'message'; message: ChatMessage }
   | { type: 'error'; message: string }
   | { type: 'done'; ms: number };
 
 /** What a turn needs from the runner, so tests can fake it. */
 export interface ChatHost {
-  engines: { name: string; ready: boolean; reason?: string | null; run: (o: { cwd: string; repo: string; prompt: string; model?: string; signal: AbortSignal; onData: (s: string) => void }) => Promise<{ ok: boolean; out: string; aborted?: boolean; timedOut?: boolean; loginNeeded?: boolean }> }[];
+  engines: { name: string; ready: boolean; reason?: string | null; run: (o: { cwd: string; repo: string; prompt: string; model?: string; chat?: boolean; signal: AbortSignal; onData: (s: string) => void }) => Promise<{ ok: boolean; out: string; aborted?: boolean; timedOut?: boolean; loginNeeded?: boolean }> }[];
   providers: { id: string; name: string; model: string; ready: boolean; reason: string | null }[];
-  chat: (messages: ModelMessage[], signal: AbortSignal, onNote: (s: string) => void, provider: string, model?: string) => Promise<{ text: string; model?: string }>;
+  chat: (messages: ModelMessage[], signal: AbortSignal, onNote: (s: string) => void, provider: string, model?: string, hooks?: { onDelta?: (s: string) => void; onReset?: () => void }) => Promise<{ text: string; model?: string }>;
   repoPath: (repo: string) => string | undefined;
+  /** Engine names in the order Auto tries them (config `engines.order`); the rest follow. */
+  order?: string[];
+}
+
+/** The backend id that means "pick for me, and fall back when one fails". */
+export const AUTO = 'auto';
+const AUTO_ENGINES = 2; // coding agents tried before the plain providers
+const AUTO_PROVIDERS = 4;
+
+/**
+ * Ready backends in the order Auto tries them: up to two coding agents first (they can edit files), then up to four plain
+ * providers. An engine that only wraps one provider (lmlink, bionic, lmstudio...) is left out: that provider is tried directly.
+ */
+export function autoOrder(h: ChatHost): string[] {
+  const rank = (n: string) => { const i = h.order?.indexOf(n) ?? -1; return i < 0 ? 999 : i; };
+  const engines = h.engines.filter((e) => e.ready && !h.providers.some((p) => p.id === e.name)).sort((a, b) => rank(a.name) - rank(b.name)).slice(0, AUTO_ENGINES).map((e) => `engine:${e.name}`);
+  return [...engines, ...h.providers.filter((p) => p.ready).slice(0, AUTO_PROVIDERS).map((p) => `provider:${p.id}`)];
 }
 
 const ENGINE_MODELS: Record<string, string[]> = { claude: ['sonnet', 'opus', 'haiku'], codex: [] };
@@ -234,57 +281,96 @@ export function listBackends(h: ChatHost): BackendInfo[] {
 
 const TURN_MS = 15 * 60_000;
 
-/** One turn: saves the user message, asks the backend, saves the answer. Never throws; failures become an error message. */
+type Attempt = { ok: true; content: string; model?: string } | { ok: false; content: string };
+
+/** One turn: saves the user message, asks the backend, saves the answer. Never throws; failures become an error message.
+ * With backend "auto" it walks the ready backends and moves on to the next one whenever one fails. */
 export async function runTurn(store: ChatStore, h: ChatHost, id: string, text: string, emit: (e: ChatEvent) => void): Promise<void> {
   const t0 = now();
   const done = () => emit({ type: 'done', ms: now() - t0 });
   const chat = store.get(id);
   const ac = store.begin(id);
   if (!chat || !ac) return;
-  const [kind, name = ''] = [chat.backend.slice(0, chat.backend.indexOf(':')), chat.backend.slice(chat.backend.indexOf(':') + 1)];
   let partial = '';
+  let used = chat.backend;
   const finish = (content: string, error: boolean, model?: string) => {
-    const message: ChatMessage = { id: newId(), role: 'assistant', content, at: now(), backend: chat.backend, ...(model ?? chat.model ? { model: model ?? chat.model } : {}), ms: now() - t0, ...(error ? { error: true } : {}) };
+    const message: ChatMessage = { id: newId(), role: 'assistant', content, at: now(), backend: used, ...(model ?? chat.model ? { model: model ?? chat.model } : {}), ms: now() - t0, ...(error ? { error: true } : {}) };
     store.append(id, message);
     emit({ type: 'message', message });
     if (error) emit({ type: 'error', message: content });
+  };
+  const stopped = () => finish(partial.trim() ? `${partial.trim()}\n\n_(stopped)_` : '_(stopped)_', false);
+  const label = (b: string) => b.slice(b.indexOf(':') + 1);
+  const attempt = async (backend: string, history: ChatMessage[], auto: boolean, index: number, total: number): Promise<Attempt> => {
+    const kind = backend.slice(0, backend.indexOf(':'));
+    const name = label(backend);
+    const model = auto ? undefined : chat.model; // a model picked for one backend means nothing to the next
+    partial = '';
+    emit({ type: 'trying', backend, ...(model ? { model } : {}), index, total });
+    const fail = (content: string): Attempt => ({ ok: false, content });
+    const cwd = chat.repo ? h.repoPath(chat.repo) : scratchDir(); // no project: an empty scratch folder, so an agent has nothing of yours to edit
+    try {
+      if (kind === 'engine') {
+        const e = h.engines.find((x) => x.name === name);
+        if (!e) return fail(`There is no engine called "${name}". Pick another one for this chat.`);
+        if (!cwd) return fail(`The project "${chat.repo}" is no longer here.`);
+        if (!e.ready) return fail(`${name} is not ready: ${e.reason ?? 'unavailable'}.`);
+        const r = await e.run({ cwd, repo: chat.repo, chat: true, prompt: enginePrompt(chat.repo, history), ...(model ? { model } : {}), signal: AbortSignal.any([ac.signal, AbortSignal.timeout(TURN_MS)]), onData: (s) => { partial += s; emit({ type: 'delta', text: s }); } });
+        const out = (r.out || partial).trim();
+        if (r.aborted && ac.signal.aborted) return { ok: true, content: out ? `${out}\n\n_(stopped)_` : '_(stopped)_' };
+        if (!r.ok) return fail(r.loginNeeded ? `${name} is not signed in. Sign in once in a terminal, then try again.` : r.timedOut ? `${name} took too long and was stopped.${out ? `\n\n${out}` : ''}` : out || `${name} failed without saying why.`);
+        return { ok: true, content: out || '_(no answer)_' };
+      }
+      if (kind === 'provider') {
+        const p = h.providers.find((x) => x.id === name);
+        if (!p) return fail(`There is no provider called "${name}". Pick another one for this chat.`);
+        if (!p.ready) return fail(`${p.name} is not ready: ${p.reason ?? 'unavailable'}.`);
+        const note = (s: string) => emit({ type: 'note', text: s, level: 'warn' });
+        let streamed = false;
+        const hooks = { onDelta: (s: string) => { streamed = true; partial += s; emit({ type: 'delta', text: s }); }, onReset: () => { streamed = false; partial = ''; emit({ type: 'reset' }); } };
+        const ask = (budget: number) => h.chat(providerMessages(chat.repo, history, budget, projectContext(chat.repo ? cwd : undefined)), ac.signal, note, name, model, hooks);
+        let r;
+        try {
+          r = await ask(HISTORY_CHARS);
+        } catch (e) {
+          if (!(e instanceof ProviderError && e.kind === 'context')) throw e;
+          note('The conversation was too big for this model; sending only the latest part.');
+          r = await ask(SMALL_HISTORY_CHARS);
+        }
+        if (!streamed) emit({ type: 'delta', text: r.text }); // the server did not stream: show the whole answer at once
+        return { ok: true, content: r.text.trim() || '_(no answer)_', ...(r.model ? { model: r.model } : {}) };
+      }
+      return fail(`Unknown backend "${backend}".`);
+    } catch (e) {
+      if (ac.signal.aborted) return { ok: true, content: partial.trim() ? `${partial.trim()}\n\n_(stopped)_` : '_(stopped)_' };
+      return fail(oneLine(String((e as Error)?.message ?? e), 300));
+    }
   };
   try {
     const user: ChatMessage = { id: newId(), role: 'user', content: text, at: now() };
     const withUser = store.append(id, user)!;
     emit({ type: 'start', user, backend: chat.backend, ...(chat.model ? { model: chat.model } : {}) });
-    const cwd = h.repoPath(chat.repo);
-    if (kind === 'engine') {
-      const e = h.engines.find((x) => x.name === name);
-      if (!e) return finish(`There is no engine called "${name}". Pick another one for this chat.`, true);
-      if (!cwd) return finish(`The project "${chat.repo}" is no longer here.`, true);
-      if (!e.ready) return finish(`${name} is not ready: ${e.reason ?? 'unavailable'}.`, true);
-      const r = await e.run({ cwd, repo: chat.repo, prompt: enginePrompt(chat.repo, withUser.log), ...(chat.model ? { model: chat.model } : {}), signal: AbortSignal.any([ac.signal, AbortSignal.timeout(TURN_MS)]), onData: (s) => { partial += s; emit({ type: 'delta', text: s }); } });
-      const out = (r.out || partial).trim();
-      if (r.aborted && ac.signal.aborted) return finish(out ? `${out}\n\n_(stopped)_` : '_(stopped)_', false);
-      if (!r.ok) return finish(r.loginNeeded ? `${name} is not signed in. Sign in once in a terminal, then try again.` : r.timedOut ? `${name} took too long and was stopped.${out ? `\n\n${out}` : ''}` : out || `${name} failed without saying why.`, true);
-      return finish(out || '_(no answer)_', false);
-    }
-    if (kind === 'provider') {
-      const p = h.providers.find((x) => x.id === name);
-      if (!p) return finish(`There is no provider called "${name}". Pick another one for this chat.`, true);
-      if (!p.ready) return finish(`${p.name} is not ready: ${p.reason ?? 'unavailable'}.`, true);
-      const note = (s: string) => emit({ type: 'note', text: s });
-      const ask = (budget: number) => h.chat(providerMessages(chat.repo, withUser.log, budget), ac.signal, note, name, chat.model);
-      let r;
-      try {
-        r = await ask(HISTORY_CHARS);
-      } catch (e) {
-        if (!(e instanceof ProviderError && e.kind === 'context')) throw e;
-        note('The conversation was too big for this model; sending only the latest part.');
-        r = await ask(SMALL_HISTORY_CHARS);
+    const auto = chat.backend === AUTO;
+    const order = auto ? autoOrder(h) : [chat.backend];
+    if (!order.length) return finish('Nothing is ready to answer: every agent and provider is paused, out of quota or missing a key. Open Providers to fix one.', true);
+    const failures: string[] = [];
+    for (const [i, backend] of order.entries()) {
+      used = backend;
+      const r = await attempt(backend, withUser.log, auto, i + 1, order.length);
+      if (r.ok) return finish(r.content, false, r.model);
+      if (ac.signal.aborted) return stopped();
+      failures.push(`${label(backend)}: ${oneLine(r.content, 160)}`);
+      emit({ type: 'note', level: 'error', text: `${label(backend)} failed: ${oneLine(r.content, 240)}` });
+      if (!auto) return finish(r.content, true);
+      const next = order[i + 1];
+      if (next) {
+        emit({ type: 'note', level: 'warn', text: `Moving on to ${label(next)}.` });
+        emit({ type: 'reset' });
       }
-      emit({ type: 'delta', text: r.text });
-      return finish(r.text.trim() || '_(no answer)_', false, r.model);
     }
-    finish(`Unknown backend "${chat.backend}".`, true);
+    finish(`Auto tried ${failures.length} backend${failures.length === 1 ? '' : 's'} and none could answer:\n\n${failures.map((f) => `- ${f}`).join('\n')}`, true);
   } catch (e) {
-    if (ac.signal.aborted) finish(partial.trim() ? `${partial.trim()}\n\n_(stopped)_` : '_(stopped)_', false);
+    if (ac.signal.aborted) stopped();
     else finish(oneLine(String((e as Error)?.message ?? e), 300), true);
   } finally {
     store.end(id);

@@ -94,6 +94,14 @@ export interface Attempt {
   delivered?: Deliver;
   prUrl?: string;
   files?: number;
+  /** Tokens the built-in agent sent and got back, per model. CLI engines do not report them. */
+  tokens?: TokenUse[];
+}
+
+export interface TokenUse {
+  model: string;
+  in: number;
+  out: number;
 }
 
 export interface Task {

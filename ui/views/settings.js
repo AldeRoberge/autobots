@@ -1,6 +1,11 @@
 // @ts-check
 // The Settings tab and themes.
+import { api } from '../lib/api.js';
+import { toast } from '../lib/dialog.js';
 import { h } from '../lib/dom.js';
+import { canNotify, notifyOn, setNotify } from '../lib/task-notify.js';
+import { addTemplate, setTemplates, templates } from '../lib/templates.js';
+import { LANGS, currentLang, setLang } from '../lib/i18n.js';
 import { view } from '../shell/nav.js';
 import { render } from '../shell/render.js';
 import { S } from '../state.js';
@@ -26,6 +31,38 @@ export function applyTheme(id) {
   try { localStorage.setItem('theme', id || 'system'); } catch {}
   if (view.name === 'settings') render(true);
 }
+/** Settings as one JSON file: the safe part of config.json, plus this browser's theme and saved prompts. No keys or tokens. */
+async function exportAll() {
+  try {
+    const file = { config: await api('/api/settings/export'), theme: currentTheme(), templates: templates() };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' }));
+    h('a', { href: url, download: 'autobots-settings.json' }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (e) { toast(e.message, true); }
+}
+async function importAll(input) {
+  const picked = input.files?.[0];
+  if (!picked) return;
+  try {
+    const file = JSON.parse(await picked.text());
+    const r = file.config ? await api('/api/settings/import', { settings: file.config }) : { applied: [], ignored: [] };
+    if (Array.isArray(file.templates)) setTemplates([...templates(), ...file.templates.filter((x) => typeof x === 'string')]);
+    if (THEMES.some((x) => x.id === file.theme)) applyTheme(file.theme);
+    toast(r.applied.length ? 'Settings imported. Restart autobots to apply them.' : 'Settings imported');
+    render(true);
+  } catch (e) { toast(`Could not import: ${e.message}`, true); }
+  input.value = '';
+}
+function transferSection() {
+  const input = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: (e) => importAll(e.currentTarget) });
+  return [
+    h('h3', null, 'Export and import'),
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' },
+      h('button', { type: 'button', class: 'btn', title: 'Keys, tokens and commands are left out', onclick: exportAll }, 'Export settings'),
+      h('button', { type: 'button', class: 'btn', onclick: () => input.click() }, 'Import settings'),
+      input),
+  ];
+}
 export function settingsView() {
   const cur = currentTheme();
   const grid = h('div', { class: 'theme-grid', role: 'group', 'aria-label': 'Theme' }, THEMES.map((t) => {
@@ -37,10 +74,38 @@ export function settingsView() {
       sw, h('b', null, t.name), h('span', { class: 'muted sm' }, t.note));
   }));
   const ob = S.onboarding;
+  const lang = currentLang();
+  const langs = h('div', { class: 'theme-grid', role: 'group', 'aria-label': 'Language' }, LANGS.map((l) =>
+    h('button', { type: 'button', class: 'theme-opt', 'aria-pressed': lang === l.id ? 'true' : 'false', lang: l.id, 'data-notr': true, onclick: () => setLang(l.id) },
+      h('b', null, l.name))));
+  const redraw = () => render(true);
+  const notify = canNotify() ? [
+    h('h3', null, 'Notifications'),
+    h('button', { type: 'button', class: 'btn', 'aria-pressed': notifyOn() ? 'true' : 'false', onclick: async () => {
+      const want = !notifyOn();
+      if ((await setNotify(want)) !== want) toast('The browser refused notifications for this page', true);
+      redraw();
+    } }, notifyOn() ? 'Turn notifications off' : 'Notify me when tasks finish, fail or need me'),
+  ] : null;
+  const saved = templates();
+  const draft = h('input', { type: 'text', placeholder: 'A prompt you use often', 'aria-label': 'New saved prompt', style: 'flex:1 1 240px' });
+  const addDraft = (e) => { e.preventDefault(); if (draft.value.trim()) (addTemplate(draft.value), redraw()); };
+  const prompts = [
+    h('h3', null, 'Saved prompts'),
+    saved.length ? h('div', { class: 'box' }, saved.map((x, i) => h('div', { class: 'row', style: 'padding:8px 16px;align-items:center;gap:8px' },
+      h('span', { style: 'flex:1;min-width:0;overflow-wrap:anywhere', 'data-notr': true }, x),
+      h('button', { type: 'button', class: 'btn sm', onclick: () => (setTemplates(saved.filter((_, j) => j !== i)), redraw()) }, 'Remove')))) : null,
+    h('form', { onsubmit: addDraft, style: 'display:flex;gap:8px;margin-top:8px;flex-wrap:wrap' }, draft, h('button', { type: 'submit', class: 'btn' }, 'Save prompt')),
+  ];
   return h('div', null,
     h('h2', null, 'Settings'),
+    h('h3', null, 'Language'),
+    langs,
     h('h3', null, 'Theme'),
     grid,
+    notify,
+    prompts,
+    S.hosted ? null : transferSection(),
     ob && !S.hosted ? [
       h('h3', null, 'Setup'),
       h('div', { class: 'box' }, ob.steps.map((s) => h('div', { class: 'row', style: 'padding:8px 16px;align-items:center;flex-wrap:wrap;row-gap:2px' },

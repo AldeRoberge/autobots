@@ -7,6 +7,9 @@ import { act } from '../lib/dialog.js';
 import { $, h } from '../lib/dom.js';
 import { fmtKB } from '../lib/format.js';
 import { spinner } from '../lib/progress.js';
+import { watchTasks } from '../lib/task-notify.js';
+import { openPalette } from './palette.js';
+import { ideStartBlank } from '../views/ide.js';
 import { ASK, askToggle } from '../panels/ask.js';
 import { closeDrawer, drawerId } from '../panels/drawer.js';
 import { buildCmd } from './command.js';
@@ -91,7 +94,7 @@ export function boot() {
   sizeHeader();
   $('#pause').onclick = () => act('/api/runner', { paused: !S.computer.paused });
   $('#scrim').onclick = closeDrawer;
-  $('#askbtn').onclick = () => askToggle();
+  $('#askbtn').onclick = () => { ideStartBlank(); if (location.hash === '#ide') render(true); else location.hash = '#ide'; };
   $('#theme').onclick = () => {
     const cur = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
     applyTheme(cur === 'dark' ? 'light' : 'dark');
@@ -99,7 +102,12 @@ export function boot() {
   applyTheme(currentTheme());
   addEventListener('hashchange', route);
   addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+      if (S) (e.preventDefault(), openPalette());
+      return;
+    }
     if (e.key === 'Escape') {
+      if (document.querySelector('dialog.pal[open]')) return; // the palette closes itself
       if ($('#newtask').open) $('#newtask').close();
       else if (!drawerId && ASK.open) askToggle(false);
       closeDrawer();
@@ -115,7 +123,7 @@ export function boot() {
     if (e.key === 'a' && S && !S.hosted) (e.preventDefault(), askToggle());
     if (e.key === 'g') { location.hash = '#home'; setTimeout(() => $('#goal')?.focus(), 0); e.preventDefault(); }
   });
-  const apply = (s) => { setS(s); render(); };
+  const apply = (s) => { setS(s); watchTasks(s.tasks); render(); };
   const loader = bootLoader();
   $('#cmd').hidden = true; // render() shows it again, for the pages that have it, once the state is in
   $('#view').replaceChildren(loader.el);
@@ -145,6 +153,7 @@ export function boot() {
   api('/api/state', undefined, (what, n) => (what === 'headers' ? loader.set(1) : loader.set(1, `${fmtKB(n)} so far.`))).then((s) => {
     loader.set(2);
     setS(s);
+    watchTasks(s.tasks);
     if (hosted) { setLive(true); setLastOkAt(Date.now()); }
     // A first-time user lands on Setup, once per browser session (the banner keeps pointing at it after that).
     try { if (!hosted && s.onboarding?.needs && !location.hash && !sessionStorage.getItem('ab-setup-seen')) { sessionStorage.setItem('ab-setup-seen', '1'); location.hash = '#onboarding'; } } catch { /* no sessionStorage: no redirect */ }

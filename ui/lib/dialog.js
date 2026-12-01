@@ -112,10 +112,25 @@ export function askDialog({ title, message, body, items, itemsLabel, note, field
 /** A short notice. `action` adds one button to it (such as Undo), and keeps it up longer so there is time to press it. */
 /** @param {string} msg @param {boolean} [err] @param {{ label: string, run: () => void, icon?: string }} [action] */
 export function toast(msg, err = false, action) {
-  const t = h('div', { class: `toast${err ? ' err' : ''}${action ? ' has-act' : ''}`, role: 'status' }, h('span', { class: 'toast-msg' }, msg),
-    action ? h('button', { type: 'button', class: 'btn sm toast-act', onclick: () => (t.remove(), action.run()) }, action.icon ? ico(action.icon, '', 12) : null, action.label) : null);
+  const t = h('div', { class: `toast${err ? ' err' : ''}${action ? ' has-act' : ''}`, role: err ? 'alert' : 'status' },
+    ico(err ? 'failed' : 'check', 'toast-ico', 16), h('span', { class: 'toast-msg' }, msg),
+    action ? h('button', { type: 'button', class: 'btn sm toast-act', onclick: () => (t.remove(), action.run()) }, action.icon ? ico(action.icon, '', 12) : null, action.label) : null,
+    h('button', { type: 'button', class: 'toast-x', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: () => t.remove() }, ico('close', '', 12)));
   $('#toasts').append(t);
-  setTimeout(() => t.remove(), action ? 9000 : err ? 7000 : 3500);
+  // After a while it blurs and fades out; hovering (or focusing) it brings it back and restarts the wait. Once faded it is removed.
+  const wait = action ? 9000 : err ? 7000 : 3500;
+  let timer = 0;
+  const arm = () => {
+    clearTimeout(timer);
+    t.classList.remove('fading');
+    timer = setTimeout(() => {
+      t.classList.add('fading');
+      timer = setTimeout(() => t.remove(), 1500);
+    }, wait);
+  };
+  t.addEventListener('mouseenter', arm);
+  t.addEventListener('focusin', arm);
+  arm();
 }
 /** POST and report: a toast with `okMsg` on success, the error otherwise. @type {(p: string, body?: unknown, okMsg?: string) => Promise<unknown>} */
 export const act = (p, body, okMsg) => api(p, body ?? {}).then(() => okMsg && toast(okMsg)).catch((e) => toast(e.message, true));

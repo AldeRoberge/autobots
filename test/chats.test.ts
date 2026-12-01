@@ -34,6 +34,24 @@ describe('chat history helpers', () => {
 });
 
 describe('ChatStore', () => {
+  it('creates a fork that copies earlier messages under new ids', () => {
+    const home = tmp();
+    try {
+      const s = new ChatStore(home);
+      const a = s.create({ repo: 'one', backend: 'engine:claude' });
+      const m1 = msg('user', 'one', 5);
+      s.append(a.id, m1);
+      s.append(a.id, msg('assistant', 'two', 6));
+      const f = s.create({ repo: 'one', backend: 'engine:claude', log: [m1] });
+      assert.equal(f.log.length, 1);
+      assert.equal(f.log[0]!.content, 'one');
+      assert.notEqual(f.log[0]!.id, m1.id);
+      assert.equal(s.get(a.id)!.log.length, 2);
+    } finally {
+      rm(home);
+    }
+  });
+
   it('persists chats, lists newest first, filters, and survives a restart', () => {
     const home = tmp();
     try {
@@ -89,7 +107,7 @@ describe('runTurn', () => {
       const s = new ChatStore(home);
       const c = s.create({ repo: 'demo', backend: 'engine:fake' });
       const ev = await turn(s, host(), c.id, 'hi there');
-      assert.deepEqual(ev.map((e) => e.type), ['start', 'delta', 'delta', 'message', 'done']);
+      assert.deepEqual(ev.map((e) => e.type), ['start', 'trying', 'delta', 'delta', 'message', 'done']);
       const got = s.get(c.id)!;
       assert.deepEqual(got.log.map((m) => m.role), ['user', 'assistant']);
       assert.equal(got.log[1]!.content, 'echo: hi there');
@@ -97,6 +115,32 @@ describe('runTurn', () => {
       assert.equal(got.busy, false);
       const ev2 = await turn(s, host(), c.id, 'again');
       assert.match((ev2.find((e) => e.type === 'message') as { message: ChatMessage }).message.content, /Assistant:$/);
+    } finally {
+      rm(home);
+    }
+  });
+
+  it('auto falls back to the next ready backend when one fails, and says so', async () => {
+    const home = tmp();
+    try {
+      const s = new ChatStore(home);
+      const c = s.create({ repo: 'demo', backend: 'auto' });
+      const broken = { name: 'broken', ready: true, run: async (o: { onData: (s: string) => void }) => { o.onData('partial'); return { ok: false, out: 'no provider' }; } };
+      const h = host({ engines: [broken, ...host().engines], order: ['broken', 'fake'] });
+      const ev = await turn(s, h, c.id, 'hi');
+      assert.deepEqual(ev.map((e) => e.type), ['start', 'trying', 'delta', 'note', 'note', 'reset', 'trying', 'delta', 'delta', 'message', 'done']);
+      const m = s.get(c.id)!.log[1]!;
+      assert.equal(m.backend, 'engine:fake');
+      assert.equal(m.error, undefined);
+      assert.equal(m.content, 'echo: hi');
+      // every backend failing gives one error that lists each reason
+      const dead = host({ engines: [broken], providers: [], order: ['broken'] });
+      const c2 = s.create({ repo: 'demo', backend: 'auto' });
+      await turn(s, dead, c2.id, 'x');
+      const e = s.get(c2.id)!.log[1]!;
+      assert.equal(e.error, true);
+      assert.match(e.content, /Auto tried 1 backend/);
+      assert.match(e.content, /broken: no provider/);
     } finally {
       rm(home);
     }
@@ -209,7 +253,7 @@ describe('chat HTTP API', () => {
     const backends = (await get('/api/chat/backends')).backends;
     assert.equal(backends.find((b: any) => b.id === 'engine:echo').ready, true);
     const created = JSON.parse((await post('/api/chat/sessions', { repo: 'demo' })).text);
-    assert.equal(created.backend, 'engine:echo');
+    assert.equal(created.backend, 'auto');
     const sent = await post(`/api/chat/sessions/${created.id}/send`, { text: 'hello world' });
     assert.equal(sent.status, 200);
     const frames = sent.text.split('\n\n').filter(Boolean).map((f) => JSON.parse(f.replace(/^data: /, '')));

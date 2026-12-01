@@ -276,6 +276,7 @@ if (-not $siteUrl) { $skipDeploy = '1' }
 Step 'Hosted dashboard (optional)'
 $deployState = Join-Path $repoRoot 'data\worker-deploy.json'
 $lastFp = ''
+$deployProc = $null
 if (Test-Path -LiteralPath $deployState) {
   try {
     $ds = [IO.File]::ReadAllText($deployState) | ConvertFrom-Json
@@ -287,10 +288,41 @@ if (-not $siteUrl) { Skip 'deploy' 'off (set AUTOBOTS_SITE_URL to turn it on)' }
 elseif ($skipDeploy -eq '1') { Skip 'deploy' 'AUTOBOTS_SKIP_DEPLOY=1' }
 elseif ((Get-WorkerFingerprint $repoRoot) -eq $lastFp) { Ok 'up to date' }
 else {
-  Write-Host '         deploying (worker or ui changed)...' -ForegroundColor DarkGray
-  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'deploy-worker.ps1') -Auto
-  if ($LASTEXITCODE -eq 0) { Ok 'deployed' $siteUrl }
-  else { Warn 'not deployed' 'starting autobots anyway; the reason is above' }
+  # Runs beside the dashboard start instead of before it: the deploy takes a while and the local dashboard does not need it.
+  Write-Host '         deploying in the background (worker or ui changed); the dashboard starts meanwhile...' -ForegroundColor DarkGray
+  $deployLog = Join-Path ([IO.Path]::GetTempPath()) 'autobots-deploy.log'
+  $deployErr = Join-Path ([IO.Path]::GetTempPath()) 'autobots-deploy.err.log'
+  $deployProc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'deploy-worker.ps1'), '-Auto') -NoNewWindow -PassThru -RedirectStandardOutput $deployLog -RedirectStandardError $deployErr
+}
+
+Step 'Starting autobots'
+$proc = Start-Process -FilePath $node.Source -ArgumentList @('src\cli.ts', 'up') -NoNewWindow -PassThru
+$frames = @('|', '/', '-', '\')
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$i = 0
+while (-not (Test-Port $port) -and -not $proc.HasExited -and $clock.Elapsed.TotalSeconds -lt 25) {
+  Write-Host ("`r  " + $frames[$i % 4] + '  waiting for the dashboard  ' + ('{0:N1}s' -f $clock.Elapsed.TotalSeconds) + '   ') -ForegroundColor Cyan -NoNewline
+  $i++
+  Start-Sleep -Milliseconds 150
+}
+Write-Host ("`r" + (' ' * 70) + "`r") -NoNewline
+if ($proc.HasExited) { Stop-Run "autobots stopped while starting (exit code $($proc.ExitCode))." 'Read the message above, fix it, then run run.bat again.' }
+
+$live = Get-Live
+$lines = @("Dashboard   $dashboard")
+if ($null -ne $live) { $lines += (Get-StatusLines $live) }
+else { $lines += "Live status is not available yet ($script:liveError). The dashboard keeps retrying." }
+$lines += ''
+$lines += 'Press Ctrl+C here to stop autobots.'
+Show-Panel 'Running' $lines 'Green'
+Start-Process $dashboard
+
+# Collect the background deploy: show what it printed and how it ended.
+if ($null -ne $deployProc) {
+  if (-not $deployProc.HasExited) { Write-Host '  Waiting for the hosted deploy to finish...' -ForegroundColor DarkGray; $deployProc.WaitForExit() }
+  foreach ($f in @($deployLog, $deployErr)) { if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f | ForEach-Object { Write-Host "         $_" -ForegroundColor DarkGray } } }
+  if ($deployProc.ExitCode -eq 0) { Ok 'hosted dashboard deployed' $siteUrl }
+  else { Warn 'hosted dashboard not deployed' 'autobots is running anyway; the reason is above' }
 }
 
 # Sign-in on the hosted page needs a Google client that only you can create. Offer the guided setup instead of a
@@ -319,28 +351,6 @@ if ($signinPending -and [Environment]::UserInteractive -and $Host.Name -eq 'Cons
     }
   } else { Skip 'sign-in setup' 'run.bat asks again next time' }
 }
-
-Step 'Starting autobots'
-$proc = Start-Process -FilePath $node.Source -ArgumentList @('src\cli.ts', 'up') -NoNewWindow -PassThru
-$frames = @('|', '/', '-', '\')
-$clock = [Diagnostics.Stopwatch]::StartNew()
-$i = 0
-while (-not (Test-Port $port) -and -not $proc.HasExited -and $clock.Elapsed.TotalSeconds -lt 25) {
-  Write-Host ("`r  " + $frames[$i % 4] + '  waiting for the dashboard  ' + ('{0:N1}s' -f $clock.Elapsed.TotalSeconds) + '   ') -ForegroundColor Cyan -NoNewline
-  $i++
-  Start-Sleep -Milliseconds 150
-}
-Write-Host ("`r" + (' ' * 70) + "`r") -NoNewline
-if ($proc.HasExited) { Stop-Run "autobots stopped while starting (exit code $($proc.ExitCode))." 'Read the message above, fix it, then run run.bat again.' }
-
-$live = Get-Live
-$lines = @("Dashboard   $dashboard")
-if ($null -ne $live) { $lines += (Get-StatusLines $live) }
-else { $lines += "Live status is not available yet ($script:liveError). The dashboard keeps retrying." }
-$lines += ''
-$lines += 'Press Ctrl+C here to stop autobots.'
-Show-Panel 'Running' $lines 'Green'
-Start-Process $dashboard
 
 $proc.WaitForExit()
 Write-Host ''

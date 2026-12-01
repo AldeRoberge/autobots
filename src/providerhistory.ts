@@ -67,6 +67,9 @@ export interface ProviderHistoryRow {
   /** Average reply time of the calls that worked. */
   avgMs: number | null;
   tokens: number;
+  /** The same tokens split into what was sent and what came back (priced differently). */
+  tokensIn: number;
+  tokensOut: number;
   /** Per bucket (a day, or less when zoomed in), oldest first, parallel to `starts`. `rate7` trails 7 buckets. */
   perDay: { n: number[]; ok: number[]; tokens: number[]; rate7: (number | null)[] };
 }
@@ -150,6 +153,8 @@ export function buildHistory(all: DailyRolls | undefined, now = Date.now(), span
       score: wilson(ok, calls),
       avgMs: latN ? Math.round(total.reduce((s, d) => s + d.latSum, 0) / latN) : null,
       tokens: total.reduce((s, d) => s + d.tIn + d.tOut, 0),
+      tokensIn: total.reduce((s, d) => s + d.tIn, 0),
+      tokensOut: total.reduce((s, d) => s + d.tOut, 0),
       perDay: {
         n: roll.map((d) => d.n),
         ok: roll.map((d) => d.ok),
