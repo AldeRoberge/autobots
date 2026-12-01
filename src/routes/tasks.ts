@@ -161,7 +161,7 @@ export function taskRoutes(s: ServerCtx): Route[] {
         } catch (e) {
           if (e instanceof HttpError) throw e;
           const msg = String((e as Error).message);
-          throw new HttpError(/^say what/.test(msg) ? 400 : 502, 'assistant_failed', /^say what/.test(msg) ? msg : `the assistant could not answer: ${oneLine(msg, 200)}`);
+          throw new HttpError(/^say what/.test(msg) ? 400 : 502, 'assistant_failed', /^say what/.test(msg) ? msg : `the assistant could not answer. ${oneLine(msg, 400)}`);
         }
       },
     },

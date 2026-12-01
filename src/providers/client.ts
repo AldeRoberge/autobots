@@ -1,4 +1,5 @@
 import { oneLine, replyText } from '../util.ts';
+import { networkReason } from './explain.ts';
 import { ProviderError, type ChatMessage, type ErrorKind, type Resolved } from './types.ts';
 
 // How providers say "this conversation does not fit": llama.cpp/LM Studio ("Context size has been exceeded"), OpenAI
@@ -42,7 +43,7 @@ async function call(p: Resolved, url: string, init: RequestInit, signal: AbortSi
     if (signal.aborted) throw new ProviderError('aborted', p.id, 'aborted');
     const name = (e as Error).name;
     if (name === 'TimeoutError' || name === 'AbortError') throw new ProviderError('timeout', p.id, `no answer in ${timeoutMs / 1000}s`);
-    throw new ProviderError('network', p.id, oneLine(String((e as Error).cause ?? (e as Error).message), 120));
+    throw new ProviderError('network', p.id, networkReason(e, url));
   }
 }
 
