@@ -10,6 +10,7 @@ Restart the autobots app (runner + dashboard on http://127.0.0.1:4790) after the
 - Done: `npm run typecheck` passes; `npm run lint` 0 errors, 2 warnings (trailing whitespace in ui/dialogs/connection.js).
 - Done: `npm test` now exits 0: 628 tests, 617 pass, 0 fail, 10 skipped. Fixed the Windows EPERM cleanup failure in `test/teardown.ts` (`removeTemp` retries EPERM/EBUSY for 20s, then warns instead of failing).
 - Not done: UI not checked in a browser pane.
+- 2026-12-02: main fast-forwarded to include origin/main (67dce75); typecheck passes; lint 0 errors, 0 warnings (trailing whitespace fixed in ui/dialogs/connection.js, commit 367ffb8); tests 631 total, 620 pass, 0 fail, 10 skipped, exit 0. App restarted and responding on 4790. Not pushed to origin.
 
 ## Key decisions
 - Start the app with `npm run up` (runs `node src/cli.ts up`), as documented in the README.
