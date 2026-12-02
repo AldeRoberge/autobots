@@ -342,7 +342,7 @@ export function usageView() {
   if (!v) return h('div', { class: 'box meta', style: 'padding:16px;display:block' }, 'This runner is too old to report subscriptions. Update autobots on that computer.');
   const subs = [...v.subscriptions].sort((a, b) => Number(a.state === 'not-linked') - Number(b.state === 'not-linked') || (b.weekly?.usedPercent ?? -1) - (a.weekly?.usedPercent ?? -1));
   return h('div', { class: 'sub-view' },
-    h('h2', null, 'Claude subscriptions', h('span', { class: 'muted sm' }, 'weekly allowance left, pace, and when each runs out'),
+    h('h2', null, 'Claude subscriptions',
       S.hosted ? null : h('span', { class: 'sub-h-a' },
         h('button', { class: 'btn sm', type: 'button', onclick: editList }, ico('edit', '', 13), ' Edit list'),
         h('button', { class: 'btn sm', type: 'button', onclick: (e) => { const b = e.currentTarget; b.disabled = true; api('/api/accounts/refresh', {}).then(() => toast('Usage refreshed')).catch((x) => toast(x.message, true)).finally(() => (b.disabled = false)); } }, 'Refresh'))),

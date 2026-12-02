@@ -101,6 +101,6 @@ export function branchesView() {
       h('div', null,
         h('h2', { style: 'margin-top:0' }, 'Branches', h('span', { class: 'muted sm' }, 'merged counts rebased copies too')),
         h('div', { class: 'box' }, list.length ? list : h('div', { class: 'empty' }, 'No branches.')),
-        h('h2', null, 'Activity', h('span', { class: 'muted sm' }, 'this project\'s tasks')),
+        h('h2', null, 'Activity'),
         activityList(d.events, levelCls))));
 }
