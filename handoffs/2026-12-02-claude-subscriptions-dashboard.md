@@ -1,7 +1,7 @@
 # Claude subscriptions usage dashboard
 
 - **Task**: A dashboard in the autobots UI that shows every Claude subscription (one per account), with % left, consumption rate and a prediction of when each runs out, plus email updates on usage ("Slow down, you've used 50% of all your Claude subscriptions") sent only to the owner's address.
-- **Status**: done, in a pull request on `claude/project-thread-bgtq04`. `npm run check` passes (648 tests). Checked visually in dark, light and phone widths with demo data (screenshots in the project files, `subscriptions-dashboard/`).
+- **Status**: merged to main as 808252e (PR #66, squash) on 2026-12-02 at Alexandre's request, after merging main into the branch and re-running `npm run check` (648 tests pass).
 - **Key decisions**:
   - Reuses the existing Accounts watcher (Anthropic's OAuth usage API: 5-hour and 7-day windows) and `data/history.json`; no new data source. The weekly (7-day) window is what a subscription is judged by.
   - Rate = slope of the last 24 h of readings (≥3 samples over ≥1 h), else the average since the week started (after 2 h). Projections are labelled "est." everywhere.
