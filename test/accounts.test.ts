@@ -205,6 +205,47 @@ describe('accounts watcher', () => {
   });
 });
 
+describe('signing in from the dashboard', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ab-signin-'));
+  after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // Regression: beginSignIn handed back `done` from inside the callback that signIn() calls before it returns,
+  // so every sign-in failed with "Cannot access 'done' before initialization" and no token was saved.
+  test('shows the page, takes the browser callback, saves the token and lists the account', async () => {
+    const home = join(dir, 'home');
+    mkdirSync(home, { recursive: true });
+    const opened: string[] = [];
+    const f = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+      if (u.includes('/v1/oauth/token')) {
+        assert.equal(new URLSearchParams(String(init?.body)).get('code'), 'the-code');
+        return ok({ access_token: 'acc', refresh_token: 'ref', expires_in: 3600 });
+      }
+      if (u.endsWith('/api/oauth/usage')) return ok({ five_hour: { utilization: 12 }, seven_day: { utilization: 34 } });
+      if (u.endsWith('/api/oauth/profile')) return ok({ account: { email: 'new@example.com' } });
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+    let changed = 0;
+    const acc = new Accounts({ home, fetch: f, userHome: join(dir, 'nobody'), env: {}, openUrl: (u) => opened.push(u), onChange: () => changed++ });
+    const started = await acc.beginSignIn('claude');
+    assert.equal(opened[0], started.url);
+    assert.ok(started.done instanceof Promise, 'done is handed over');
+    const q = new URL(started.url).searchParams;
+    const cb = new URL(q.get('redirect_uri')!);
+    cb.searchParams.set('code', 'the-code');
+    cb.searchParams.set('state', q.get('state')!);
+    const page = await fetch(cb);
+    assert.equal(page.status, 200);
+    await started.done;
+    assert.equal(readTokens(join(home, 'tokens.json')).claude[0]!.refreshToken, 'ref');
+    const a = acc.list().find((x) => x.label === 'new@example.com');
+    assert.ok(a, 'the new account is listed');
+    assert.equal(a!.windows.find((w) => w.label === '7-day')!.usedPercent, 34);
+    assert.ok(changed > 0);
+  });
+});
+
 describe('runner gating', () => {
   const sb = sandbox();
   after(() => cleanup(sb));
