@@ -1,6 +1,7 @@
 import { taskContext } from './assistant.ts';
 import { calculate, formatNumber, readWebPage, webSearch } from './asktools.ts';
 import { words } from './codeindex.ts';
+import { explainFailures, failureReason } from './providers/explain.ts';
 import { ProviderError, type ChatMessage, type Resolved } from './providers/types.ts';
 import type { Registry } from './providers/registry.ts';
 import type { Runner } from './runner.ts';
@@ -323,7 +324,7 @@ export async function ask(env: AskEnv, turns: AskTurn[], o: { mode: AskMode; fan
       emit({ type: 'answer', provider: p.id, name: p.name, model: p.model, text, ms, ui, first });
       if (o.mode === 'fast') stop.abort();
     } catch (e) {
-      if (!signal.aborted) emit({ type: 'fail', provider: p.id, message: oneLine(e instanceof ProviderError ? `${e.kind}: ${e.message}` : String((e as Error)?.message ?? e), 200) });
+      if (!signal.aborted) emit({ type: 'fail', provider: p.id, message: failureReason(e, [p.key]) });
     } finally {
       wake();
     }
@@ -395,8 +396,11 @@ export async function raceChat(reg: Registry, messages: ChatMessage[], n: number
     );
   } catch (e) {
     if (signal.aborted) throw new ProviderError('aborted', 'none', 'aborted');
-    const errs = e instanceof AggregateError ? (e.errors as Error[]) : [e as Error];
-    throw errs.find((x) => x instanceof ProviderError && x.kind !== 'aborted') ?? errs[0] ?? new ProviderError('unknown', 'none', 'no answer');
+    // Promise.any's AggregateError says nothing by itself: name every provider tried and why each one failed.
+    const errs = e instanceof AggregateError ? (e.errors as unknown[]) : [e];
+    const main = errs.find((x): x is ProviderError => x instanceof ProviderError && x.kind !== 'aborted') ?? errs.find((x): x is ProviderError => x instanceof ProviderError);
+    const why = explainFailures(ps.map((p, i) => ({ name: p.name, key: p.key, error: errs[i] ?? errs[0] })));
+    throw new ProviderError(main?.kind ?? 'unknown', main?.provider ?? 'none', why, { ...(main?.status ? { status: main.status } : {}), ...(main?.retryAfterMs ? { retryAfterMs: main.retryAfterMs } : {}) });
   } finally {
     stop.abort();
   }

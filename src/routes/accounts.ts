@@ -3,6 +3,7 @@ import { installBusy, startInstall } from '../installer.ts';
 import { parseLimits, readLimits, writeLimits } from '../spend.ts';
 import { STATS_CAP, summarizeStats } from '../store.ts';
 import { now } from '../util.ts';
+import { isEmail, parseSmtp, parseSubscriptions, readSubscriptions, writeSubscriptions } from '../subscriptions.ts';
 import type { ServerCtx } from './context.ts';
 
 // The Providers tab: subscription accounts, spend caps, model providers (keys, models, probes) and installing engines.
@@ -87,6 +88,73 @@ export function accountRoutes(s: ServerCtx): Route[] {
           json(res, 200, { ok: true });
         } catch (e) {
           throw new HttpError(400, 'bad_account', String((e as Error).message));
+        }
+      },
+    },
+    // ── the Subscriptions tab: which accounts you pay for, and where usage emails go ──
+    {
+      method: 'POST',
+      path: '/api/subscriptions/expected',
+      handle: ({ res, body: b }) => {
+        if (!Array.isArray(b.emails) || b.emails.some((e: unknown) => typeof e !== 'string')) throw new HttpError(400, 'bad_emails', 'send {"emails": ["you@example.com", ...]}');
+        const bad = (b.emails as string[]).map((e) => e.trim()).filter((e) => e && !isEmail(e));
+        if (bad.length) throw new HttpError(400, 'bad_emails', `not an email address: ${bad.join(', ')}`);
+        const f = readSubscriptions(cfg.home);
+        f.expected = parseSubscriptions({ expected: b.emails }).expected;
+        writeSubscriptions(cfg.home, f);
+        r.log.add('info', `subscriptions: watching ${f.expected.length} Claude account${f.expected.length === 1 ? '' : 's'}`);
+        push();
+        json(res, 200, { expected: f.expected });
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/subscriptions/email',
+      handle: ({ res, body: b }) => {
+        const to = typeof b.to === 'string' ? b.to.trim() : '';
+        if (to && !isEmail(to)) throw new HttpError(400, 'bad_email', 'send to one address, like you@example.com');
+        const f = readSubscriptions(cfg.home);
+        const next = parseSubscriptions({ ...f, email: { ...f.email, ...b, to } });
+        f.email = next.email;
+        writeSubscriptions(cfg.home, f);
+        r.log.add('info', `usage emails ${f.email.enabled && f.email.to ? 'on' : 'off'}`); // never the address
+        push();
+        void r.usageMail?.check();
+        json(res, 200, { email: f.email });
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/subscriptions/smtp',
+      handle: ({ res, body: b }) => {
+        const f = readSubscriptions(cfg.home);
+        if (b.clear === true) f.smtp = null;
+        else {
+          // An empty password keeps the saved one, so the form never has to show it.
+          const pass = typeof b.pass === 'string' && b.pass ? b.pass : (f.smtp?.pass ?? '');
+          const smtp = parseSmtp({ ...b, pass });
+          if (!smtp) throw new HttpError(400, 'bad_smtp', 'send {"host": "smtp.example.com", "port": 465, "security": "tls", "user": "...", "pass": "...", "from": "you@example.com"}');
+          if (!isEmail(smtp.from)) throw new HttpError(400, 'bad_smtp', 'the From address must be an email address');
+          f.smtp = smtp;
+        }
+        writeSubscriptions(cfg.home, f);
+        r.log.add('info', f.smtp ? `mail server set: ${f.smtp.host}:${f.smtp.port}` : 'mail server removed');
+        push();
+        json(res, 200, { ok: true });
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/subscriptions/test-email',
+      handle: async ({ res }) => {
+        if (!r.usageMail) throw new HttpError(409, 'no_mailer', 'usage emails are not running');
+        try {
+          const sent = await r.usageMail.test();
+          push();
+          json(res, 200, sent);
+        } catch (e) {
+          push();
+          throw new HttpError(502, 'mail_failed', (e as Error).message);
         }
       },
     },

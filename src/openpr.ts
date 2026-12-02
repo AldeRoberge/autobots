@@ -1,3 +1,4 @@
+import { withCoAuthor } from './coauthor.ts';
 import { gitRaw } from './git.ts';
 import type { Repo, Task } from './types.ts';
 import { run, tail, which } from './util.ts';
@@ -16,10 +17,13 @@ export function noPrReason(repo: Repo | undefined, task: Task, gh: boolean): str
   return null;
 }
 
-/** The PR body always carries the task marker: autobots recognises the task by it. */
+/**
+ * The PR body always carries the task marker: autobots recognises the task by it. It also credits autobots as a
+ * co-author, so a squash merge on GitHub that takes its message from the PR description keeps the credit.
+ */
 export function prBody(body: string, taskId: string): string {
   const marker = `Autobots-Task: ${taskId}`;
-  return body.includes(marker) ? body : `${body.trim()}\n\n${marker}`.trim();
+  return withCoAuthor(body.includes(marker) ? body : `${body.trim()}\n\n${marker}`.trim());
 }
 
 export async function openPr(repo: Repo, task: Task, title: string, body: string): Promise<{ url: string }> {

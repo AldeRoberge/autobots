@@ -792,3 +792,34 @@ describe('POST /api/engines/install (Install now)', () => {
     }
   });
 });
+
+describe('subscriptions routes', () => {
+  let hx: Harness;
+  before(async () => (hx = await harness()));
+  after(() => teardown(hx));
+
+  it('saves the expected accounts and email settings, shows them as gaps, and never sends the SMTP password', async () => {
+    let r = await post(hx.url, '/api/subscriptions/expected', { emails: ['A@example.com', 'b@example.com', 'a@example.com'] });
+    assert.equal(r.status, 200);
+    assert.deepEqual((await r.json()).expected, ['a@example.com', 'b@example.com']);
+    assert.equal((await post(hx.url, '/api/subscriptions/expected', { emails: ['not an email'] })).status, 400);
+    assert.equal((await post(hx.url, '/api/subscriptions/email', { to: 'x@example.com, y@example.com' })).status, 400);
+    r = await post(hx.url, '/api/subscriptions/email', { to: 'me@example.com', thresholds: [90, 50], digest: 'weekly' });
+    assert.equal(r.status, 200);
+    r = await post(hx.url, '/api/subscriptions/smtp', { host: 'smtp.example.com', port: 465, security: 'tls', user: 'me@example.com', pass: 's3cret-pass', from: 'me@example.com' });
+    assert.equal(r.status, 200);
+    // An empty password keeps the saved one.
+    assert.equal((await post(hx.url, '/api/subscriptions/smtp', { host: 'smtp.example.com', port: 465, user: 'me@example.com', pass: '', from: 'me@example.com' })).status, 200);
+    const res = await fetch(hx.url + '/api/state');
+    const text = await res.text();
+    assert.ok(!text.includes('s3cret-pass'), 'the SMTP password must never reach a browser');
+    const s = JSON.parse(text).subscriptions;
+    assert.deepEqual(s.subscriptions.map((x: Json) => [x.email, x.state]), [['a@example.com', 'not-linked'], ['b@example.com', 'not-linked']]);
+    assert.equal(s.fleet.level, 'no-data');
+    assert.deepEqual(s.email.thresholds, [50, 90]);
+    assert.equal(s.email.digest, 'weekly');
+    assert.equal(s.email.smtp.configured, true);
+    assert.equal(s.email.smtp.hasPassword, true);
+    assert.ok(s.gaps.some((g: Json) => g.kind === 'not-linked' && g.email === 'a@example.com'));
+  });
+});

@@ -24,9 +24,10 @@ import { providersView } from '../views/providers.js';
 import { settingsView } from '../views/settings.js';
 import { setupView } from '../views/setup.js';
 import { tasksView } from '../views/tasks.js';
+import { usageView } from '../views/usage.js';
 import { allAgents, teamView } from '../views/team.js';
 
-export const VIEWS = { home: homeView, team: teamView, project: projectView, tasks: tasksView, projects: projectsView, ide: ideView, branches: branchesView, ideas: ideasView, providers: providersView, computers: computersView, activity: activityView, onboarding: setupView, settings: settingsView };
+export const VIEWS = { home: homeView, team: teamView, project: projectView, tasks: tasksView, projects: projectsView, ide: ideView, branches: branchesView, ideas: ideasView, providers: providersView, usage: usageView, computers: computersView, activity: activityView, onboarding: setupView, settings: settingsView };
 let lastSig = '';
 
 // The sidebar sticks just under the header, so tell the CSS how tall the header is right now.
@@ -70,13 +71,13 @@ export function render(force) {
   const open = S.tasks.filter(isOpen).length;
   const blocked = S.tasks.filter((t) => t.status === 'blocked').length;
   const okP = S.providers.filter((p) => p.health.status === 'ok').length;
-  const counts = { tasks: open, projects: (S.repos || []).length, ideas: S.ideas.filter((i) => !i.vetoed).length, providers: `${okP}/${S.providers.filter((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled').length}`, computers: S.computers.filter((c) => c.online).length, activity: busyOps().length || '', home: blocked || '', team: allAgents().length, onboarding: (S.onboarding?.steps || []).filter((s) => s.status === 'todo').length || '' };
+  const counts = { tasks: open, projects: (S.repos || []).length, ideas: S.ideas.filter((i) => !i.vetoed).length, providers: `${okP}/${S.providers.filter((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled').length}`, computers: S.computers.filter((c) => c.online).length, activity: busyOps().length || '', usage: S.subscriptions?.fleet?.leftPercent != null ? `${Math.round(S.subscriptions.fleet.leftPercent)}%` : '', home: blocked || '', team: allAgents().length, onboarding: (S.onboarding?.steps || []).filter((s) => s.status === 'todo').length || '' };
   // The finished Setup page lives under Settings, so Settings is the tab that lights up while it is open.
   const navCur = view.name === 'project' ? 'projects' : view.name === 'onboarding' && setupHidden() ? 'settings' : view.name;
   paintTabbar(counts);
   $('#nav').replaceChildren(...navTabs().flatMap(([k, label]) => [
     k === 'providers' ? h('div', { class: 'nav-sep', role: 'separator' }) : null,
-    h('a', { href: `#${k}`, 'aria-current': navCur === k ? 'page' : null }, tabIcon(k), label, counts[k] || counts[k] === 0 ? h('span', { class: `cnt${k === 'home' && blocked ? ' attn' : ''}` }, counts[k]) : null),
+    h('a', { href: `#${k}`, 'aria-current': navCur === k ? 'page' : null }, tabIcon(k), label, counts[k] || counts[k] === 0 ? h('span', { class: `cnt${(k === 'home' && blocked) || (k === 'usage' && ['slow-down', 'out'].includes(S.subscriptions?.fleet?.level)) ? ' attn' : ''}`, ...(k === 'usage' ? { title: 'Left across all Claude subscriptions this week' } : {}) }, counts[k]) : null),
   ]).filter(Boolean));
   paintCrumbs();
   sizeHeader();

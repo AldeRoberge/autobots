@@ -180,6 +180,26 @@ autobots only reads a CLI's sign-in; it never refreshes it, so your CLI keeps wo
 
 A reached cap pauses the engines it covers until the first of next month. Spend comes from accounts that report it (today, `spendUsd` in `data/manual.json`); a cap with no figure never blocks work. Free engines (`api`, `bionic`, `lmlink`) are never capped.
 
+### The Subscriptions tab
+
+The **Subscriptions** tab puts every Claude subscription on one page: how much of the week is left on each, how fast it is going, and when it runs out at that pace.
+
+- **List the accounts you pay for** with *Edit list* (saved in `data/subscriptions.json`). A listed account that autobots has no sign-in for shows as a gap with a *Sign in* button, never as 0% used, and is left out of the totals. Signed-in Claude accounts you did not list still show.
+- **The ring** is what is left across all of them (the average of each one's 7-day window). The tick on it is where an even pace through the week would leave you now.
+- **Using** is a rate in percent per day: the slope of the last 24 hours of readings once there are a few hours of them, otherwise the average since that account's week started. **Runs out** projects that rate forward. Both are estimates and say so.
+- **First runs out / All run out** step every account forward at its own rate, refilling each at its reset, up to the last of the current resets.
+
+**Usage emails** go to the one address you set under *Email settings*, and nowhere else:
+
+| Email | When |
+| --- | --- |
+| "Slow down: you've used 52% of all your Claude subscriptions" | All subscriptions together cross a threshold (50%, 75%, 90% by default). Once per threshold; it re-arms when use drops 10 points below it. |
+| One account runs out, or is on pace to run out within 2 days before it resets | Once per account per week (turn off with *Also tell me…*). |
+| Every subscription used up | Once, until one refills. |
+| Daily or weekly update | At the hour you pick (weekly is Mondays). |
+
+autobots sends them itself over SMTP: set a server under *Email settings* (*Use Gmail* fills in Gmail's; Gmail needs an [app password](https://myaccount.google.com/apppasswords)), or set `AUTOBOTS_SMTP_URL`. *Send test email* sends the update right away. What was sent is kept in `data/usage-mail.json`, so a restart sends nothing twice.
+
 ## MCP servers
 
 Claude Code and Codex get autobots' code search tools through an MCP server autobots starts for them (`node src/cli.ts mcp`). Add your own servers and they are handed over too:

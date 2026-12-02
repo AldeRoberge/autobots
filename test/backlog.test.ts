@@ -73,8 +73,10 @@ describe('open PR', () => {
     assert.match(noPrReason(repo, ready, false)!, /gh/);
     assert.match(noPrReason(repo, { ...ready, attempts: [{ ...ready.attempts[0]!, prUrl: 'https://x' }] }, true)!, /already/);
   });
-  it('keeps the task marker in the body, once', () => {
-    assert.equal(prBody('Text', 't1'), 'Text\n\nAutobots-Task: t1');
-    assert.equal(prBody('Text\n\nAutobots-Task: t1', 't1'), 'Text\n\nAutobots-Task: t1');
+  it('keeps the task marker and the autobots co-author in the body, once', () => {
+    const want = 'Text\n\nAutobots-Task: t1\nCo-authored-by: Autobots <autobots@localhost>';
+    assert.equal(prBody('Text', 't1'), want);
+    assert.equal(prBody('Text\n\nAutobots-Task: t1', 't1'), want);
+    assert.equal(prBody(want, 't1'), want);
   });
 });

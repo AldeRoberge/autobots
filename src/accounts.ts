@@ -371,15 +371,14 @@ export class Accounts {
     if (this.signing.has(provider)) return Promise.reject(new Error(`a ${provider} sign-in is already waiting for the browser. Finish it, or wait 5 minutes for it to time out`));
     this.signing.add(provider);
     return new Promise((resolve, reject) => {
-      const done: Promise<void> = signIn(
-        provider,
-        this.o.home,
-        (url) => {
-          this.o.openUrl?.(url);
-          resolve({ url, done });
-        },
-        this.f,
-      )
+      // signIn() shows the page before it returns its promise, so `done` is not assigned yet when `show` runs:
+      // hand it over once this tick ends, never from inside `show` itself.
+      let done: Promise<void> | undefined;
+      const show = (url: string) => {
+        this.o.openUrl?.(url);
+        queueMicrotask(() => resolve({ url, done: done! }));
+      };
+      done = signIn(provider, this.o.home, show, this.f)
         .then(async () => {
           await this.poll();
           this.o.onChange?.();

@@ -183,6 +183,7 @@ describe('provider HTTP errors', () => {
     await new Promise<void>((r) => tmp.close(() => r()));
     const e = await providerError(resolved(`http://127.0.0.1:${deadPort}/v1`));
     assert.equal(e.kind, 'network');
+    assert.equal(e.message, `connection refused at 127.0.0.1:${deadPort}`);
   });
 
   test('content sent as a list of parts arrives as one string', async () => {
