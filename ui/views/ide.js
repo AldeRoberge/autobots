@@ -7,6 +7,7 @@ import { copyBtn } from '../lib/clipboard.js';
 import { toast } from '../lib/dialog.js';
 import { h, ico } from '../lib/dom.js';
 import { md } from '../lib/markdown.js';
+import { codeLine, langOf } from '../lib/syntax.js';
 import { S } from '../state.js';
 
 const st = { repo: '', chat: /** @type {any} */ (null), file: '', open: /** @type {Set<string>} */ (new Set()), busy: false, none: false };
@@ -56,6 +57,19 @@ export function ideView() {
   const tree = h('div', { class: 'ide-tree' });
   const chatList = h('div', { class: 'ide-chats' });
   const filesBox = h('details', { class: 'ide-files' }, h('summary', null, 'Files'), tree);
+  const changeList = h('div', { class: 'ide-tree' });
+  const changesBox = h('details', { class: 'ide-files', open: true }, h('summary', null, 'Changes'), changeList);
+  /** What the agent changed in this project, from git; click one to see its diff. */
+  async function refreshChanges() {
+    if (!st.repo) return;
+    try {
+      const { files } = await api(`/api/files/changes?repo=${q(st.repo)}`);
+      changesBox.querySelector('summary').textContent = files.length ? `Changes (${files.length})` : 'Changes';
+      changeList.replaceChildren(...(files.length
+        ? files.map((f) => h('button', { type: 'button', class: 'ide-row', title: f.path, onclick: () => openDiff(f.path) }, h('span', { class: `ide-chg ${f.status}` }, f.status), h('span', { class: 'ide-t' }, f.path)))
+        : [h('div', { class: 'muted', style: 'padding:6px 8px' }, 'No changes yet.')]));
+    } catch (e) { changeList.replaceChildren(h('div', { class: 'muted', style: 'padding:6px 8px' }, e.message)); }
+  }
   async function loadDir(path, into, depth) {
     if (!st.repo) return into.replaceChildren();
     try {
@@ -105,7 +119,7 @@ export function ideView() {
   // Projects are collapsible groups like Claude's sidebar: the open one shows its chats, a + starts a new chat in it.
   let folded = false;
   let outside = ''; // a chat from another tool being shown: the next message continues it here
-  function selectRepo(n) { outside = ''; chatList.replaceChildren(); st.none = false; st.repo = n; st.chat = null; st.busy = false; folded = false; sel = 'auto'; model = ''; st.file = ''; st.open.clear(); paintSide(); loadDir('', tree, 0); refreshChats(); paintChat(); paintCode(null); }
+  function selectRepo(n) { outside = ''; chatList.replaceChildren(); st.none = false; st.repo = n; st.chat = null; st.busy = false; folded = false; sel = 'auto'; model = ''; st.file = ''; st.open.clear(); paintSide(); refreshChanges(); loadDir('', tree, 0); refreshChats(); paintChat(); paintCode(null); }
   function blankChat() { outside = ''; root.classList.remove('show-side'); if (st.chat || st.busy) { st.chat = null; st.busy = false; sel = 'auto'; model = ''; paintChat(); refreshChats(); } input.focus(); }
   function selectNone() { ideStartBlank(); outside = ''; chatList.replaceChildren(); folded = false; sel = 'auto'; model = ''; st.open.clear(); paintSide(); refreshChats(); paintChat(); paintCode(null); input.focus(); }
   function paintSide() {
@@ -117,7 +131,7 @@ export function ideView() {
         h('button', { class: 'ide-pn', type: 'button', 'aria-expanded': String(open), title: label, onclick: () => { if (on) { folded = !folded; paintSide(); } else if (n) selectRepo(n); else selectNone(); } }, h('span', { class: 'ide-t' }, label), ico('chevron', `ide-cv${open ? ' open' : ''}`)),
         h('button', { class: 'ide-new', type: 'button', title: `New chat in ${label}`, 'aria-label': `New chat in ${label}`, onclick: () => { if (on) { folded = false; paintSide(); blankChat(); } else if (n) { selectRepo(n); input.focus(); } else selectNone(); } }, ico('plus')));
       return open ? h('div', { class: 'ide-group' }, head, chatList) : head;
-    }), ...(st.repo ? [filesBox] : []));
+    }), ...(st.repo ? [changesBox, filesBox] : []));
   }
   paintSide();
 
@@ -127,15 +141,23 @@ export function ideView() {
     try { paintCode(await api(`/api/files/read?repo=${q(st.repo)}&path=${q(path)}`)); } catch (e) { toast(e.message, true); }
     for (const b of tree.querySelectorAll('.ide-row')) b.classList.toggle('on', b.title === path);
   }
+  async function openDiff(path) {
+    try {
+      const { diff } = await api(`/api/files/diff?repo=${q(st.repo)}&path=${q(path)}`);
+      paintCode({ path, diff: diff || 'No changes.', lines: 0 });
+    } catch (e) { toast(e.message, true); }
+  }
   function paintCode(f) {
     code.hidden = !f;
     root.classList.toggle('with-code', !!f);
     if (!f) { st.file = ''; return code.replaceChildren(); }
-    const body = f.binary
+    const body = f.diff != null
+      ? h('pre', { class: 'ide-pre mono' }, f.diff.split('\n').map((l) => h('div', { class: `ide-ln ${l.startsWith('+') && !l.startsWith('+++') ? 'df-add' : l.startsWith('-') && !l.startsWith('---') ? 'df-del' : l.startsWith('@@') ? 'df-hunk' : ''}` }, l || ' ')))
+      : f.binary
       ? h('div', { class: 'empty' }, 'Binary file, not shown.')
-      : h('pre', { class: 'ide-pre mono' }, f.text.split('\n').map((l, i) => h('div', { class: 'ide-ln' }, h('span', { class: 'ide-n' }, i + 1), l || ' ')));
+      : h('pre', { class: 'ide-pre mono' }, f.text.split('\n').map((l, i) => h('div', { class: 'ide-ln' }, h('span', { class: 'ide-n' }, i + 1), l ? codeLine(l, langOf(f.path)) : ' ')));
     const close = h('button', { class: 'ide-x', type: 'button', 'aria-label': 'Close file', title: 'Close file', onclick: () => { paintCode(null); for (const b of tree.querySelectorAll('.ide-row.on')) b.classList.remove('on'); } }, ico('close'));
-    code.replaceChildren(h('div', { class: 'ide-h' }, h('span', { class: 'mono grow ide-t' }, f.path), h('span', { class: 'muted' }, f.binary ? `${f.size} bytes` : `${f.lines} lines${f.truncated ? ', cut at 512 KB' : ''}`), close), body);
+    code.replaceChildren(h('div', { class: 'ide-h' }, h('span', { class: 'mono grow ide-t' }, f.path), h('span', { class: 'muted' }, f.diff != null ? 'diff' : f.binary ? `${f.size} bytes` : `${f.lines} lines${f.truncated ? ', cut at 512 KB' : ''}`), close), body);
   }
 
   // ───────── centre: the conversation ─────────
@@ -323,7 +345,7 @@ export function ideView() {
   async function newChat() {
     try {
       st.chat = await api('/api/chat/sessions', { repo: st.repo || undefined, backend: sel === 'auto' ? undefined : sel, model: model || undefined, ...(outside ? { importFrom: outside } : {}) });
-      outside = ''; st.busy = false; refreshChats();
+      outside = ''; st.busy = false; refreshChats(); refreshChanges();
     } catch (e) { toast(e.message, true); }
   }
   async function send() {
@@ -394,7 +416,7 @@ export function ideView() {
     input.focus();
   }
 
-  paintChat(); paintCode(null); loadDir('', tree, 0); refreshChats();
+  paintChat(); paintCode(null); loadDir('', tree, 0); refreshChats(); refreshChanges();
   let last = null;
   try { last = sessionStorage.getItem('ide.chat'); } catch { /* none */ }
   if (st.chat) openChat(st.chat.id); // came back to the tab: reload it, it may have finished meanwhile

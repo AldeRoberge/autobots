@@ -93,6 +93,10 @@ The code viewer reads the project folder through two read-only routes. Paths are
 | `GET /api/files/tree?repo=&path=` | `{entries: [{name, path, dir, size}]}`: the folder at `path` (empty for the project root), folders first. |
 | `GET /api/files/read?repo=&path=` | `{path, size, binary, truncated, lines, text}`. Binary files come back without `text`; files over 512 KB are cut. |
 
+### Changes (diff view)
+
+`GET /api/files/changes?repo=<name>[&task=<id>]` lists what changed against where the branch left the default branch: `{ files: [{ path, status }] }` with status `A`, `M`, `D` or `U` (untracked). `GET /api/files/diff?repo=<name>&path=<file>[&task=<id>]` returns `{ diff }`, a unified diff. With `task`, a task's worktree is used while it exists. Paths cannot leave the project or enter `.git`.
+
 ## Chats from other tools
 
 Read-only, from the tools' own session files on this computer (Claude Code `~/.claude/projects`, Codex `~/.codex/sessions`, Cursor `~/.cursor/projects`), matched to a project by the folder they ran in.
