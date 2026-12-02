@@ -16,6 +16,7 @@ import { mergeTask, pendingDelivery } from './merge.ts';
 import { Machine } from './machine.ts';
 import { OUTSIDE, findOutsideFixes, fixFromCommit, markerLine, takeOutsideFix } from './outside.ts';
 import { findCodeNotes, proposeFromNotes, triage, type Decision } from './orchestrator.ts';
+import { Ops, type OpHandle } from './ops.ts';
 import { enterPhase, finishSteps, planSteps } from './progress.ts';
 import { FactsCollector } from './projects.ts';
 import { Registry } from './providers/registry.ts';
@@ -57,6 +58,8 @@ export interface RunnerHost {
   readonly outsideSignal: AbortSignal;
   readonly deployPollMs: number;
   readonly stopping: boolean;
+  /** Every operation in flight, for the Activity page. */
+  readonly ops: Ops;
   tasks(): Task[];
   repo(name: string): Repo | undefined;
   mergeable(t: Task): boolean;
@@ -105,6 +108,10 @@ export class Runner {
   startedAt = now();
   ciGh: 'ok' | 'missing' | 'unknown' = 'unknown';
   readonly council = new Council(this);
+  /** Every operation in flight right now, for the Activity page. */
+  readonly ops = new Ops();
+  /** The runner loop itself, listed while start() has it running. */
+  private loopOp?: OpHandle;
   /** What the Projects table shows per project: CI and its latest error, last deployment, open PRs, version. */
   readonly facts = new FactsCollector();
   private busy = false;
@@ -132,6 +139,7 @@ export class Runner {
     this.store = store;
     this.log = log;
     this.registry = registry;
+    registry.ops = this.ops;
     this.engines = buildEngines(cfg, registry, () => this.index, () => this.repos);
     this.machine = new Machine(cfg.home);
     const self = this;
@@ -142,6 +150,7 @@ export class Runner {
       merging: this.merging,
       checkingOutside: this.checkingOutside,
       deploying: this.deploying,
+      ops: this.ops,
       outsideSignal: this.outsideAc.signal,
       get deployPollMs() {
         return self.deployPollMs;
@@ -162,6 +171,10 @@ export class Runner {
   // ───────────── lifecycle ─────────────
 
   async boot() {
+    await this.ops.run({ kind: 'runner', title: 'Start the runner', step: 'recovering work cut short by the last stop', root: true }, (op) => this.bootIn(op));
+  }
+
+  private async bootIn(op: OpHandle) {
     mkdirSync(join(this.cfg.home, 'runs'), { recursive: true });
     // A crash or restart mid-attempt must not lose or double-count work.
     this.store.mutate((s) => {
@@ -175,8 +188,11 @@ export class Runner {
       // A deploy cut short by a restart is picked up again; a known workflow run is watched, not started twice.
       for (const t of s.tasks) if (t.deploy?.state === 'running') (t.deploy.state = 'pending'), (t.deploy.phase = 'restarted');
     });
+    op.step('loading the model providers');
     await this.registry.load();
+    op.step('scanning the projects');
     await this.refresh();
+    op.step('removing worktrees left by a crash');
     // Remove worktrees left by a crash. Safe: they only ever hold throwaway branches.
     const wt = join(this.cfg.home, 'wt');
     try {
@@ -193,6 +209,7 @@ export class Runner {
   start() {
     void this.boot().catch((e) => this.log.add('err', `boot failed: ${oneLine(String((e as Error)?.message ?? e), 160)}`)).then(() => {
       this.log.add('info', `runner started on ${this.cfg.name}: ${this.repos.length} repos`);
+      this.loopOp ??= this.ops.start({ kind: 'runner', title: 'Runner loop', step: 'starting', detail: `checks for work every ${Math.round(this.cfg.pollMs / 1000)}s`, root: true });
       void this.registry.probe();
       void ensureClaude((m) => this.log.add('info', m)).catch(() => {});
       this.startIndex();
@@ -205,6 +222,7 @@ export class Runner {
 
   async stop() {
     this.stopping = true;
+    this.loopOp?.step('stopping: waiting for running work to wind down');
     clearInterval(this.timer);
     this.accounts?.stop();
     clearInterval(this.indexTimer);
@@ -218,6 +236,8 @@ export class Runner {
     this.store.flush();
     this.index?.close();
     this.index = null;
+    this.loopOp?.end('ok', 'stopped');
+    this.loopOp = undefined;
   }
 
   /** Open the code index and keep it fresh: once now, then every 10 minutes. Only changed files are re-read. */
@@ -232,9 +252,16 @@ export class Runner {
     const pass = async () => {
       const idx = this.index;
       if (!idx || this.stopping) return;
+      const repos = this.repos.map((r) => ({ name: r.name, path: r.path }));
+      const op = this.ops.start({ kind: 'index', title: 'Update the code index', step: `reading ${repos.length} projects`, root: true });
       try {
-        await idx.indexAll(this.repos.map((r) => ({ name: r.name, path: r.path })), this.indexAc.signal);
-      } catch {
+        await idx.indexAll(repos, this.indexAc.signal, (name, i) => {
+          op.project(name);
+          op.step(`indexing changed files (${i + 1} of ${repos.length})`);
+        });
+        op.end('ok');
+      } catch (e) {
+        op.end('failed', String((e as Error)?.message ?? e));
         /* retried on the next pass */
       }
     };
@@ -258,7 +285,12 @@ export class Runner {
   // ───────────── intake ─────────────
 
   async refresh() {
+    await this.ops.run({ kind: 'scan', title: 'Scan for projects', step: 'looking for git repos under the roots' }, (op) => this.refreshIn(op));
+  }
+
+  private async refreshIn(op: OpHandle) {
     this.repos = sortByOrder(await discoverRepos(this.cfg), this.store.state.repoOrder);
+    op.step(`reading task files in ${this.repos.length} projects`);
     this.lastScanAt = now();
     // Read every repo's task files at once: one slow repo must not hold up the rest.
     // Projects with task files turned off are not even read: their unchecked items stay unseen until it is back on.
@@ -636,7 +668,21 @@ export class Runner {
     return { wait: why.length ? `waiting for an engine (${why.join('; ')})` : 'no engine configured' };
   }
 
-  async tick() {
+  /** One pass of the scheduler. Runs outside any operation, so the work it starts is listed at the top level. */
+  tick(): Promise<void> {
+    return this.ops.detached(() => this.tickIn());
+  }
+
+  /** The runner loop's live step: what it is waiting on. */
+  private loopStep() {
+    if (!this.loopOp) return;
+    const q = this.store.state.tasks.filter((t) => t.status === 'queued').length;
+    const n = this.running.size;
+    const busy = n ? `${n} task${n === 1 ? '' : 's'} running` : 'no task running';
+    this.loopOp.step(this.store.state.paused ? `paused: no new work starts (${busy})` : `${busy}, ${q} queued`);
+  }
+
+  private async tickIn() {
     if (this.busy || this.stopping) return;
     this.busy = true;
     try {
@@ -648,7 +694,7 @@ export class Runner {
           .finally(() => (this.refreshing = undefined));
       }
       // Project facts for the Projects table, every 5 minutes (after the first repo scan found the repos).
-      if (this.repos.length && now() - this.facts.lastPassAt > 5 * MIN && !this.facts.busy) void this.facts.refresh(this.repos).catch((e) => this.log.add('warn', `reading project facts failed: ${oneLine(String((e as Error)?.message ?? e))}`));
+      if (this.repos.length && now() - this.facts.lastPassAt > 5 * MIN && !this.facts.busy) void this.ops.run({ kind: 'facts', title: 'Read project facts', step: 'reading CI, deployments, pull requests and versions', detail: `${this.repos.length} projects`, root: true }, () => this.facts.refresh(this.repos)).catch((e) => this.log.add('warn', `reading project facts failed: ${oneLine(String((e as Error)?.message ?? e))}`));
       if (this.cfg.ci && now() - this.lastCiAt > 5 * MIN) {
         this.lastCiAt = now();
         const repos = this.repos.filter((r) => r.ci && r.github && this.projectOn(r.name, 'ci'));
@@ -661,14 +707,15 @@ export class Runner {
         }
       }
       this.deployTick();
+      this.loopStep();
       if (this.cfg.outsideFixes && now() - this.lastOutsideAt > 5 * MIN) {
         this.lastOutsideAt = now();
-        void this.scanOutside();
+        void this.ops.run({ kind: 'outside', title: 'Look for fixes made outside autobots', step: 'reading recent commits on the default branches', root: true }, () => this.scanOutside()).catch(() => {});
       }
       if (this.store.state.paused) return;
       // Not while paused: nothing would run the tasks it keeps or suggests, and it reads every repo.
       if (this.cfg.orchestrator && this.lastScanAt && !this.orchestrating && now() - this.lastOrchestrateAt > 30 * MIN) {
-        this.orchestrating = this.orchestrate()
+        this.orchestrating = this.ops.run({ kind: 'orchestrator', title: 'Orchestrator pass', step: 'triaging open tasks and notes in the code', root: true }, () => this.orchestrate())
           .catch((e) => void this.log.add('warn', `orchestrator failed: ${oneLine(String((e as Error)?.message ?? e), 120)}`))
           .then(() => void (this.orchestrating = undefined));
       }
@@ -697,6 +744,7 @@ export class Runner {
         }
         this.launch(t, repo, p.engine);
       }
+      this.loopStep();
     } catch (e) {
       this.log.add('err', `scheduler error (continuing): ${oneLine(String((e as Error)?.message ?? e), 160)}`);
     } finally {
@@ -723,7 +771,9 @@ export class Runner {
       x.attempts.push({ n, engine: engine.name, startedAt: now(), steps: planSteps(engine.name) });
     });
     this.log.add('info', `attempt ${n} on ${repo.name} with ${engine.name}: ${task.title}`, task.id);
-    const done = attempt({
+    const op = this.ops.start({ kind: 'task', title: task.title, project: repo.name, task: task.id, step: 'starting', detail: `attempt ${n} · ${engine.name}`, root: true });
+    let outcome: AttemptResult | undefined;
+    const done = this.ops.within(op, () => attempt({
       cfg: this.cfg,
       // The project's "Merge to main" switch picks the delivery. A deploy fix has to reach the default branch
       // to be deployed, so it always merges (still only when the checks pass).
@@ -734,6 +784,7 @@ export class Runner {
       logFile,
       signal: ac.signal,
       phase: (p) => this.set(task, (x) => {
+        op.step(p);
         x.phase = p;
         const a = x.attempts.at(-1);
         if (a && !a.endedAt) enterPhase(a, p, now());
@@ -751,11 +802,16 @@ export class Runner {
       }),
     })
       .catch((e): AttemptResult => ({ outcome: 'engine-error', reason: 'runner error', detail: String(e?.message ?? e) }))
-      .then((r) => this.finish(task, engine, r, repo))
+      .then((r) => {
+        outcome = r;
+        return this.finish(task, engine, r, repo);
+      })
       .finally(() => {
+        const o = outcome?.outcome;
+        op.end(o === 'delivered' || o === 'no-change' ? 'ok' : o === 'cancelled' || o === 'interrupted' ? 'cancelled' : 'failed', o ? `${o}${outcome?.reason ? `: ${outcome.reason}` : ''}` : undefined);
         this.running.delete(task.id);
         if (!this.stopping) void this.tick();
-      });
+      }));
     this.running.set(task.id, { ac, done });
   }
 

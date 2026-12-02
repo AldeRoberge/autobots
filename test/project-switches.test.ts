@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { Council, GOALS_OFF, createGoal } from '../src/brain.ts';
 import { loadConfig } from '../src/config.ts';
+import { Ops } from '../src/ops.ts';
 import { builtin } from '../src/providers/builtin.ts';
 import { Registry } from '../src/providers/registry.ts';
 import { PROJECT_PAUSED, Runner } from '../src/runner.ts';
@@ -189,6 +190,7 @@ function fakeRunner(names: string[], projects: State['projects'], reply = '{"app
   const calls: string[] = [];
   const r = {
     store: { state, mutate: (fn: (s: State) => void) => fn(state) },
+    ops: new Ops(),
     log: { add: () => {} },
     cfg: { scout: { repoHours: 6, gapMin: 0, maxPerDay: 12, autoQueue: false }, repos: {}, planners: 2 },
     repos: names.map((name) => ({ name, path: '/nonexistent/' + name, defaultBranch: 'main', hasOrigin: false }) as unknown as Repo),

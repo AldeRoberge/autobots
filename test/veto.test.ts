@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { Council, vetoedMatch } from '../src/brain.ts';
 import { loadConfig } from '../src/config.ts';
+import { Ops } from '../src/ops.ts';
 import { builtin } from '../src/providers/builtin.ts';
 import { Registry } from '../src/providers/registry.ts';
 import { IDEA_VETOED, Runner } from '../src/runner.ts';
@@ -79,6 +80,7 @@ describe('vetoed ideas', () => {
       const added: string[] = [];
       const r = {
         store: { state, mutate: (fn: (s: State) => void) => fn(state) },
+        ops: new Ops(),
         log: { add: () => {} },
         cfg: { scout: { autoQueue: false } },
         add: (n: { prompt: string }) => (added.push(n.prompt), { id: `task${added.length}` }),

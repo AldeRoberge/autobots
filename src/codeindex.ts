@@ -220,7 +220,7 @@ export class CodeIndex {
   }
 
   /** Index every repo, drop repos that are no longer known. One bad repo never stops the rest. */
-  async indexAll(repos: RepoRef[], signal?: AbortSignal): Promise<{ added: number; removed: number }> {
+  async indexAll(repos: RepoRef[], signal?: AbortSignal, onRepo?: (name: string, i: number) => void): Promise<{ added: number; removed: number }> {
     let added = 0;
     let removed = 0;
     const names = new Set(repos.map((r) => r.name));
@@ -228,8 +228,9 @@ export class CodeIndex {
       if (names.has(r.name)) continue;
       for (const t of ['chunks', 'files', 'repos']) this.db.prepare(`DELETE FROM ${t} WHERE ${t === 'repos' ? 'name' : 'repo'} = ?`).run(r.name);
     }
-    for (const r of repos) {
+    for (const [i, r] of repos.entries()) {
       if (signal?.aborted || this.closed) break;
+      onRepo?.(r.name, i);
       try {
         const x = await this.indexRepo(r, signal);
         added += x.added;

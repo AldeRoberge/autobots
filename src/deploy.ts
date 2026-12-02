@@ -189,14 +189,18 @@ export function fixPrompt(repo: Repo, commit: string, title: string, r: DeployRe
   ].join('\n');
 }
 
-type DeployHost = Pick<RunnerHost, 'cfg' | 'log' | 'deploying' | 'deployPollMs' | 'stopping' | 'set' | 'add' | 'tick'>;
+type DeployHost = Pick<RunnerHost, 'cfg' | 'log' | 'deploying' | 'deployPollMs' | 'stopping' | 'set' | 'add' | 'tick'> & Partial<Pick<RunnerHost, 'ops'>>;
 
 /** Deploy a task's merged commit in the background; a failure queues a fix task. */
 export function startDeploy(h: DeployHost, task: Task, repo: Repo & { deploy: DeployConfig }) {
   const ac = new AbortController();
   const dep = task.deploy!;
   const logFile = join(h.cfg.home, 'runs', `${task.id}-deploy.log`);
-  const upd = (p: Partial<Deploy>) => h.set(task, (x) => void Object.assign(x.deploy!, p));
+  const op = h.ops?.start({ kind: 'deploy', title: `Deploy ${repo.name}`, project: repo.name, task: task.id, step: 'starting', detail: `at ${dep.commit.slice(0, 7)}`, root: true });
+  const upd = (p: Partial<Deploy>) => {
+    if (p.phase) op?.step(p.phase);
+    h.set(task, (x) => void Object.assign(x.deploy!, p));
+  };
   upd({ state: 'running', startedAt: now() });
   h.log.add('info', `deploying ${repo.name} at ${dep.commit.slice(0, 7)}`, task.id);
   const done = runDeploy({
@@ -221,6 +225,8 @@ export function startDeploy(h: DeployHost, task: Task, repo: Repo & { deploy: De
     })
     .catch((e) => upd({ state: 'failed', endedAt: now(), reason: 'deploy crashed', detail: String((e as Error)?.message ?? e) }))
     .finally(() => {
+      const d = task.deploy;
+      op?.end(d?.state === 'succeeded' ? 'ok' : d?.state === 'failed' ? 'failed' : 'cancelled', d?.reason);
       h.deploying.delete(repo.name);
       if (!h.stopping) h.tick();
     });

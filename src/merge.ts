@@ -107,13 +107,15 @@ export async function mergeDelivered(c: MergeCtx): Promise<MergeResult> {
 }
 
 /** Merge a task delivered to a branch or pull request, then deploy it if the repo deploys. Resolves when done. */
-export async function mergeTask(h: Pick<RunnerHost, 'cfg' | 'log' | 'repo' | 'mergeable' | 'merging' | 'lock' | 'set' | 'tick'>, t: Task): Promise<{ ok: boolean; reason: string }> {
+export async function mergeTask(h: Pick<RunnerHost, 'cfg' | 'log' | 'repo' | 'mergeable' | 'merging' | 'lock' | 'set' | 'tick'> & Partial<Pick<RunnerHost, 'ops'>>, t: Task): Promise<{ ok: boolean; reason: string }> {
   const repo = h.repo(t.repo);
   if (!repo) return { ok: false, reason: `${t.repo} is no longer on disk` };
   if (!h.mergeable(t)) return { ok: false, reason: 'this task has nothing waiting to be merged' };
   h.merging.add(t.id);
   const ac = new AbortController();
   const logFile = join(h.cfg.home, 'runs', `${t.id}-merge.log`);
+  const op = h.ops?.start({ kind: 'merge', title: `Merge "${t.title}"`, project: repo.name, task: t.id, step: `waiting for other work on ${repo.name}`, detail: `into ${repo.defaultBranch}`, root: true });
+  let ended: [boolean, string] = [false, ''];
   try {
     h.log.add('info', `merging "${t.title}" into ${repo.defaultBranch}`, t.id);
     const r = await h.lock(repo.name)(() =>
@@ -123,10 +125,14 @@ export async function mergeTask(h: Pick<RunnerHost, 'cfg' | 'log' | 'repo' | 'me
         task: t,
         verifyTimeoutMs: h.cfg.verifyTimeoutMs,
         signal: ac.signal,
-        phase: (p) => h.set(t, (x) => void (x.phase = p)),
+        phase: (p) => {
+          op?.step(p);
+          h.set(t, (x) => void (x.phase = p));
+        },
         log: (s) => appendLog(logFile, s),
       }),
     );
+    ended = [r.ok, r.ok ? r.how : r.reason];
     h.set(t, (x) => {
       delete x.phase;
       if (!r.ok) return void (x.note = `Merge failed: ${r.reason}`);
@@ -138,6 +144,7 @@ export async function mergeTask(h: Pick<RunnerHost, 'cfg' | 'log' | 'repo' | 'me
     h.tick();
     return r.ok ? { ok: true, reason: r.how } : r;
   } finally {
+    op?.end(ended[0] ? 'ok' : 'failed', ended[1] || undefined);
     h.merging.delete(t.id);
   }
 }

@@ -1,6 +1,7 @@
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitRaw } from './git.ts';
+import type { OpHandle } from './ops.ts';
 import { ReplyError, extractList, extractObject } from './reply.ts';
 import type { Runner } from './runner.ts';
 import type { Goal, Idea, Opinion, Repo } from './types.ts';
@@ -96,6 +97,15 @@ interface Plan {
 /** Fan a goal out across every repo. One small, parallel LLM judgement per repo; the result is a task tree. */
 export async function planGoal(r: Runner, goal: Goal, signal: AbortSignal) {
   const queue = goal.items.filter((it) => it.state === 'planning');
+  const total = queue.length;
+  await r.ops.run({ kind: 'plan', title: `Plan the goal "${oneLine(goal.text, 70)}"`, step: `deciding for ${total} project${total === 1 ? '' : 's'}`, root: true }, (op) => planIn(r, goal, queue, total, op, signal));
+}
+
+async function planIn(r: Runner, goal: Goal, queue: Goal['items'], total: number, op: OpHandle, signal: AbortSignal) {
+  const progress = () => {
+    const left = goal.items.filter((it) => it.state === 'planning').length;
+    op.step(`${total - left} of ${total} project${total === 1 ? '' : 's'} decided`);
+  };
   const worker = async (i: number) => {
     for (let item = queue.shift(); item; item = queue.shift()) {
       const repo = r.repos.find((x) => x.name === item!.repo);
@@ -105,30 +115,35 @@ export async function planGoal(r: Runner, goal: Goal, signal: AbortSignal) {
         continue;
       }
       try {
-        const { value: p } = await askJson(
-          r,
-          `goal plan for ${repo.name}`,
-          'You plan code changes for ONE git repository so an autonomous coding agent can carry them out. Reply with a single JSON object only: no prose, no code fence. Inside strings, write line breaks as \\n and quotes as \\".',
-          `GOAL from the owner (applies to many repos): "${goal.text}"\n\n${await repoContext(repo)}\n\nDecide if this repo needs a change for the goal. If it already satisfies the goal, or the goal does not make sense for this repo, applies=false.\nReply: {"applies":boolean,"reason":"one sentence","title":"short imperative title","prompt":"precise, self-contained instructions for the coding agent: which files, what to add, how to confirm"}`,
-          signal,
-          i,
-          (text) => extractObject<Plan>(text, ['applies']),
-        );
-        // A model that writes "false" as a string still means false.
-        if ((p.applies !== true && p.applies !== 'true') || !p.prompt) {
-          upd((it) => ((it.state = 'skipped'), (it.reason = oneLine(p.reason || 'not needed', 160))));
-          continue;
-        }
-        const t = r.add({ repo: repo.name, prompt: `${p.title ?? goal.text}\n\n${p.prompt}`, priority: 2, source: 'goal', key: `goal:${goal.id}:${repo.name}` });
-        if (t) r.store.mutate(() => void (t.goal = goal.id));
-        upd((it) => {
-          it.state = 'task';
-          it.reason = oneLine(p.reason, 160);
-          if (t) it.taskId = t.id;
+        await r.ops.run({ kind: 'plan', title: `Plan the change for ${repo.name}`, project: repo.name, step: 'reading the project' }, async (mine) => {
+          const ctx = await repoContext(repo);
+          mine.step('asking a model whether this project needs a change');
+          const { value: p } = await askJson(
+            r,
+            `goal plan for ${repo.name}`,
+            'You plan code changes for ONE git repository so an autonomous coding agent can carry them out. Reply with a single JSON object only: no prose, no code fence. Inside strings, write line breaks as \\n and quotes as \\".',
+            `GOAL from the owner (applies to many repos): "${goal.text}"\n\n${ctx}\n\nDecide if this repo needs a change for the goal. If it already satisfies the goal, or the goal does not make sense for this repo, applies=false.\nReply: {"applies":boolean,"reason":"one sentence","title":"short imperative title","prompt":"precise, self-contained instructions for the coding agent: which files, what to add, how to confirm"}`,
+            signal,
+            i,
+            (text) => extractObject<Plan>(text, ['applies']),
+          );
+          // A model that writes "false" as a string still means false.
+          if ((p.applies !== true && p.applies !== 'true') || !p.prompt) {
+            upd((it) => ((it.state = 'skipped'), (it.reason = oneLine(p.reason || 'not needed', 160))));
+            return;
+          }
+          const t = r.add({ repo: repo.name, prompt: `${p.title ?? goal.text}\n\n${p.prompt}`, priority: 2, source: 'goal', key: `goal:${goal.id}:${repo.name}` });
+          if (t) r.store.mutate(() => void (t.goal = goal.id));
+          upd((it) => {
+            it.state = 'task';
+            it.reason = oneLine(p.reason, 160);
+            if (t) it.taskId = t.id;
+          });
         });
       } catch (e) {
         upd((it) => ((it.state = 'error'), (it.reason = oneLine(String((e as Error).message), 160))));
       }
+      progress();
     }
   };
   await Promise.all(Array.from({ length: Math.max(1, Math.min(r.cfg.planners, queue.length)) }, (_, i) => worker(i)));
@@ -237,6 +252,11 @@ interface Intake {
  * the task is queued). When no model can answer, the request is queued as written, so the box never blocks work.
  */
 export async function intakeTask(r: Runner, o: { repo: string; text: string; answers?: IntakeAnswer[]; skip?: boolean }, signal: AbortSignal): Promise<IntakeResult> {
+  if (!o.text.trim() || !r.repos.some((x) => x.name === o.repo) || o.skip || r.registry.unavailable()) return intakeIn(r, o, signal);
+  return r.ops.run({ kind: 'plan', title: `Prepare a new task: "${oneLine(o.text, 60)}"`, project: o.repo, step: 'reading the project and asking a model', root: true }, () => intakeIn(r, o, signal));
+}
+
+async function intakeIn(r: Runner, o: { repo: string; text: string; answers?: IntakeAnswer[]; skip?: boolean }, signal: AbortSignal): Promise<IntakeResult> {
   const text = o.text.trim();
   if (!text) throw new Error('say what you want done');
   const repo = r.repos.find((x) => x.name === o.repo);
@@ -400,9 +420,12 @@ export class Council {
   private set(name: string, state: ScoutAgentLive['state'], doing: string, provider?: string) {
     this.agents.set(name, { name, state, doing, since: now(), ...(provider ? { provider } : {}) });
   }
-  private stage(repo: string, stage: ScoutLive['stage']) {
+  private stage(repo: string, stage: ScoutLive['stage'], step?: string) {
     this.cur = { repo, stage, since: now() };
+    if (step) this.op?.step(step);
   }
+  /** The scouting pass running now, listed on the Activity page. */
+  private op?: OpHandle;
 
   /** Live view of the scouts: what each persona is doing, or why none is running. */
   live(): ScoutLive {
@@ -463,12 +486,23 @@ export class Council {
 
   async scout(repo: Repo, signal = new AbortController().signal): Promise<Idea | null> {
     if (!scoutable(this.r, repo.name)) return null;
+    return this.r.ops.run({ kind: 'scout', title: 'Scout for ideas', project: repo.name, step: 'reading the project', detail: `${PERSONAS.length} scouts`, root: true }, async (op) => {
+      this.op = op;
+      try {
+        return await this.scoutIn(repo, signal);
+      } finally {
+        this.op = undefined;
+      }
+    });
+  }
+
+  private async scoutIn(repo: Repo, signal: AbortSignal): Promise<Idea | null> {
     const { r } = this;
     r.log.add('info', `scouts are reading ${repo.name}`);
-    this.stage(repo.name, 'reading');
+    this.stage(repo.name, 'reading', 'reading the project');
     for (const pe of PERSONAS) this.set(pe.name, 'working', `reading ${repo.name}`);
     const ctx = await repoContext(repo);
-    this.stage(repo.name, 'proposing');
+    this.stage(repo.name, 'proposing', `${PERSONAS.length} scouts are proposing ideas`);
     const known = [...r.store.state.ideas.filter((i) => i.repo === repo.name && !i.vetoed).map((i) => i.title), ...r.store.state.tasks.filter((t) => t.repo === repo.name).map((t) => t.title)].slice(-25);
     // Your vetoes are listed in full, apart from `known`, so they are never cut off by its limit.
     const vetoes = () => vetoedIdeas(r.store.state.ideas, repo.name);
@@ -479,9 +513,10 @@ export class Council {
     const ideas: Idea[] = [];
     await Promise.all(
       PERSONAS.map(async (pe, i) => {
-        this.set(pe.name, 'working', `looking for ${pe.name === 'UX designer' ? 'user experience' : pe.name === 'Power user' ? 'quality-of-life' : 'feature'} ideas in ${repo.name}`);
+        const looking = `looking for ${pe.name === 'UX designer' ? 'user experience' : pe.name === 'Power user' ? 'quality-of-life' : 'feature'} ideas`;
+        this.set(pe.name, 'working', `${looking} in ${repo.name}`);
         try {
-          const { value: proposals, provider } = await askJson(
+          const { value: proposals, provider } = await r.ops.run({ kind: 'scout', title: `${pe.name} proposes ideas`, step: looking }, () => askJson(
             r,
             `${pe.name} ideas for ${repo.name}`,
             `You are the "${pe.name}" on a team that improves software repos. You look for ${pe.focus} ${WANTED} Propose only changes a coding agent can finish in one sitting and that are safe. ${NEVER} Proposing nothing is a good answer. Reply with JSON only.`,
@@ -489,7 +524,7 @@ export class Council {
             signal,
             i,
             (text) => extractList<Proposal>(text, 'ideas'),
-          );
+          ));
           const mine: Idea[] = proposals
             .slice(0, 2)
             .filter((p) => p.title && p.prompt)
@@ -532,14 +567,14 @@ export class Council {
     }
 
     // 2. debate: every persona scores every idea it did not write
-    this.stage(repo.name, 'reviewing');
+    this.stage(repo.name, 'reviewing', `${PERSONAS.length} scouts are reviewing ${live.length} idea${live.length === 1 ? '' : 's'}`);
     const listing = live.map((x, i) => `#${i}: ${x.title}\n${oneLine(x.prompt, 400)}`).join('\n\n');
     await Promise.all(
       PERSONAS.map(async (pe, pi) => {
         const mine = live.filter((x) => x.proposedBy !== pe.name).length;
         this.set(pe.name, 'working', `reviewing ${mine} proposal${mine === 1 ? '' : 's'} for ${repo.name}`);
         try {
-          const { value: reviews, provider } = await askJson(
+          const { value: reviews, provider } = await r.ops.run({ kind: 'scout', title: `${pe.name} reviews ideas`, step: `scoring ${mine} proposal${mine === 1 ? '' : 's'}` }, () => askJson(
             r,
             `${pe.name} review for ${repo.name}`,
             `You are the "${pe.name}" reviewing proposed changes to a repo. Be skeptical and honest: a bad change that ships is worse than no change. Risk means anything that could break: renamed or moved paths, imports, links, scripts, other people's setups. Score a rename, move or restructure of existing files at risk 8 or more. Score anything an AI agent cannot finish alone (it needs native speakers, user testing, manual or visual checks) at value 1. Value means what a person using the project gains: score housekeeping a user would never notice at value 2 or less. ${WANTED} ${NEVER} Reply with JSON only.`,
@@ -547,7 +582,7 @@ export class Council {
             signal,
             pi + 1,
             (text) => extractList<Review>(text, 'reviews'),
-          );
+          ));
           for (const rv of reviews) {
             const idea = live[Number(rv.i)];
             if (!idea || idea.proposedBy === pe.name) continue;
@@ -562,7 +597,7 @@ export class Council {
       }),
     );
 
-    this.stage(repo.name, 'picking');
+    this.stage(repo.name, 'picking', 'picking the best idea');
     // 3. pick: reward value, punish risk harder than effort; refuse anything risky
     let best: Idea | null = null;
     for (const idea of live) {

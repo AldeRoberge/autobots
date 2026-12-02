@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { Council } from '../src/brain.ts';
+import { Ops } from '../src/ops.ts';
 import type { Runner } from '../src/runner.ts';
 import type { Idea, Repo, State } from '../src/types.ts';
 import { cleanup, makeRepo, sandbox } from './kit.ts';
@@ -21,6 +22,7 @@ describe('scouts', () => {
       const idea = (title: string) => ({ title, prompt: `${title} in the game screen.`, why: 'players see more' });
       const r = {
         store: { state, mutate: (fn: (s: State) => void) => fn(state) },
+        ops: new Ops(),
         log: { add: () => {} },
         cfg: { scout: { autoQueue: false } },
         add: () => ({ id: 'task1' }),

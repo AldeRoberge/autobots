@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it, test } from 'node:test';
 import { REPLIES_DIR, askJson, createGoal, intakeTask } from '../src/brain.ts';
+import { Ops } from '../src/ops.ts';
 import { ReplyError, extractJson, extractList, extractObject } from '../src/reply.ts';
 import type { Runner } from '../src/runner.ts';
 import type { Repo, State } from '../src/types.ts';
@@ -136,6 +137,7 @@ function fakeRunner(replies: string[]) {
   const providers = ['groq', 'mistral'];
   const r = {
     store: { state, mutate: (fn: (s: State) => void) => fn(state) },
+    ops: new Ops(),
     log: { add: (_level: string, msg: string) => logs.push(msg) },
     cfg: { home, planners: 1, repos: {} },
     repos: [{ name: 'VVD', path: '/nonexistent/VVD', defaultBranch: 'main', hasOrigin: false } as unknown as Repo],

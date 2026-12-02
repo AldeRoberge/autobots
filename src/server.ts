@@ -88,6 +88,9 @@ function makeView(r: Runner, summary: () => Summary, peers: Peers) {
       providers: r.registry.list().map((p) => ({ ...p, stats: summarizeStats(store.state.providerStats?.[p.id], t0), spendEstimate: estimateSpend(p, store.state.providerStats?.[p.id], t0) })),
       pluginErrors: r.registry.loadErrors,
       activity: r.log.ring.slice(-120),
+      /** Every operation in flight right now (nested ones follow their parent), and the last ones that finished. */
+      ops: r.ops.list(),
+      opsDone: r.ops.recent(),
       computers: [{ name: cfg.name, self: true, online: true, seenAt: t0, data: summary() }, ...peers.list()],
       /** Computers heard on the network that could not be added by themselves (still announcing in the last minute). */
       nearby: peers.nearbyList(t0),
@@ -141,6 +144,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
   store.on('change', changed);
   r.facts.on('change', changed);
   r.log.on('activity', changed);
+  r.ops.on('change', changed);
   const beat = setInterval(() => {
     push();
     for (const c of clients) c.write(': keepalive\n\n');
@@ -248,6 +252,9 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
             status.stop();
             r.facts.off('change', changed);
             store.off('change', tell);
+            store.off('change', changed);
+            r.log.off('activity', changed);
+            r.ops.off('change', changed);
             publisher?.stop();
             for (const c of clients) c.end();
             server.close(() => done());

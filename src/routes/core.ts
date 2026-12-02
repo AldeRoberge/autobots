@@ -27,6 +27,7 @@ export function coreRoutes(s: ServerCtx): Route[] {
       },
     },
     { method: 'GET', path: '/api/summary', handle: ({ res }) => json(res, 200, s.summary()) },
+    { method: 'GET', path: '/api/ops', handle: ({ res }) => json(res, 200, { now: Date.now(), ops: r.ops.list(), recent: r.ops.recent() }) },
     {
       method: 'GET',
       path: '/api/events',

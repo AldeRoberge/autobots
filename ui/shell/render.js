@@ -11,7 +11,7 @@ import { CMD } from './command.js';
 import { TABS, navTabs, setupHidden, tabIcon, view } from './nav.js';
 import { paintTabbar } from './tabbar.js';
 import { HOSTED_STALE_MS, S, isOpen, lastOkAt, live, lostAt, pageStart, task } from '../state.js';
-import { activityView } from '../views/activity.js';
+import { activityView, busyOps } from '../views/activity.js';
 import { branchesView, watchBranches } from '../views/branches.js';
 import { computersView } from '../views/computers.js';
 import { homeView } from '../views/home.js';
@@ -71,7 +71,7 @@ export function render(force) {
   const open = S.tasks.filter(isOpen).length;
   const blocked = S.tasks.filter((t) => t.status === 'blocked').length;
   const okP = S.providers.filter((p) => p.health.status === 'ok').length;
-  const counts = { tasks: open, projects: (S.repos || []).length, ideas: S.ideas.filter((i) => !i.vetoed).length, providers: `${okP}/${S.providers.filter((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled').length}`, computers: S.computers.filter((c) => c.online).length, usage: S.subscriptions?.fleet?.leftPercent != null ? `${Math.round(S.subscriptions.fleet.leftPercent)}%` : '', home: blocked || '', team: allAgents().length, onboarding: (S.onboarding?.steps || []).filter((s) => s.status === 'todo').length || '' };
+  const counts = { tasks: open, projects: (S.repos || []).length, ideas: S.ideas.filter((i) => !i.vetoed).length, providers: `${okP}/${S.providers.filter((p) => p.health.status !== 'no-key' && p.health.status !== 'disabled').length}`, computers: S.computers.filter((c) => c.online).length, activity: busyOps().length || '', usage: S.subscriptions?.fleet?.leftPercent != null ? `${Math.round(S.subscriptions.fleet.leftPercent)}%` : '', home: blocked || '', team: allAgents().length, onboarding: (S.onboarding?.steps || []).filter((s) => s.status === 'todo').length || '' };
   // The finished Setup page lives under Settings, so Settings is the tab that lights up while it is open.
   const navCur = view.name === 'project' ? 'projects' : view.name === 'onboarding' && setupHidden() ? 'settings' : view.name;
   paintTabbar(counts);
