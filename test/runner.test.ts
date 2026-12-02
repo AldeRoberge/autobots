@@ -31,6 +31,8 @@ describe('runner', { concurrency: true }, () => {
       assert.equal(subjectsOf(demo.origin)[0], 'Add the change file. FILE=change.txt');
       assert.equal(fileAt(demo.origin, 'main', 'change.txt'), 'written by the fake engine');
       assert.equal(fileAt(demo.origin, 'main', 'ok.txt'), 'ok');
+      // The task's commit credits autobots as a co-author, as a trailer git itself reads back.
+      assert.equal(git(demo.origin, 'log', '-1', '--format=%(trailers:key=Co-authored-by,valueonly)', 'main').trim(), 'Autobots <autobots@localhost>');
 
       // The user's own clone is untouched.
       assert.equal(existsSync(join(demo.path, 'change.txt')), false);

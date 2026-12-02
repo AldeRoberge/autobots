@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { Config } from './config.ts';
 import type { Engine } from './engines.ts';
 import { capture } from './evidence.ts';
+import { AUTOBOTS_EMAIL, AUTOBOTS_NAME, withCoAuthor } from './coauthor.ts';
 import { git, gitRaw } from './git.ts';
 import type { Attempt, Deliver, Outcome, Repo, Task } from './types.ts';
 import { oneLine, run, tail, which } from './util.ts';
@@ -165,7 +166,7 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
     const bad = scanDiff(await git(wt, ['diff', '--cached', '-U0']));
     if (bad) return { outcome: 'verify-failed', reason: bad, files };
 
-    const msg = `${task.title}\n\nAutobots task ${task.id} (${task.source}).`;
+    const msg = withCoAuthor(`${task.title}\n\nAutobots task ${task.id} (${task.source}).`);
     await git(wt, await commitArgs(repo.path, wt, msg));
     await git(wt, ['reset', '-q', '--hard', 'HEAD']);
 
@@ -256,7 +257,7 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
       const commit = await git(wt, ['rev-parse', 'HEAD']);
       if (!which('gh')) return { outcome: 'delivered', reason: `pushed ${branch}; install gh to open PRs. ${why}`.trim(), branch, commit, files, verified, delivered: 'pr' };
       const body = `${tail(task.prompt, 3000)}\n\n— Autobots task \`${task.id}\`. ${verified ? 'Checks passed.' : known.length ? `Checks already fail on ${repo.defaultBranch} without this change, and it adds no new failures: ${known.join('; ')}.` : 'Not verified: this repo has no checks.'}${flakyNote()}`;
-      const r = await run('gh', ['pr', 'create', '--base', repo.defaultBranch, '--head', branch, '--title', task.title.slice(0, 200), '--body', body], { cwd: wt, timeoutMs: 60_000 });
+      const r = await run('gh', ['pr', 'create', '--base', repo.defaultBranch, '--head', branch, '--title', task.title.slice(0, 200), '--body', withCoAuthor(body)], { cwd: wt, timeoutMs: 60_000 });
       const url = r.stdout.trim().split('\n').pop() ?? '';
       return { outcome: 'delivered', reason: r.code === 0 ? `opened a pull request. ${why}`.trim() : `pushed ${branch}, but gh pr create failed`, branch, commit, files, verified, delivered: 'pr', ...(r.code === 0 ? { prUrl: url } : { detail: tail(r.out, 800) }) };
     };
@@ -339,5 +340,5 @@ async function commitArgs(repoPath: string, wt: string, msg: string): Promise<st
   let q = identity.get(repoPath);
   if (!q) identity.set(repoPath, (q = gitRaw(wt, ['config', 'user.email']).then((r) => r.stdout.trim())));
   const has = await q;
-  return [...(has ? [] : ['-c', 'user.name=autobots', '-c', 'user.email=autobots@localhost']), 'commit', '-q', '--no-verify', '-m', msg];
+  return [...(has ? [] : ['-c', `user.name=${AUTOBOTS_NAME}`, '-c', `user.email=${AUTOBOTS_EMAIL}`]), 'commit', '-q', '--no-verify', '-m', msg];
 }
