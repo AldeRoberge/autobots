@@ -48,6 +48,7 @@ Commands:
                          (--no-setup skips setup; -o, --open opens the browser, which is the default;
                          --no-open does not open it, even with --open)
   up                     Start the runner and its dashboard server
+  open                   Open the dashboard in your browser (it must already be running)
   add <repo> "<task>"    Queue a task for a repo; the task text may be given as several words
   goal "<goal>"          Ask autobots to plan a goal across your repos (watch progress in the dashboard)
   tasks [--all]          List tasks; delivered and cancelled tasks are hidden unless --all is given
@@ -213,6 +214,16 @@ async function main() {
     case 'up': {
       await startUp(await boot(), { open: false });
       break;
+    }
+    case 'open': {
+      // Opens the dashboard of a running autobots. Nothing is started here.
+      const { cfg } = await boot();
+      const url = `http://127.0.0.1:${cfg.port}`;
+      openBrowser(url);
+      console.log((await serverUp(cfg.port))
+        ? `Opening the autobots dashboard: ${url}`
+        : `Opening ${url}, but autobots is not running on port ${cfg.port}. Start it with: npm start`);
+      return;
     }
     case 'start': {
       // The one command a new user runs: setup the first time (in a terminal), then the runner, then the dashboard in the browser.
