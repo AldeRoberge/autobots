@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ask, askTools, buildContext, raceChat, relevantTasks, type AskEvent, type UiAction } from '../src/ask.ts';
 import { calculate, formatNumber, htmlText, parseDuckDuckGo, privateHost, readWebPage } from '../src/asktools.ts';
+import { failureReason, networkReason } from '../src/providers/explain.ts';
 import { ProviderError, type ChatMessage, type Resolved } from '../src/providers/types.ts';
 import type { Registry } from '../src/providers/registry.ts';
 import type { Task } from '../src/types.ts';
@@ -179,4 +180,45 @@ test('raceChat returns the first good answer and stops the rest', async () => {
   assert.equal(r.provider, 'c');
   assert.match(r.message.content!, /win/);
   assert.ok(Date.now() - t0 < 250);
+});
+
+test('raceChat: when every provider fails, the error names each one and why, without keys', async () => {
+  const usable = [
+    { id: 'bionic', name: 'Bionic', model: 'm', priority: 0, baseUrl: 'http://localhost:1235/v1', key: '' },
+    { id: 'groq', name: 'Groq', model: 'm', priority: 1, baseUrl: '', key: 'gsk_live_supersecretvalue123' },
+    { id: 'cerebras', name: 'Cerebras', model: 'm', priority: 2, baseUrl: '', key: 'csk-anothersecret456789' },
+  ] as Resolved[];
+  // What Node really throws when localhost resolves to ::1 and 127.0.0.1 and neither listens: an AggregateError with no message.
+  const refused = new AggregateError([Object.assign(new Error('connect ECONNREFUSED ::1:1235'), { code: 'ECONNREFUSED' }), Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:1235'), { code: 'ECONNREFUSED' })], '');
+  Object.assign(refused, { code: 'ECONNREFUSED' });
+  const fails: Record<string, ProviderError> = {
+    bionic: new ProviderError('network', 'bionic', networkReason(Object.assign(new TypeError('fetch failed'), { cause: refused }), 'http://localhost:1235/v1/chat/completions')),
+    groq: new ProviderError('rate_limit', 'groq', 'HTTP 429: Rate limit reached for model', { status: 429, retryAfterMs: 40_000 }),
+    cerebras: new ProviderError('auth', 'cerebras', 'HTTP 401: Invalid API key csk-anothersecret456789'),
+  };
+  const reg = {
+    usable: () => usable,
+    unavailable: () => null,
+    async chat(_m: ChatMessage[], _t: unknown[], _s: AbortSignal, _n?: unknown, _p?: unknown, only?: string) {
+      throw fails[only!]!;
+    },
+  } as unknown as Registry;
+  const err = await raceChat(reg, [{ role: 'user', content: 'hi' }], 3, new AbortController().signal).then(
+    () => assert.fail('should have thrown'),
+    (e: unknown) => e as ProviderError,
+  );
+  assert.ok(err instanceof ProviderError);
+  assert.doesNotMatch(err.message, /AggregateError/);
+  assert.equal(
+    err.message,
+    'Bionic: unreachable (connection refused at localhost:1235); Groq: rate limited, retry in 40s (HTTP 429: Rate limit reached for model); Cerebras: key rejected (HTTP 401: Invalid API key •••)',
+  );
+  for (const k of usable) if (k.key) assert.ok(!err.message.includes(k.key), 'no key in the message');
+});
+
+test('failureReason: a missing key, a timeout and a plain error read clearly', () => {
+  assert.equal(failureReason(new ProviderError('auth', 'x', "add this provider's key first")), "no key (add this provider's key first)");
+  assert.equal(failureReason(new ProviderError('timeout', 'x', 'no answer in 60s')), 'timed out (no answer in 60s)');
+  assert.equal(failureReason(new Error('Bearer abcdefghijklmnopqrstuvwxyz was refused')), 'Bearer ••• was refused');
+  assert.equal(networkReason(Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('getaddrinfo ENOTFOUND api.example.dev'), { code: 'ENOTFOUND' }) }), 'https://user:pw@api.example.dev/v1?key=secret'), 'host not found at api.example.dev');
 });
