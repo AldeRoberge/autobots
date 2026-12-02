@@ -197,7 +197,7 @@ function drawAsk(full) {
         h('div', { class: 'ask-seg', role: 'group', 'aria-label': 'Answer mode' },
           modeBtn('smart', 'Smart', 'Ask several models at once, show the fastest, then merge their answers'),
           modeBtn('fast', 'Fast', 'Show the first answer that comes back')),
-        h('span', { class: 'muted sm grow' }, 'Enter to send · Shift+Enter for a new line'),
+        h('span', { class: 'grow' }),
         ASK.ctl ? h('button', { type: 'button', class: 'btn sm danger', onclick: askStop }, 'Stop') : h('button', { type: 'submit', class: 'btn sm primary' }, 'Send'))));
   fit();
   if (atBottom) msgs.scrollTop = msgs.scrollHeight;

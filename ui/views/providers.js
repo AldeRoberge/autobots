@@ -435,11 +435,11 @@ export function providersView() {
   frag.append(providersOverview());
   frag.append(improvementSection());
   frag.append(accountsSection());
-  frag.append(h('h2', null, 'Engines', h('span', { class: 'muted sm' }, 'who can do the work')));
+  frag.append(h('h2', null, 'Engines'));
   frag.append(h('div', { class: 'stack' }, S.engines.map(engineRow)));
   const PSTATE = { ok: 'Working', error: 'Failing', 'no-key': 'No key', disabled: 'Disabled' };
   const stateOf = (hl) => PSTATE[hl.status] || 'Not checked yet';
-  frag.append(h('h2', null, 'Model providers', h('span', { class: 'muted sm' }, 'measured, not assumed')));
+  frag.append(h('h2', null, 'Model providers'));
   frag.append(
     h('div', { class: 'stack' }, S.providers.map((p) => {
       const hl = p.health;
