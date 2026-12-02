@@ -138,15 +138,43 @@ button, input, textarea, select { font: inherit; color: inherit; }
 /* click the logo: both eyes blink, or the right eye winks */
 .brand circle { transform-box: fill-box; transform-origin: center; }
 .brand.blink circle, .brand.wink circle:last-of-type { animation: eye-blink .35s ease-in-out; }
-/* splash: the mascot smizes over a blurred page, then fades out (script removes it; 3s at most) */
-.splash { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; background: color-mix(in srgb, var(--bg, #0d1117) 55%, transparent); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); animation: splash-out .5s ease-in 1.7s forwards; cursor: pointer; }
-.splash-bot { color: var(--accent); fill: none; stroke: currentColor; stroke-width: .9; stroke-linecap: round; stroke-linejoin: round; animation: splash-pop .45s ease-out both; }
-.splash-bot circle { transform-box: fill-box; transform-origin: center; animation: eye-smize .5s ease-in-out .5s forwards; }
-.splash-smile { stroke-dasharray: 5; stroke-dashoffset: 5; animation: smile-draw .35s ease-out .55s forwards; }
+/* splash: the mascot hops in, blinks, then beams (happy eyes, blush, a little heart) and fades out.
+   Timeline: drop + squash .0-.7s, blink .8s, happy 1.1s, fade 1.9-2.35s. splash.js removes it (3s at most). */
+.splash { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; background: color-mix(in srgb, var(--bg, #0d1117) 55%, transparent); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); animation: splash-out .45s ease-in 1.9s forwards; cursor: pointer; --blush: #ff7eb6; }
+.splash-bot { overflow: visible; color: var(--accent); fill: none; stroke: currentColor; stroke-width: .9; stroke-linecap: round; stroke-linejoin: round; animation: sb-bye .45s ease-in 1.9s forwards; }
+.splash-bot * { transform-box: fill-box; transform-origin: center; }
+.sb-hop, .sb-head { transform-box: view-box; transform-origin: 8px 13px; }
+.sb-hop { animation: sb-drop .7s both; }
+.sb-head { animation: sb-tilt .6s ease-in-out 1.1s; }
+.sb-shadow { fill: currentColor; stroke: none; opacity: .16; animation: sb-shadow .7s both; }
+.sb-antenna { transform-box: view-box; transform-origin: 8px 5px; animation: sb-wobble .8s ease-out .3s, sb-wobble .7s ease-out 1.1s; }
+.sb-bulb, .sb-eye { fill: currentColor; stroke: none; }
+.sb-bulb { animation: sb-ping .4s ease-out 1.1s; }
+.sb-eye { animation: sb-blink .2s ease-in-out .8s, sb-eye-out .14s ease-in 1.1s forwards; }
+.sb-happy { opacity: 0; animation: sb-pop-in .35s cubic-bezier(.34, 1.56, .64, 1) 1.14s forwards; }
+.sb-cheek { fill: var(--blush); stroke: none; opacity: 0; animation: sb-blush .4s ease-out 1.12s forwards; }
+.sb-smile { stroke-dasharray: 1; stroke-dashoffset: 1; opacity: 0; animation: smile-draw .3s ease-out 1.12s forwards; }
+.sb-heart { fill: var(--blush); stroke: none; opacity: 0; animation: sb-heart 1s ease-out 1.2s forwards; }
 @keyframes splash-out { to { opacity: 0; visibility: hidden; } }
-@keyframes splash-pop { from { opacity: 0; transform: scale(.85); } }
-@keyframes eye-smize { to { transform: scaleY(.35); } }
-@keyframes smile-draw { to { stroke-dashoffset: 0; } }
+@keyframes sb-bye { to { transform: translateY(-6px) scale(.9); } }
+@keyframes sb-drop {
+  0% { opacity: 0; transform: translateY(-5px) scale(.92, 1.08); animation-timing-function: cubic-bezier(.5, 0, 1, .6); }
+  32% { opacity: 1; transform: translateY(0) scale(.95, 1.06); animation-timing-function: ease-out; }
+  46% { transform: scale(1.14, .84); animation-timing-function: ease-in-out; }
+  64% { transform: translateY(-.9px) scale(.96, 1.05); }
+  80% { transform: scale(1.03, .97); }
+  100% { transform: none; }
+}
+@keyframes sb-shadow { 0% { opacity: 0; transform: scale(.4); } 32% { opacity: .16; transform: scale(.95); } 46% { transform: scale(1.12, 1); } 64% { transform: scale(.9); } 100% { opacity: .16; transform: none; } }
+@keyframes sb-tilt { 0%, 100% { transform: none; } 35% { transform: rotate(-7deg); } 70% { transform: rotate(4deg); } }
+@keyframes sb-wobble { 0%, 100% { transform: none; } 20% { transform: rotate(16deg); } 40% { transform: rotate(-11deg); } 60% { transform: rotate(6deg); } 80% { transform: rotate(-2deg); } }
+@keyframes sb-ping { 50% { transform: scale(1.45); } }
+@keyframes sb-blink { 0%, 100% { transform: none; } 45%, 55% { transform: scaleY(.1); } }
+@keyframes sb-eye-out { to { opacity: 0; transform: scale(.3, .1); } }
+@keyframes sb-pop-in { from { opacity: 0; transform: translateY(.5px) scale(.4); } to { opacity: 1; transform: none; } }
+@keyframes sb-blush { from { opacity: 0; transform: scale(.3); } to { opacity: .7; transform: none; } }
+@keyframes sb-heart { 0% { opacity: 0; transform: scale(.3); } 25% { opacity: 1; transform: scale(1.15); } 100% { opacity: 0; transform: translateY(-2.6px) rotate(14deg) scale(.9); } }
+@keyframes smile-draw { 0% { opacity: 0; } 1%, 100% { opacity: 1; } 100% { stroke-dashoffset: 0; } }
 @keyframes eye-blink { 0%, 100% { transform: scaleY(1); } 40%, 60% { transform: scaleY(.1); } }
 .sidebtn { min-height: 32px; padding: 4px 9px; }
 .sidebtn .ico { display: block; }
