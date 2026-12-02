@@ -3,6 +3,8 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Accounts, signIn } from './accounts.ts';
+import { readSubscriptions } from './subscriptions.ts';
+import { subscriptionsView, UsageMail } from './usagemail.ts';
 import { CodeIndex } from './codeindex.ts';
 import { loadConfig, loadEnv } from './config.ts';
 import { addInstallDirsToPath } from './installer.ts';
@@ -107,7 +109,16 @@ async function boot() {
   const registry = new Registry(cfg.home, cfg.disabledProviders);
   registry.onStat = (id, stat) => store.recordStat(id, stat);
   const runner = new Runner(cfg, store, log, registry);
-  runner.accounts = new Accounts({ home: cfg.home, onChange: () => store.emit('change'), onAlert: toast, openUrl: openBrowser });
+  runner.accounts = new Accounts({ home: cfg.home, onChange: () => (store.emit('change'), void runner.usageMail?.check()), onAlert: toast, openUrl: openBrowser });
+  // Usage emails for the Subscriptions tab: only to the one address set there, and only once a mail server is set.
+  const host = cfg.host === '0.0.0.0' ? '127.0.0.1' : cfg.host;
+  runner.usageMail = new UsageMail({
+    home: cfg.home,
+    view: () => subscriptionsView(cfg.home, runner.accounts?.list() ?? []),
+    readFile: () => readSubscriptions(cfg.home),
+    dashboardUrl: `http://${host}:${cfg.port}/#usage`,
+    log: (level, msg) => log.add(level, msg),
+  });
   return { cfg, store, log, registry, runner };
 }
 
@@ -137,6 +148,7 @@ async function startUp({ cfg, runner }: Booted, o: { open: boolean }) {
     throw e;
   }
   runner.start();
+  runner.usageMail?.start();
   const url = `http://${cfg.host === '0.0.0.0' ? '127.0.0.1' : cfg.host}:${srv.port}`;
   console.log(`autobots · ${cfg.name} · ${url}${cfg.token ? '  (token required)' : ''}`);
   console.log(`Dashboard: ${url}   Press Ctrl+C to stop.`);

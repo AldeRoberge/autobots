@@ -19,6 +19,7 @@ import { buildHistory } from './providerhistory.ts';
 import { installView } from './installer.ts';
 import { buildSpendReport, readLimits } from './spend.ts';
 import { readHistory, trends } from './history.ts';
+import { subscriptionsView } from './usagemail.ts';
 import { stageAverages } from './progress.ts';
 import { startPublisher } from './publish.ts';
 import type { Task } from './types.ts';
@@ -81,6 +82,8 @@ function makeView(r: Runner, summary: () => Summary, peers: Peers) {
       accounts: r.accounts?.list() ?? [],
       /** Usage trends from data/history.json. Every one is an estimate. */
       trends: trends(readHistory(cfg.home)),
+      /** The Subscriptions tab: every Claude subscription, what is left, the pace and when it runs out (all projections are marked). */
+      subscriptions: subscriptionsView(cfg.home, r.accounts?.list() ?? [], t0),
       spend: buildSpendReport(r.accounts?.list() ?? [], readLimits(cfg.home), t0),
       providers: r.registry.list().map((p) => ({ ...p, stats: summarizeStats(store.state.providerStats?.[p.id], t0), spendEstimate: estimateSpend(p, store.state.providerStats?.[p.id], t0) })),
       pluginErrors: r.registry.loadErrors,

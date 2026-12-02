@@ -175,6 +175,7 @@ Set them in your shell, or as `KEY=VALUE` lines in a `.env` file in the autobots
 | `NOTIFY` | `off` turns off Windows notifications about usage limits. |
 | `BRAVE_API_KEY` | Web search for **Ask AI** through Brave; DuckDuckGo is used without it. |
 | `CURSOR_COOKIE` | Track a Cursor account's usage. |
+| `AUTOBOTS_SMTP_URL` | Mail server for usage emails, e.g. `smtps://you%40gmail.com:app-password@smtp.gmail.com:465` (TLS) or `smtp://user:pass@host:587` (STARTTLS); `?from=` sets the sender. Wins over the one set on the **Subscriptions** tab. |
 | `CODEX_HOME` | Where the Codex CLI keeps its sign-in, if not `~/.codex`. |
 | Provider keys | `GROQ_API_KEY`, `GEMINI_API_KEY`, `MODELSCOPE_API_KEY` and others. See [Engines and providers](engines-and-providers.md#providers). |
 | Local model servers | `LMSTUDIO_BASE_URL`, `LMSTUDIO_MODEL`, `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `LLAMACPP_BASE_URL`, `LLAMACPP_MODEL`, `BIONIC_BASE_URL`, `BIONIC_MODEL`, `LMLINK_BASE_URL`, `LMLINK_MODEL`. |
@@ -190,6 +191,8 @@ Everything is in `data/` (or `AUTOBOTS_HOME`), which git ignores. Back it up to 
 | `tokens.json` | Claude and ChatGPT accounts you signed in to from autobots, and Cursor cookies. |
 | `limits.json` | Monthly spend caps. |
 | `manual.json` | Usage numbers you enter by hand for accounts autobots cannot read. |
+| `subscriptions.json` | The Claude accounts you pay for, usage email settings and the mail server (its password included; owner-only). |
+| `usage-mail.json` | Which usage emails were sent, so none is sent twice. |
 | `state.json` | Tasks, goals, ideas, project order and switches. |
 | `events.jsonl` | The activity log. |
 | `history.json` | 14 days of account usage samples. |
