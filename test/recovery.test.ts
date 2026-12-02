@@ -128,6 +128,7 @@ describe('recovering from failed checks', { concurrency: true }, () => {
     }),
   );
 
+  // Run the fixture's check directly so six attempts don't repeatedly pay for npm startup.
   test('when recovery also fails the task is blocked after exactly one extra attempt, and a manual retry gets a fresh recovery', T, () =>
     withRunner(DEMO_FILES, async (hx, demo) => {
       const before = headOf(demo.origin);
@@ -143,7 +144,7 @@ describe('recovering from failed checks', { concurrency: true }, () => {
       t = hx.taskOf(task.id);
       assert.equal(t.status, 'blocked');
       assert.equal(t.attempts.length, 6);
-    }),
+    }, { repos: { demo: { verify: [JSON.parse(DEMO_FILES['package.json']!).scripts.test] } } }),
   );
 
   test('a check already failing on main does not hold the task back, and autobots queues and finishes a fix for main', T, () => {
