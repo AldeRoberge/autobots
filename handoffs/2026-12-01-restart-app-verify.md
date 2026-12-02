@@ -5,8 +5,11 @@ Restart the autobots app (runner + dashboard on http://127.0.0.1:4790) after the
 
 ## Status
 - Done: repo state checked. `main` is clean at 346e297 (merge of origin/main; contains the earlier merge commits 34ef740 and e968a0f).
-- In progress: stopping any old instance on port 4790 and starting the app fresh.
-- Remaining: verify API, UI and doctor; run lint, typecheck, tests; update this file.
+- Done: nothing was listening on 4790, so the app was started with `npm run up` in the background. It serves http://127.0.0.1:4790 (`/api/state`, `/api/summary`, `/api/repos/status`, `/api/events` return 200; `/` returns 200).
+- Done: `npm run doctor` core checks OK (node, git, gh, claude, codex, roots, 44 repos). Missing: engine antigravity (`agy` not installed) and several optional provider keys.
+- Done: `npm run typecheck` passes; `npm run lint` 0 errors, 2 warnings (trailing whitespace in ui/dialogs/connection.js).
+- Done: `npm test` now exits 0: 628 tests, 617 pass, 0 fail, 10 skipped. Fixed the Windows EPERM cleanup failure in `test/teardown.ts` (`removeTemp` retries EPERM/EBUSY for 20s, then warns instead of failing).
+- Not done: UI not checked in a browser pane.
 
 ## Key decisions
 - Start the app with `npm run up` (runs `node src/cli.ts up`), as documented in the README.
