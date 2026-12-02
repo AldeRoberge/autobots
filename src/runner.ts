@@ -1,5 +1,6 @@
 import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import type { UsageMail } from './usagemail.ts';
 import { ENGINE_ACCOUNTS, engineQuota, type Accounts, type Quota } from './accounts.ts';
 import { attempt, type AttemptResult } from './attempt.ts';
 import { Council } from './brain.ts';
@@ -112,6 +113,8 @@ export class Runner {
   private stopping = false;
   /** Usage of the accounts behind the CLI engines; set by the CLI before start(). Without it every engine has quota. */
   accounts: Accounts | null = null;
+  /** Usage emails for the Subscriptions tab; set by the CLI. */
+  usageMail: UsageMail | null = null;
   /** CPU, memory, disk, GPUs and self-hosted runners of this computer, for the Computers tab and peers. */
   readonly machine: Machine;
   /** Local code search index over every repo; opened by start(), null until then. */
