@@ -29,11 +29,17 @@ const noEnv = {} as NodeJS.ProcessEnv;
 describe('subscriptions settings', () => {
   it('keeps valid, unique, lower-cased addresses and sane email settings', () => {
     const f = parseSubscriptions({ expected: ['A@x.com', 'a@x.com', 'nope', { email: 'b@x.com' }], email: { to: 'two@x.com, three@x.com', thresholds: [90, 50, 50, 0, 120], digest: 'hourly', digestHour: 30 } });
-    assert.deepEqual(f.expected, ['a@x.com', 'b@x.com']);
+    assert.deepEqual(f.expected, [{ provider: 'claude', email: 'a@x.com' }, { provider: 'claude', email: 'b@x.com' }]);
     assert.equal(f.email.to, '', 'a list of addresses is refused: usage mail goes to one address');
     assert.deepEqual(f.email.thresholds, [50, 90]);
     assert.equal(f.email.digest, 'daily');
     assert.equal(f.email.digestHour, 8);
+  });
+  it('reads other providers from { provider, email }, keeping the same address apart per provider', () => {
+    const f = parseSubscriptions({ expected: ['a@x.com', { provider: 'Cursor', email: 'a@x.com' }, { provider: 'codex', email: 'c@x.com' }, { provider: 'antigravity', email: 'g@x.com' }, { provider: 'openai', email: 'o@x.com' }, { provider: 'cursor', email: 'A@x.com' }] });
+    assert.deepEqual(f.expected, [
+      { provider: 'claude', email: 'a@x.com' }, { provider: 'cursor', email: 'a@x.com' }, { provider: 'codex', email: 'c@x.com' }, { provider: 'antigravity', email: 'g@x.com' },
+    ]);
   });
   it('reads AUTOBOTS_SMTP_URL ahead of the file', () => {
     assert.deepEqual(smtpFromUrl('smtps://me%40x.com:p%40ss@smtp.x.com:465'), { host: 'smtp.x.com', port: 465, security: 'tls', user: 'me@x.com', pass: 'p@ss', from: 'me@x.com' });
@@ -114,6 +120,35 @@ describe('the subscriptions view', () => {
     assert.deepEqual(v.subscriptions[0]!.series.map((p) => p[1]), [10, 20, 30, 40]);
     assert.equal(v.subscriptions[0]!.weekly!.rateBasis, 'recent');
   });
+  it('judges Codex by its week, Cursor by its billing month and Antigravity by its hand-entered week, grouped by provider', () => {
+    const codex: AccountSnapshot = { id: 'codex:cli', provider: 'codex', label: 'a@x.com', plan: 'Plus', status: 'ok', error: null, fetchedAt: NOW, source: 'cli',
+      windows: [{ label: '5-hour', usedPercent: 10, resetsAt: NOW + 2 * H }, { label: 'Weekly', usedPercent: 30, resetsAt: NOW + 4 * D }] };
+    const cursor: AccountSnapshot = { id: 'cursor:0', provider: 'cursor', label: 'a@x.com', plan: 'Pro', status: 'ok', error: null, fetchedAt: NOW, source: 'api',
+      windows: [{ label: 'Billing cycle', usedPercent: 40, resetsAt: new Date(2026, 11, 17, 12).getTime() }] };
+    const ag: AccountSnapshot = { id: 'antigravity', provider: 'antigravity', label: 'g@x.com', plan: 'Pro', status: 'ok', error: null, fetchedAt: NOW, source: 'manual',
+      windows: [{ label: 'Weekly', usedPercent: 40, resetsAt: NOW + 3 * D }] };
+    const openai: AccountSnapshot = { ...ag, id: 'openai-api', provider: 'openai', label: 'API spend' };
+    const f = parseSubscriptions({ expected: ['a@x.com', { provider: 'cursor', email: 'a@x.com' }, { provider: 'antigravity', email: 'missing@x.com' }] });
+    const v = buildSubscriptions([acct('claude:0', 'a@x.com', 20), codex, cursor, ag, openai], [], f, NOW, noEnv);
+    assert.deepEqual(v.subscriptions.map((s) => [s.provider, s.email, s.state, s.period, s.weekly?.usedPercent ?? null]), [
+      ['claude', 'a@x.com', 'live', 'week', 20], ['cursor', 'a@x.com', 'live', 'month', 40], ['antigravity', 'missing@x.com', 'not-linked', null, null],
+      ['codex', 'a@x.com', 'live', 'week', 30], ['antigravity', 'g@x.com', 'live', 'week', 40],
+    ], 'the same address on Claude and Cursor is two subscriptions; OpenAI API spend is not one');
+    const cur = v.subscriptions[1]!.weekly!;
+    // A month from Nov 17 to Dec 17: 15 of 30 days gone at noon on Dec 2.
+    assert.equal(cur.startsAt, new Date(2026, 10, 17, 12).getTime());
+    assert.equal(cur.pacePercent, 50);
+    assert.equal(cur.rateBasis, 'cycle');
+    assert.equal(v.subscriptions[3]!.session!.usedPercent, 10, 'Codex keeps its 5-hour window as the session bar');
+    assert.equal(v.fleet.counted, 4);
+    assert.equal(v.fleet.usedPercent, 32.5);
+    assert.deepEqual(v.providers.map((p) => [p.provider, p.counted, p.total, p.expected, p.usedPercent]), [['claude', 1, 1, 1, 20], ['codex', 1, 1, 0, 30], ['cursor', 1, 1, 1, 40], ['antigravity', 1, 2, 1, 40]]);
+    assert.equal(v.providers[2]!.headline, 'On track: 60% left across 1 Cursor subscription, and none runs out before it resets.');
+    assert.ok(v.gaps.some((g) => g.kind === 'not-linked' && g.provider === 'antigravity' && /data\/manual\.json/.test(g.text)));
+    const hosted = sanitizeSubscriptions(v);
+    assert.deepEqual(hosted.subscriptions.map((s) => s.email), ['Claude subscription 1', 'Cursor subscription 1', 'Antigravity subscription 1', 'Codex subscription 1', 'Antigravity subscription 2']);
+    assert.ok(!/@x\.com/.test(JSON.stringify(hosted)));
+  });
   it('hides every address and the mail settings in the hosted copy', () => {
     const v = buildSubscriptions([acct('claude:0', 'a@x.com', 95, 4 * D)], [], file({ smtp: { host: 'smtp.x.com', port: 465, security: 'tls', user: 'me@x.com', pass: 'pw', from: 'me@x.com' } }), NOW, noEnv);
     const out = JSON.stringify(sanitize({ subscriptions: v }));
@@ -130,7 +165,7 @@ describe('usage emails', () => {
   it('warns once when all subscriptions pass a threshold, with the highest one crossed, and re-arms after a reset', () => {
     let st = emptyState();
     let p = planMails(view(55), st, NOW, 'http://d');
-    assert.deepEqual(p.mails.map((m) => m.subject), ["Slow down: you've used 55% of all your Claude subscriptions"]);
+    assert.deepEqual(p.mails.map((m) => m.subject), ["Slow down: you've used 55% of all your subscriptions"]);
     assert.equal(p.mails[0]!.to, 'me@x.com');
     for (const k of p.mails[0]!.keys) st.fired[k] = NOW;
     assert.equal(planMails(view(60), st, NOW, 'http://d').mails.length, 0, 'not twice');
@@ -147,6 +182,13 @@ describe('usage emails', () => {
     const p = planMails(v, emptyState(), NOW, 'http://d');
     assert.deepEqual(p.mails.map((m) => m.kind), ['account-pace']);
     assert.match(p.mails[0]!.subject, /^a@x\.com runs out/);
+  });
+  it('names the provider and its cycle when a Cursor account runs out', () => {
+    const cursor: AccountSnapshot = { id: 'cursor:0', provider: 'cursor', label: 'a@x.com', plan: 'Pro', status: 'ok', error: null, fetchedAt: NOW, source: 'api',
+      windows: [{ label: 'Billing cycle', usedPercent: 100, resetsAt: NOW + 5 * D }] };
+    const v = buildSubscriptions([acct('claude:0', 'a@x.com', 10), cursor], [], { ...mailFile, email: { ...mailFile.email, thresholds: [], perAccount: true } }, NOW, noEnv);
+    const p = planMails(v, emptyState(), NOW, 'http://d');
+    assert.deepEqual(p.mails.map((m) => [m.subject, m.keys[0]]), [['a@x.com (Cursor) has used its whole Cursor month', `out:cursor:a@x.com:${NOW + 5 * D}`]]);
   });
   it('sends the daily digest once a day, after the chosen hour', () => {
     const f = { ...mailFile, email: { ...mailFile.email, thresholds: [], digest: 'daily' as const, digestHour: 8 } };
@@ -170,7 +212,7 @@ describe('usage emails', () => {
     let now = NOW;
     const mk = () => new UsageMail({ home, view: () => view(used), readFile: () => mailFile, dashboardUrl: 'http://d', log: () => {}, env: noEnv, now: () => now, send: async (_s, m) => { if (fail) throw new Error('boom'); sent.push(`${m.to}|${m.subject}`); } });
     await mk().check();
-    assert.deepEqual(sent, ["me@x.com|Slow down: you've used 55% of all your Claude subscriptions"]);
+    assert.deepEqual(sent, ["me@x.com|Slow down: you've used 55% of all your subscriptions"]);
     await mk().check(); // a restart
     assert.equal(sent.length, 1);
     fail = true;

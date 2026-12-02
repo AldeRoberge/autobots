@@ -1,5 +1,6 @@
 // @ts-check
-// The Subscriptions tab: every Claude subscription, how much is left, how fast it goes and when it runs out, and the usage emails.
+// The Subscriptions tab: every Claude, Codex, Cursor and Antigravity subscription, how much is left, how fast it goes and when
+// it runs out, and the usage emails.
 // Built from S.subscriptions (src/subscriptions.ts). Rates and run-out times are projections and are labelled as such;
 // an account you listed that is not signed in is shown as a gap, never as 0%.
 import { api } from '../lib/api.js';
@@ -7,7 +8,7 @@ import { toast } from '../lib/dialog.js';
 import { $, h, ico, relabel, sv } from '../lib/dom.js';
 import { when } from '../lib/format.js';
 import { S } from '../state.js';
-import { addAccount } from './accounts.js';
+import { ACCOUNT_ICONS, addAccount } from './accounts.js';
 
 const HOUR = 3600e3;
 const LEVELS = {
@@ -17,7 +18,12 @@ const LEVELS = {
   'slow-down': { label: 'Slow down', cls: 'slow', icon: 'attention' },
   out: { label: 'Used up', cls: 'out', icon: 'blocked' },
 };
-const SOURCE = { cli: 'Read from the claude CLI on this computer', api: 'Signed in from autobots', manual: 'Entered by hand' };
+const SOURCE = { cli: 'CLI', api: 'signed in here', scraped: 'from CURSOR_COOKIE', manual: 'entered by hand' };
+const PROVIDERS = ['claude', 'codex', 'cursor', 'antigravity'];
+const NAME = { claude: 'Claude', codex: 'Codex', cursor: 'Cursor', antigravity: 'Antigravity' };
+/** A view from an older runner has no provider on its rows: those were all Claude. */
+const prov = (s) => s.provider || 'claude';
+const periodOf = (s) => s.period || 'week';
 
 // ───────── formatting ─────────
 /** "3:12 PM" today, "Thu 3:12 PM" this week, "Dec 9, 3:12 PM" further out. */
@@ -28,6 +34,7 @@ function at(t) {
   if (Math.abs(t - Date.now()) < 6 * 24 * HOUR) return `${d.toLocaleDateString([], { weekday: 'short' })} ${time}`;
   return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
 }
+const capital = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 const pct = (n) => (n == null ? '–' : `${Math.round(n)}%`);
 const perDay = (r) => (r == null ? '–' : `${(r * 24).toFixed(r * 24 >= 10 ? 0 : 1)}%`);
 /** Status class for a share used: the same steps as the Providers tab bars (amber from 75%, red from 90% or when it runs out early). */
@@ -54,6 +61,19 @@ function ring(f) {
 function stat(label, value, sub, cls = '', title = '') {
   return h('div', { class: 'sub-stat', title: title || null }, h('span', { class: 'sub-stat-l' }, label), h('b', { class: cls }, value), sub ? h('span', { class: 'sub-stat-s' }, sub) : null);
 }
+/** One chip per provider when there is more than one: what is left of it, coloured by its own level. */
+function providerChips(v) {
+  const ps = v.providers || [];
+  if (ps.length < 2) return null;
+  return h('div', { class: 'sub-provs', role: 'list', 'aria-label': 'By provider' }, ps.map((p) => {
+    const lv = LEVELS[p.level] || LEVELS['no-data'];
+    return h('a', { class: `sub-prov ${lv.cls}`, role: 'listitem', href: `#usage`, title: p.headline, onclick: (e) => { e.preventDefault(); document.getElementById(`sub-${p.provider}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); } },
+      h('span', { 'aria-hidden': 'true' }, ACCOUNT_ICONS[p.provider] || ''),
+      h('b', null, p.name),
+      h('span', null, p.leftPercent == null ? 'no data' : `${pct(p.leftPercent)} left`),
+      h('span', { class: 'muted' }, `${p.counted}/${Math.max(p.total, p.expected)}`));
+  }));
+}
 function hero(v) {
   const f = v.fleet;
   const lv = LEVELS[f.level] || LEVELS['no-data'];
@@ -63,13 +83,14 @@ function hero(v) {
     h('div', { class: 'sub-hero-b' },
       h('div', { class: 'sub-hero-top' },
         h('span', { class: `sub-level ${lv.cls}` }, ico(lv.icon, '', 14), lv.label),
-        h('span', { class: 'muted sm' }, n ? `${n} of ${Math.max(n, f.expected || n)} subscription${Math.max(n, f.expected) === 1 ? '' : 's'} counted · this week` : 'this week')),
+        h('span', { class: 'muted sm' }, n ? `${n} of ${Math.max(n, f.expected || n)} subscription${Math.max(n, f.expected) === 1 ? '' : 's'} counted · this cycle` : 'this cycle')),
       h('p', { class: 'sub-headline' }, f.headline),
+      providerChips(v),
       h('div', { class: 'sub-stats' },
-        stat('Used', pct(f.usedPercent), f.pacePercent == null ? null : `even pace: ${pct(f.pacePercent)}`, f.pacePercent != null && f.usedPercent - f.pacePercent >= 10 ? 's-failed' : '', 'Average weekly use of every subscription that reports a number'),
+        stat('Used', pct(f.usedPercent), f.pacePercent == null ? null : `even pace: ${pct(f.pacePercent)}`, f.pacePercent != null && f.usedPercent - f.pacePercent >= 10 ? 's-failed' : '', 'Average use of every subscription that reports a number, each over its own cycle (the week, or Cursor\'s month)'),
         stat('Using', f.ratePerHour == null ? '–' : `${perDay(f.ratePerHour)}/day`, 'of the total, est.', '', 'Combined rate: how much of all subscriptions together goes per day, at the current pace (an estimate)'),
-        stat('First runs out', f.firstOutAt ? at(f.firstOutAt) : 'not this week', f.firstOutAt && f.firstOutEmail ? f.firstOutEmail : 'at this pace', f.firstOutAt ? 's-failed' : 's-ok', 'Projection: each subscription at its own rate, refilling at its reset'),
-        stat('All run out', f.allOutAt ? at(f.allOutAt) : 'not this week', f.allOutAt ? 'unless you slow down' : 'resets come first', f.allOutAt ? 's-failed' : 's-ok', 'Projection: the first moment every subscription is empty at the same time'),
+        stat('First runs out', f.firstOutAt ? at(f.firstOutAt) : 'not soon', f.firstOutAt && f.firstOutEmail ? f.firstOutEmail : 'at this pace', f.firstOutAt ? 's-failed' : 's-ok', 'Projection: each subscription at its own rate, refilling at its reset'),
+        stat('All run out', f.allOutAt ? at(f.allOutAt) : 'not soon', f.allOutAt ? 'unless you slow down' : 'resets come first', f.allOutAt ? 's-failed' : 's-ok', 'Projection: the first moment every subscription is empty at the same time'),
         stat('Next reset', f.nextResetAt ? when(f.nextResetAt, 'in') : '–', f.nextResetAt ? at(f.nextResetAt) : null))));
 }
 
@@ -80,7 +101,7 @@ function gaps(v) {
   if (!list.length && !info) return null;
   const fix = (g) => {
     if (S.hosted) return null;
-    if (g.kind === 'not-linked' || g.kind === 'needs-signin') return h('button', { class: 'btn sm', type: 'button', onclick: () => signInFor(g.email) }, g.kind === 'needs-signin' ? 'Sign in again' : 'Sign in');
+    if (g.kind === 'not-linked' || g.kind === 'needs-signin') return h('button', { class: 'btn sm', type: 'button', onclick: () => signInFor(g.provider || 'claude', g.email) }, g.kind === 'needs-signin' ? 'Sign in again' : g.provider === 'antigravity' ? 'How to add' : 'Sign in');
     if (g.kind === 'no-expected') return h('button', { class: 'btn sm', type: 'button', onclick: editList }, 'Edit list');
     if (g.kind === 'no-email-to' || g.kind === 'no-smtp') return h('button', { class: 'btn sm', type: 'button', onclick: editEmail }, 'Set up email');
     return null;
@@ -178,19 +199,23 @@ function bar(w, label) {
 }
 function card(s) {
   const w = s.weekly;
+  const p = prov(s);
+  const per = periodOf(s);
   const lead = s.state === 'not-linked' ? 'unknown' : !w ? 'no number' : null;
   const head = h('div', { class: 'sub-card-h' },
-    h('span', { class: 'sub-av', 'aria-hidden': 'true' }, (s.email[0] || '?').toUpperCase()),
+    h('span', { class: `sub-av p-${p}`, 'aria-hidden': 'true', title: NAME[p] }, ACCOUNT_ICONS[p] || (s.email[0] || '?').toUpperCase()),
     h('div', { class: 'sub-who' }, h('b', { title: s.email }, s.email),
-      h('span', { class: 'muted sm' }, [s.plan ? `Claude ${s.plan}` : 'Claude', s.source ? (SOURCE[s.source] ? ` · ${s.source === 'cli' ? 'CLI' : 'signed in here'}` : '') : '', s.expected ? '' : ' · not in your list'].join(''))),
+      h('span', { class: 'muted sm' }, [s.plan ? `${NAME[p]} ${s.plan}` : NAME[p], s.source && SOURCE[s.source] ? ` · ${SOURCE[s.source]}` : '', s.expected ? '' : ' · not in your list'].join(''))),
     s.state === 'live' ? h('span', { class: 'dot ok', title: s.fetchedAt ? `Read ${new Date(s.fetchedAt).toLocaleTimeString()}` : '' }) : h('span', { class: `dot ${s.state === 'error' ? 'error' : s.state === 'needs-signin' ? 'unchecked' : 'no-key'}` }));
 
   if (s.state === 'not-linked') {
     return h('article', { class: 'box sub-card missing' }, head,
       h('div', { class: 'sub-missing' },
-        h('div', { class: 'sub-big muted' }, h('b', null, '?'), h('span', null, 'not signed in')),
-        h('p', { class: 'muted sm' }, 'Autobots has no sign-in for this account, so its usage is unknown and left out of the totals.'),
-        S.hosted ? null : h('button', { class: 'btn sm primary', type: 'button', onclick: () => signInFor(s.email) }, 'Sign in as this account')));
+        h('div', { class: 'sub-big muted' }, h('b', null, '?'), h('span', null, p === 'antigravity' ? 'no entry' : 'not signed in')),
+        h('p', { class: 'muted sm' }, p === 'antigravity'
+          ? 'Antigravity has no usage API: add this account to data/manual.json with its email as the label, and update its numbers by hand. Until then it is left out of the totals.'
+          : 'Autobots has no sign-in for this account, so its usage is unknown and left out of the totals.'),
+        S.hosted ? null : h('button', { class: 'btn sm primary', type: 'button', onclick: () => signInFor(p, s.email) }, p === 'antigravity' ? 'How to add it' : 'Sign in as this account')));
   }
   const left = w ? w.leftPercent : null;
   const out = w && w.usedPercent >= 100;
@@ -201,14 +226,14 @@ function card(s) {
   return h('article', { class: `box sub-card${out ? ' empty' : ''}` }, head,
     s.state !== 'live' ? h('div', { class: `sub-warn ${s.state === 'error' ? 'err' : ''}` }, ico(s.state === 'error' ? 'error' : 'login', '', 14),
       h('span', { class: 'grow' }, s.state === 'needs-signin' ? 'Signed out: these are the last numbers read.' : `Could not read: ${s.error || 'unknown error'}. Last numbers shown.`),
-      s.state === 'needs-signin' && !S.hosted ? h('button', { class: 'btn sm', type: 'button', onclick: () => signInFor(s.email) }, 'Sign in again') : null) : null,
-    h('div', { class: 'sub-big' }, h('b', { class: out ? 's-failed' : '' }, lead ? '–' : pct(left)), h('span', null, lead ? lead : 'left this week'),
+      s.state === 'needs-signin' && !S.hosted ? h('button', { class: 'btn sm', type: 'button', onclick: () => signInFor(p, s.email) }, 'Sign in again') : null) : null,
+    h('div', { class: 'sub-big' }, h('b', { class: out ? 's-failed' : '' }, lead ? '–' : pct(left)), h('span', null, lead ? lead : `left this ${per}`),
       w && w.pacePercent != null ? h('span', { class: `sub-vs ${w.usedPercent - w.pacePercent >= 10 ? 's-failed' : w.usedPercent <= w.pacePercent ? 's-ok' : 'muted'}` },
         Math.abs(w.usedPercent - w.pacePercent) < 1 ? 'on pace' : w.usedPercent > w.pacePercent ? `${Math.round(w.usedPercent - w.pacePercent)} pts ahead of pace` : `${Math.round(w.pacePercent - w.usedPercent)} pts under pace`) : null),
-    w ? bar(w, 'Week') : null,
+    w ? bar(w, capital(per)) : null,
     weekChart(s),
     h('div', { class: 'sub-facts' },
-      stat('Using', w?.ratePerHour == null ? '–' : `${perDay(w.ratePerHour)}/day`, w?.rateBasis === 'recent' ? 'last 24 h, est.' : w?.rateBasis === 'cycle' ? 'week average, est.' : 'not enough readings'),
+      stat('Using', w?.ratePerHour == null ? '–' : `${perDay(w.ratePerHour)}/day`, w?.rateBasis === 'recent' ? 'last 24 h, est.' : w?.rateBasis === 'cycle' ? `${per} average, est.` : 'not enough readings'),
       runs,
       stat('Resets', w?.resetsAt ? when(w.resetsAt, 'in') : '–', w?.resetsAt ? at(w.resetsAt) : null)),
     s.session ? bar(s.session, '5-hour') : null,
@@ -257,28 +282,38 @@ function dlg(id, label) {
   if (!d) document.body.append((d = h('dialog', { id, 'aria-label': label, class: 'sub-dlg' })));
   return d;
 }
-function signInFor(email) {
-  addAccount('claude');
-  if (email) toast(`Sign in as ${email} in the page that opens. Use a private window if another Claude account is already signed in.`);
+function signInFor(provider, email) {
+  if (provider === 'antigravity') {
+    toast(`Antigravity has no usage API: add ${email || 'the account'} to data/manual.json, with its email as the label and its weekly numbers. docs/reference.md (AI accounts) shows the format.`);
+    return;
+  }
+  addAccount(provider === 'codex' || provider === 'cursor' ? provider : 'claude');
+  if (email) toast(`Sign in as ${email} in the page that opens. Use a private window if another ${NAME[provider] || 'Claude'} account is already signed in.`);
 }
 function editList() {
   const v = S.subscriptions;
-  const d = dlg('subslistdlg', 'Your Claude subscriptions');
-  const cur = [...v.subscriptions.filter((s) => s.expected).map((s) => s.email), ...v.subscriptions.filter((s) => !s.expected && s.email.includes('@')).map((s) => s.email)];
-  const ta = h('textarea', { rows: '6', 'data-nodraft': '', placeholder: 'you@example.com\nwork@example.com', spellcheck: 'false' }, cur.join('\n'));
+  const d = dlg('subslistdlg', 'Your subscriptions');
+  const boxes = Object.fromEntries(PROVIDERS.map((p) => {
+    const mine = v.subscriptions.filter((s) => prov(s) === p);
+    const cur = [...mine.filter((s) => s.expected).map((s) => s.email), ...mine.filter((s) => !s.expected && s.email.includes('@')).map((s) => s.email)];
+    return [p, h('textarea', { rows: '3', 'data-nodraft': '', placeholder: 'you@example.com', spellcheck: 'false', 'aria-label': `${NAME[p]} accounts` }, cur.join('\n'))];
+  }));
   const err = h('div', { class: 'meta s-failed', role: 'alert' });
   d.replaceChildren(h('form', { onsubmit: async (e) => {
     e.preventDefault();
     err.textContent = '';
+    const expected = PROVIDERS.flatMap((p) => boxes[p].value.split(/[\s,;]+/).filter(Boolean).map((email) => ({ provider: p, email })));
     try {
-      await api('/api/subscriptions/expected', { emails: ta.value.split(/[\s,;]+/).filter(Boolean) });
+      await api('/api/subscriptions/expected', { expected });
       d.close();
       toast('Subscription list saved');
     } catch (x) { err.textContent = x.message; }
   } },
-  h('b', { style: 'font-size:16px' }, 'Your Claude subscriptions'),
-  h('div', { class: 'meta' }, 'One email address per line: every Claude account you pay for. A listed account that is not signed in shows as a gap instead of quietly not counting. Signed-in accounts you leave out still show.'),
-  h('label', null, 'Accounts', ta), err,
+  h('b', { style: 'font-size:16px' }, 'Your subscriptions'),
+  h('div', { class: 'meta' }, 'One email address per line, under the service it pays for. A listed account that is not signed in shows as a gap instead of quietly not counting. Signed-in accounts you leave out still show.'),
+  PROVIDERS.map((p) => h('label', null, h('span', null, ACCOUNT_ICONS[p] ? `${ACCOUNT_ICONS[p]} ` : '', NAME[p],
+    h('span', { class: 'muted sm' }, p === 'codex' ? ' · the ChatGPT account Codex uses' : p === 'antigravity' ? ' · matched to the label of its data/manual.json entry' : '')), boxes[p])),
+  err,
   h('div', { class: 'sub-dlg-a' }, h('button', { type: 'button', class: 'btn', onclick: () => d.close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit' }, 'Save'))));
   d.showModal();
 }
@@ -337,18 +372,28 @@ function editEmail() {
 }
 
 // ───────── the tab ─────────
+/** One provider's cards under a heading with its own summary. Without any account of a provider, it is not shown. */
+function providerGroup(v, p, subs, many) {
+  const f = (v.providers || []).find((x) => x.provider === p);
+  return h('section', { class: 'sub-group', id: `sub-${p}`, 'aria-label': `${NAME[p]} subscriptions` },
+    many ? h('h3', { class: 'sub-group-h' }, h('span', { 'aria-hidden': 'true' }, ACCOUNT_ICONS[p] || ''), NAME[p],
+      f ? h('span', { class: 'muted sm' }, f.headline) : null) : null,
+    h('div', { class: 'sub-grid' }, subs.map(card)));
+}
 export function usageView() {
   const v = S.subscriptions;
   if (!v) return h('div', { class: 'box meta', style: 'padding:16px;display:block' }, 'This runner is too old to report subscriptions. Update autobots on that computer.');
   const subs = [...v.subscriptions].sort((a, b) => Number(a.state === 'not-linked') - Number(b.state === 'not-linked') || (b.weekly?.usedPercent ?? -1) - (a.weekly?.usedPercent ?? -1));
+  const groups = PROVIDERS.map((p) => [p, subs.filter((s) => prov(s) === p)]).filter(([, l]) => l.length);
   return h('div', { class: 'sub-view' },
-    h('h2', null, 'Claude subscriptions',
+    h('h2', null, 'Subscriptions',
       S.hosted ? null : h('span', { class: 'sub-h-a' },
         h('button', { class: 'btn sm', type: 'button', onclick: editList }, ico('edit', '', 13), ' Edit list'),
+        h('button', { class: 'btn sm', type: 'button', onclick: () => addAccount() }, 'Add account'),
         h('button', { class: 'btn sm', type: 'button', onclick: (e) => { const b = e.currentTarget; b.disabled = true; api('/api/accounts/refresh', {}).then(() => toast('Usage refreshed')).catch((x) => toast(x.message, true)).finally(() => (b.disabled = false)); } }, 'Refresh'))),
     hero(v),
     gaps(v),
-    subs.length ? h('div', { class: 'sub-grid' }, subs.map(card)) : h('div', { class: 'box meta', style: 'padding:16px;display:block' }, 'No Claude account yet. Use Edit list to name the accounts you pay for, then sign in to each.'),
+    groups.length ? groups.map(([p, l]) => providerGroup(v, p, l, groups.length > 1)) : h('div', { class: 'box meta', style: 'padding:16px;display:block' }, 'No subscription yet. Use Edit list to name the Claude, Codex, Cursor and Antigravity accounts you pay for, then sign in to each with Add account.'),
     mailBox(v),
-    h('p', { class: 'muted sm sub-foot' }, 'Numbers come from Anthropic for each signed-in account, read every 5 minutes. "Using" and "Runs out" are projections from those readings (est.): the last 24 hours once there are enough, otherwise the average since the week started.'));
+    h('p', { class: 'muted sm sub-foot' }, 'Numbers come from each provider for every signed-in account, read every 5 minutes: Claude and Codex by their week, Cursor by its billing month, Antigravity from data/manual.json. "Using" and "Runs out" are projections from those readings (est.): the last 24 hours once there are enough, otherwise the average since the cycle started.'));
 }

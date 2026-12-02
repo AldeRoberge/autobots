@@ -82,7 +82,7 @@ function makeView(r: Runner, summary: () => Summary, peers: Peers) {
       accounts: r.accounts?.list() ?? [],
       /** Usage trends from data/history.json. Every one is an estimate. */
       trends: trends(readHistory(cfg.home)),
-      /** The Subscriptions tab: every Claude subscription, what is left, the pace and when it runs out (all projections are marked). */
+      /** The Subscriptions tab: every Claude, Codex, Cursor and Antigravity subscription, what is left, the pace and when it runs out (all projections are marked). */
       subscriptions: subscriptionsView(cfg.home, r.accounts?.list() ?? [], t0),
       spend: buildSpendReport(r.accounts?.list() ?? [], readLimits(cfg.home), t0),
       providers: r.registry.list().map((p) => ({ ...p, stats: summarizeStats(store.state.providerStats?.[p.id], t0), spendEstimate: estimateSpend(p, store.state.providerStats?.[p.id], t0) })),
