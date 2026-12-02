@@ -16,12 +16,20 @@ export function taskRoutes(s: ServerCtx): Route[] {
     {
       method: 'GET',
       path: /^\/api\/tasks\/([^/]+)\/log$/,
-      handle: ({ res, params }) => {
+      handle: ({ res, params, url }) => {
         const t = need(params[0]!);
         const n = t.attempts.at(-1)?.n ?? 1;
-        const f = join(cfg.home, 'runs', `${t.id}-${n}.log`);
-        const text = existsSync(f) ? readFileSync(f, 'utf8') : '';
-        json(res, 200, { attempt: n, text: text.slice(-30_000) });
+        const readLog = (attempt: number) => {
+          const f = join(cfg.home, 'runs', `${t.id}-${attempt}.log`);
+          return existsSync(f) ? readFileSync(f, 'utf8') : '';
+        };
+        if (url.searchParams.get('full') === '1') {
+          const { id, repo, title, prompt, status, attempts, updated, note, merged } = t;
+          const task = { id, repo, title, prompt, status, attempts, updated, note, merged, retryable: r.retryable(t) };
+          const logs = (attempts.length ? attempts.map((a) => a.n) : [n]).map((attempt) => ({ attempt, text: readLog(attempt) }));
+          return json(res, 200, { task, logs });
+        }
+        json(res, 200, { attempt: n, text: readLog(n).slice(-30_000) });
       },
     },
     // The change the task delivered, per file, read from its branch. No branch or no change is an empty answer with a reason.

@@ -1,6 +1,7 @@
 // @ts-check
 // Building blocks shared by several views: task rows, goal cards, KPI tiles, project tags and pickers, sorting.
 import { copyBtn } from './lib/clipboard.js';
+import { openTaskDetail } from './dialogs/task-detail.js';
 import { act } from './lib/dialog.js';
 import { h, ico } from './lib/dom.js';
 import { when } from './lib/format.js';
@@ -53,7 +54,17 @@ export function taskRow(t, onClick = true) {
   const line = gone ? 'Project not found on disk or ignored. This task will be cancelled.' : t.status === 'running' ? t.phase : t.status === 'blocked' && t.ask ? `${askLine(t)}. ${t.ask.why}` : t.note || t.phase || a?.reason;
   return h(
     'div',
-    { class: `row${onClick ? ' click' : ''}`, 'data-task': t.id, onclick: onClick ? () => openTask(t.id) : null },
+    {
+      class: `row${onClick ? ' click' : ''}`, 'data-task': t.id,
+      tabindex: onClick ? '0' : null, 'aria-haspopup': onClick ? 'dialog' : null,
+      onclick: onClick ? (e) => openTaskDetail(t, e.currentTarget) : null,
+      onkeydown: onClick ? (e) => {
+        if (e.target === e.currentTarget && e.key === 'Enter' && !e.repeat) {
+          e.preventDefault();
+          openTaskDetail(t, e.currentTarget);
+        }
+      } : null,
+    },
     h('span', { class: `row-ico s-${t.status}`, 'aria-hidden': 'true' }, ico(t.status, t.status === 'running' ? 'spin' : '')),
     h(
       'div',

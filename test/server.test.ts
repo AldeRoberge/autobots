@@ -163,6 +163,30 @@ describe('autobots server', () => {
     await teardown(h);
   });
 
+  it('returns the complete prompt and every attempt log when full output is requested', async () => {
+    const prompt = 'Detail modal request '.repeat(150);
+    const task = h.runner.add({ repo: 'demo', prompt })!;
+    h.runner.store.mutate(() => {
+      task.attempts = [
+        { n: 1, engine: 'test', startedAt: 1, endedAt: 2, outcome: 'engine-error' },
+        { n: 2, engine: 'test', startedAt: 3 },
+      ];
+    });
+    const runs = join(h.cfg.home, 'runs');
+    mkdirSync(runs, { recursive: true });
+    const latest = 'First line\n' + 'a'.repeat(30_000);
+    writeFileSync(join(runs, `${task.id}-1.log`), 'First attempt');
+    writeFileSync(join(runs, `${task.id}-2.log`), latest);
+    const path = `${h.url}/api/tasks/${task.id}/log`;
+    const full = await fetch(path + '?full=1');
+    assert.equal(full.status, 200);
+    const detail = (await full.json()) as Json;
+    assert.equal(detail.task.prompt, task.prompt);
+    assert.equal(detail.task.repo, 'demo');
+    assert.deepEqual(detail.logs, [{ attempt: 1, text: 'First attempt' }, { attempt: 2, text: latest }]);
+    assert.deepEqual(await (await fetch(path)).json(), { attempt: 2, text: latest.slice(-30_000) });
+  });
+
   describe('provider model picker', () => {
     it('saves a chosen model, reports it in state, and clears it again', async () => {
       const set = await post(h.url, '/api/providers/groq/model', { model: 'my-model' });

@@ -397,6 +397,18 @@ dialog::backdrop { background: #010409b3; } dialog form { padding: 16px; display
 .dlg-err { min-height: 0; font-size: var(--fs-xs); font-weight: 400; color: var(--danger); }
 .dlg-err:empty { display: none; }
 .dlg-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+.task-detail { width: min(780px, calc(100vw - 24px)); padding: 20px; box-sizing: border-box; overflow: auto; }
+.task-detail h4 { margin: 14px 0 6px; }
+.task-detail .meta { margin: 6px 0; }
+.task-detail .meta:empty { display: none; }
+.task-detail label { display: flex; align-items: center; }
+.task-detail input[type=checkbox] { width: auto; }
+.task-detail-prompt, .task-detail-logs { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 12px; }
+.task-detail-prompt { font: inherit; max-height: 24vh; overflow: auto; }
+.task-detail-logs { height: 28vh; overflow: auto; }
+.task-detail-steps { display: flex; flex-wrap: wrap; gap: 8px 30px; padding-inline-start: 24px; }
+.task-detail-steps [aria-current] { font-weight: 700; }
+.task-detail-steps small { display: block; color: var(--muted); }
 .btn.danger-solid { background: var(--danger); border-color: #ffffff1a; color: #fff; } .btn.danger-solid:hover { filter: brightness(1.1); }
 /* lost connection: full-screen notice over a blurred page */
 dialog.lost[open] { position: fixed; inset: 0; margin: 0; width: 100vw; height: 100vh; height: 100dvh; max-width: none; max-height: none; border: 0; border-radius: 0; box-shadow: none; padding: 16px; display: grid; place-items: center; overflow: auto; background: color-mix(in srgb, var(--bg) 45%, transparent); -webkit-backdrop-filter: blur(10px) saturate(.85); backdrop-filter: blur(10px) saturate(.85); animation: lost-in .18s ease-out; }

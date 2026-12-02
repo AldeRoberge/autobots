@@ -115,8 +115,10 @@ export function render(force) {
   // Keep keyboard focus on the same control across a rebuild, so ↑ ↓ on a project keep working.
   const fe = document.activeElement?.closest?.('.proj-row') && /** @type {HTMLElement} */ (document.activeElement);
   const keep = fe && { name: /** @type {HTMLElement} */ (fe.closest('.proj-row')).dataset.name, title: fe.classList.contains('grip') ? null : fe.title };
+  const selectedTask = ae.matches('.row[data-task][tabindex]') ? ae.dataset.task : null;
   root.replaceChildren(VIEWS[view.name]());
   restoreDrafts(root);
+  if (selectedTask) $(`.row[data-task="${CSS.escape(selectedTask)}"][tabindex]`, root)?.focus({ preventScroll: true });
   if (typing) {
     const el = [...root.querySelectorAll('textarea, input[type=text]')].find((x) => draftKey(x) === typing.key);
     if (el) { el.focus({ preventScroll: true }); try { el.setSelectionRange(typing.from, typing.to); } catch { /* not selectable */ } }

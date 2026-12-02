@@ -102,6 +102,7 @@ export function boot() {
   applyTheme(currentTheme());
   addEventListener('hashchange', route);
   addEventListener('keydown', (e) => {
+    if (document.querySelector('dialog.task-detail[open]')) return;
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
       if (S) (e.preventDefault(), openPalette());
       return;
