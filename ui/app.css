@@ -1331,3 +1331,24 @@ a.orch:hover, a.orch-h:hover { text-decoration: none; background: var(--subtle);
 .pal-item[aria-selected="true"], .pal-item:hover { background: var(--subtle); }
 .pal-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .pal-none { padding: 8px 10px; }
+
+/* Needs your attention: batch selection. A bar on top of the list, and a tick box in front of each row. */
+.pick-bar { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; padding: 6px 16px; min-height: 40px; background: var(--subtle); font-size: var(--fs-sm); }
+.pick-bar.on { background: var(--accent-bg); }
+.pick-all { display: inline-flex; align-items: center; gap: 12px; cursor: pointer; user-select: none; color: var(--muted); font-weight: 600; }
+.pick-bar.on .pick-all { color: var(--fg); }
+.pick-n { font-variant-numeric: tabular-nums; }
+.pick-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.pick-acts .btn.sm { padding: 2px 8px; }
+.pick-hint { font-weight: 400; }
+.row-pick { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; margin: 0 -4px 0 -2px; cursor: pointer; }
+.row-pick input { width: 16px; height: 16px; margin: 0; padding: 0; accent-color: var(--accent); cursor: pointer; }
+.row.picked, .row.picked.click:hover { background: var(--accent-bg); }
+.row.picked { box-shadow: inset 3px 0 0 var(--accent); }
+@media (max-width: 600px) {
+  .pick-hint { display: none; }
+  .pick-acts { margin-left: 0; width: 100%; }
+  .pick-bar:not(.on) .pick-acts { display: none; }
+  .row[data-task] > .row-pick + .row-ico + .grow { flex-basis: calc(100% - 60px); }
+  .pick-list .row-acts { margin-left: 52px; }
+}
