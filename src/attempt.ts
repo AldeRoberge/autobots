@@ -20,6 +20,8 @@ export interface AttemptCtx {
   phase: (p: string) => void;
   n: number;
   evidence: (file: string) => void;
+  /** Tokens a model call of this attempt used. */
+  usage?: (u: { model: string; in: number; out: number }) => void;
   /** Serialises delivery per repo. */
   lock: <T>(fn: () => Promise<T>) => Promise<T>;
 }
@@ -147,7 +149,7 @@ export async function attempt(c: AttemptCtx): Promise<AttemptResult> {
     const checks = repo.verify ?? detectChecks(wt);
 
     c.phase(`running ${c.engine.name}`);
-    const er = await c.engine.run({ cwd: wt, repo: repo.name, prompt: c.prompt, timeoutMs: cfg.engineTimeoutMs, signal, onData: log });
+    const er = await c.engine.run({ cwd: wt, repo: repo.name, prompt: c.prompt, timeoutMs: cfg.engineTimeoutMs, signal, onData: log, ...(c.usage ? { onUsage: c.usage } : {}) });
     const s1 = stopped();
     if (s1) return s1;
     // An API engine pauses on any provider failure (timeout, 413, bad model...), not only real limits: name the actual cause.

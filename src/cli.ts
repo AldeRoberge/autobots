@@ -43,8 +43,10 @@ Usage:
 
 Commands:
   start                  The one command to run: first-run setup if needed, then the runner, then the dashboard in your browser
-                         (--no-setup skips setup, --no-open does not open the browser)
+                         (--no-setup skips setup; -o, --open opens the browser, which is the default;
+                         --no-open does not open it, even with --open)
   up                     Start the runner and its dashboard server
+  open                   Open the dashboard in your browser (it must already be running)
   add <repo> "<task>"    Queue a task for a repo; the task text may be given as several words
   goal "<goal>"          Ask autobots to plan a goal across your repos (watch progress in the dashboard)
   tasks [--all]          List tasks; delivered and cancelled tasks are hidden unless --all is given
@@ -53,6 +55,7 @@ Commands:
   retry <id>             Queue a blocked or cancelled task again
   priority <id> <1|2|3>  Set a task's priority: 1 high, 2 normal, 3 low (not for running or finished tasks)
   why <id>               Every attempt at a task and why it ended that way
+  logs <id|latest> [-f]  A task's log lines from the runner's event log; -f, --follow keeps printing new ones (Ctrl+C to stop)
   runs [n]               The latest attempts (default 20)
   repos                  The projects found, their branch and delivery
   spend                  This month's spend against the caps
@@ -200,13 +203,25 @@ async function main() {
       await startUp(await boot(), { open: false });
       break;
     }
+    case 'open': {
+      // Opens the dashboard of a running autobots. Nothing is started here.
+      const { cfg } = await boot();
+      const url = `http://127.0.0.1:${cfg.port}`;
+      openBrowser(url);
+      console.log((await serverUp(cfg.port))
+        ? `Opening the autobots dashboard: ${url}`
+        : `Opening ${url}, but autobots is not running on port ${cfg.port}. Start it with: npm start`);
+      return;
+    }
     case 'start': {
       // The one command a new user runs: setup the first time (in a terminal), then the runner, then the dashboard in the browser.
       const b = await boot();
       const url = `http://127.0.0.1:${b.cfg.port}`;
+      // --open / -o asks for the default, so only --no-open matters; it wins because "npm start" always passes --open.
+      const open = !rest.includes('--no-open');
       if (await serverUp(b.cfg.port)) {
         console.log(`autobots is already running: ${url}`);
-        if (!rest.includes('--no-open')) openBrowser(url);
+        if (open) openBrowser(url);
         return;
       }
       if (!b.cfg.onboarding.done && process.stdin.isTTY && !rest.includes('--no-setup')) {
@@ -217,7 +232,7 @@ async function main() {
         }
         console.log('\nStarting autobots…');
       }
-      await startUp(b, { open: !rest.includes('--no-open') });
+      await startUp(b, { open });
       break;
     }
     case 'add': {
@@ -269,6 +284,47 @@ async function main() {
       if (!id) return usageError('why needs a task id.', 'autobots why <id>');
       console.log(describeWhy((await api('/api/state')) as unknown as CliState, id).join('\n'));
       break;
+    }
+    case 'logs': {
+      const follow = rest.includes('--follow') || rest.includes('-f');
+      const id = rest.find((w, i) => !w.startsWith('-') && rest[i - 1] !== '--home' && rest[i - 1] !== '--port');
+      if (!id) return usageError('logs needs a task id (or "latest").', 'autobots logs <id|latest> [--follow|-f]');
+      const cfg = loadConfig(flag('home'));
+      const tasks = new Store(cfg.home).state.tasks;
+      const task = id === 'latest' ? [...tasks].sort((a, b) => b.updated - a.updated)[0] : tasks.find((t) => t.id === id) ?? tasks.find((t) => t.id.startsWith(id));
+      if (!task) return usageError(id === 'latest' ? 'there are no tasks yet.' : `no task matches "${id}".`);
+      const file = join(cfg.home, 'events.jsonl');
+      const fmt = (line: string) => {
+        try {
+          const a = JSON.parse(line) as { t: number; level: string; msg: string; task?: string };
+          return a.task === task.id ? `${new Date(a.t).toISOString()} ${a.level.padEnd(5)} ${a.msg}` : null;
+        } catch {
+          return null;
+        }
+      };
+      let pos = 0;
+      let partial = '';
+      const drain = () => {
+        if (!existsSync(file)) return;
+        const buf = readFileSync(file);
+        if (buf.length < pos) pos = 0; // file was replaced or truncated
+        partial += buf.subarray(pos).toString('utf8');
+        pos = buf.length;
+        const lines = partial.split('\n');
+        partial = lines.pop() ?? '';
+        for (const l of lines) {
+          const out = l && fmt(l);
+          if (out) console.log(out);
+        }
+      };
+      console.error(`logs for ${task.id} (${task.status}) ${task.title}`);
+      drain();
+      if (!follow) return;
+      await new Promise<void>((resolve) => {
+        setInterval(drain, 500);
+        process.on('SIGINT', () => resolve());
+      });
+      return;
     }
     case 'agents': {
       const found = await localAgents();

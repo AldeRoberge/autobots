@@ -6,7 +6,7 @@ Run commands from the autobots folder with `node src/cli.ts <command>`, or throu
 
 | Command | What it does |
 | --- | --- |
-| `start [--no-setup] [--no-open]` | The one command to run: first-run setup in the terminal if it is not done, then the runner, then the dashboard in your browser. Same as `npm start`. |
+| `start [--no-setup] [-o\|--open] [--no-open]` | The one command to run: first-run setup in the terminal if it is not done, then the runner, then the dashboard in your browser. `--open` states that default explicitly; `--no-open` turns it off, even with `--open`. Same as `npm start`, which passes `--open`. |
 | `up [--home <dir>] [--port <n>]` | Start the runner and the dashboard, with no setup and no browser. Same as `npm run up`; `npm run dev` also restarts on source changes. |
 | `onboard [--check]` | First-run setup in the terminal: find your git projects, choose `roots`, add provider keys. `--check` only prints the checklist. Same as `npm run onboard`. |
 | `doctor` | Check Node, git, gh, every engine and provider, plugins and your project folders, then exit. Exits with 1 when something required is missing. Same as `npm run doctor`. |
@@ -79,6 +79,7 @@ curl -X POST http://127.0.0.1:4790/api/tasks \
 | GET | `/api/events` | The same state as a server-sent event stream, pushed on every change. |
 | GET | `/api/summary` | This computer's summary, as other computers read it. |
 | GET | `/api/tasks/:id/log` | The latest attempt's log (last 30 KB). |
+| GET | `/api/tasks/:id/diff` | The change the task delivered: its branch diffed against the default branch. `{ branch, base, files: [{ path, status: added\|deleted\|modified\|binary, additions, deletions, patch, truncated }], additions, deletions, truncated, reason? }`. `patch` is the hunks only, cut to 40 KB per file and 300 KB in all. No branch (merged and deleted, or never made) gives empty `files` with a `reason`, not an error. |
 | GET | `/api/branches?repo=<name>` | One project's branch graph, branch states and activity. `since=<sig>` answers `{ same: true }` when nothing changed. |
 | GET | `/api/onboarding` | The setup checklist. |
 | GET | `/evidence/<file>.png` | A screenshot. |
@@ -96,6 +97,10 @@ curl -X POST http://127.0.0.1:4790/api/tasks \
 | POST | `/api/tasks/:id/merge` | | Merge a change delivered to a branch or pull request, then deploy it. |
 | POST | `/api/tasks/:id/deploy` | | Deploy a merged task again. |
 | POST | `/api/tasks/:id/done` | `commit`?, `note`? (body or query) | Look now for a fix made outside autobots. `202`. |
+| POST | `/api/tasks/:id/pr-text` | | Draft a pull request title and description from the request and the change, with the model. Answers `{ title, body, provider, reason? }`; `body` ends with `Autobots-Task: <id>`. Nothing is pushed or opened. No branch or no change gives `title` and `body` empty with a `reason`, and asks no model. A model that returns no title gives `502`. |
+| POST | `/api/tasks/:id/open-pr` | `{ title?, body? }` | Push a delivered task's branch and open its pull request with `gh`. Answers `{ url }`; `409` when there is no branch to open one from (or no origin, or no `gh`). |
+| GET | `/api/settings/export` | | The safe part of `config.json`: no tokens, keys or commands. |
+| POST | `/api/settings/import` | `{ settings }` | Merge the safe keys into `config.json`. Answers `{ applied, ignored }`; takes effect after a restart. |
 | POST | `/api/inbox/approve` | `{ "repo"? }` | Queue every inbox task, or one project's. |
 
 ### Runner and projects

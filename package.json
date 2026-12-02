@@ -29,7 +29,7 @@
     "autobots": "src/cli.ts"
   },
   "scripts": {
-    "start": "node src/cli.ts start",
+    "start": "node src/cli.ts start --open",
     "prestart": "node scripts/check-node.mjs",
     "up": "node src/cli.ts up",
     "preup": "node scripts/check-node.mjs",

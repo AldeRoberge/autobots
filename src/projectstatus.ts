@@ -3,8 +3,11 @@
 // the three bulk operations at the bottom, which never force, never rewrite history and never touch a
 // dirty tree they cannot fast-forward.
 
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { gitRaw } from './git.ts';
 import { remoteSlug } from './discover.ts';
+import { midway, syncBranch, updateToDefault } from './projectsync.ts';
 import { run, tail, which } from './util.ts';
 import type { Repo } from './types.ts';
 
@@ -16,6 +19,16 @@ export interface ProjectStatus {
   behind: number;
   /** Files with uncommitted changes (staged, unstaged or untracked). */
   changed: number;
+  /** The project's default branch, and whether the clone is on it. */
+  defaultBranch: string;
+  onDefault: boolean;
+  /** Short commit id of HEAD, what `git describe` says (a tag, else the id), and the version in package.json. */
+  head: string | null;
+  describe: string | null;
+  version: string | null;
+  /** Files with unresolved merge conflicts, and a rebase or merge left half done. */
+  conflicted: number;
+  midway: 'rebase' | 'merge' | null;
   /** Unix ms of the newest commit on HEAD. */
   lastCommitAt: number | null;
   lastCommit: string | null;
@@ -99,16 +112,40 @@ async function githubState(repo: Repo): Promise<ProjectStatus['github']> {
   return g;
 }
 
-export async function projectStatus(repo: Repo): Promise<ProjectStatus> {
-  const s: ProjectStatus = { name: repo.name, branch: null, upstream: null, ahead: 0, behind: 0, changed: 0, lastCommitAt: null, lastCommit: null, github: null };
+/** The version in package.json, if there is one. */
+function pkgVersion(dir: string): string | null {
   try {
-    const [br, up, st, lg] = await Promise.all([
+    const f = join(dir, 'package.json');
+    if (!existsSync(f)) return null;
+    const v = (JSON.parse(readFileSync(f, 'utf8')) as { version?: unknown }).version;
+    return typeof v === 'string' && v ? v.slice(0, 40) : null;
+  } catch {
+    return null;
+  }
+}
+
+export const emptyStatus = (repo: Repo): ProjectStatus => ({ name: repo.name, branch: null, upstream: null, ahead: 0, behind: 0, changed: 0, defaultBranch: repo.defaultBranch, onDefault: false, head: null, describe: null, version: null, conflicted: 0, midway: null, lastCommitAt: null, lastCommit: null, github: null });
+
+export async function projectStatus(repo: Repo): Promise<ProjectStatus> {
+  const s = emptyStatus(repo);
+  try {
+    const [br, up, st, lg, hd, ds, un, mid] = await Promise.all([
       gitRaw(repo.path, ['branch', '--show-current'], 15_000),
       gitRaw(repo.path, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], 15_000),
       gitRaw(repo.path, ['status', '--porcelain'], 30_000),
       gitRaw(repo.path, ['log', '-1', '--format=%ct%x09%s'], 15_000),
+      gitRaw(repo.path, ['rev-parse', '--short', 'HEAD'], 15_000),
+      gitRaw(repo.path, ['describe', '--tags', '--always'], 15_000),
+      gitRaw(repo.path, ['diff', '--name-only', '--diff-filter=U'], 15_000),
+      midway(repo.path),
     ]);
     s.branch = br.stdout.trim() || '(detached)';
+    s.onDefault = s.branch === repo.defaultBranch;
+    if (hd.code === 0) s.head = hd.stdout.trim() || null;
+    if (ds.code === 0) s.describe = ds.stdout.trim() || null;
+    s.version = pkgVersion(repo.path);
+    s.conflicted = un.code === 0 ? un.stdout.split('\n').filter(Boolean).length : 0;
+    s.midway = mid;
     if (up.code === 0) {
       s.upstream = up.stdout.trim();
       const cnt = await gitRaw(repo.path, ['rev-list', '--left-right', '--count', 'HEAD...@{u}'], 15_000);
@@ -129,16 +166,35 @@ export async function projectStatus(repo: Repo): Promise<ProjectStatus> {
   return s;
 }
 
-export type GitOp = 'fetch' | 'pull' | 'push' | 'commit';
+export type GitOp = 'fetch' | 'pull' | 'push' | 'commit' | 'sync' | 'update';
+export const GIT_OPS: GitOp[] = ['fetch', 'pull', 'push', 'commit', 'sync', 'update'];
 export interface OpResult {
   name: string;
   ok: boolean;
   /** What happened, or why nothing did. */
   detail: string;
+  /** Files that conflicted when local work could not be put on top of the remote's. */
+  conflicts?: string[];
+  /** Set when local commits were saved on a branch so a task can reapply them on top of the remote's. */
+  saved?: { branch: string; base: string; commits: number };
+  /** Set when uncommitted changes were put in a stash to make room. */
+  stashed?: string;
 }
 
 /** Tells the caller what a running operation is doing: a short step, and how far through the step it is (0 to 1). */
 export type Report = (step: string, pct?: number | null) => void;
+
+export interface OpOptions {
+  message?: string;
+  /** update: what to do with uncommitted changes. 'stash' saves them in a stash (never lost); 'skip' leaves the project alone. */
+  dirty?: 'stash' | 'skip';
+  /** update and sync: when local commits conflict with the remote's, save them on a branch and make the branch match the remote, so a task can reapply them. */
+  fix?: boolean;
+  /** update: when on another branch, first save its work, push it, merge it into the default branch and push that, then stay on the default branch. */
+  merge?: boolean;
+  /** Called with a short sentence each time the operation moves on to its next step, for the progress view. */
+  step?: Report;
+}
 
 /** git writes "Receiving objects:  45% (45/100)" with carriage returns while it works. Read the newest of them. */
 function gitProgress(report: Report, prefix: string) {
@@ -149,8 +205,18 @@ function gitProgress(report: Report, prefix: string) {
   };
 }
 
-/** Run one operation in one clone. Fast-forward only, no force. A refusal is a result, not an error. */
-export async function projectOp(repo: Repo, op: GitOp, message = '', report: Report = () => {}): Promise<OpResult> {
+/**
+ * Run one operation in one clone. Never forces. A refusal is a result, not an error.
+ * `opts` is the commit message, or the options for sync and update; `report` (or `opts.step`) hears each step.
+ */
+export async function projectOp(repo: Repo, op: GitOp, opts: OpOptions | string = {}, report0?: Report): Promise<OpResult> {
+  const given: OpOptions = typeof opts === 'string' ? { message: opts } : opts;
+  const message = given.message ?? '';
+  const report: Report = (text, pct) => {
+    given.step?.(text, pct);
+    report0?.(text, pct);
+  };
+  const o: OpOptions = { ...given, step: report };
   const res = (ok: boolean, detail: string): OpResult => ({ name: repo.name, ok, detail });
   if (op === 'commit') {
     report('Looking for changes');
@@ -171,6 +237,8 @@ export async function projectOp(repo: Repo, op: GitOp, message = '', report: Rep
     const r = await gitRaw(repo.path, ['fetch', '--all', '--prune', '--progress'], 120_000, undefined, gitProgress(report, ''));
     return r.code === 0 ? res(true, 'fetched') : res(false, tail(r.out.trim(), 300));
   }
+  if (op === 'update') return updateToDefault(repo, o);
+  if (op === 'sync') return syncBranch(repo, o);
   report('Checking the branch');
   const cur = (await gitRaw(repo.path, ['branch', '--show-current'], 15_000)).stdout.trim();
   if (!cur) return res(false, 'detached HEAD');
@@ -192,7 +260,7 @@ export async function projectOp(repo: Repo, op: GitOp, message = '', report: Rep
 }
 
 // ───────── bulk jobs: what each project is doing right now ─────────
-// A bulk fetch, pull, push or commit runs in the background. The table polls the job to show, per project,
+// A bulk fetch, pull, push, commit, sync or update runs in the background. The table polls the job to show, per project,
 // the step it is on, how far through it is and roughly how long is left. Only one job runs at a time.
 
 export type JobState = 'queued' | 'running' | 'done' | 'failed';
@@ -206,6 +274,8 @@ export interface JobRow {
   startedAt: number | null;
   endedAt: number | null;
   ok?: boolean;
+  /** The steps it finished before the current one, newest last (a few at most). */
+  trail?: string[];
   /** Milliseconds left, from git's own progress or from how long this project took before. null = no idea yet. */
   etaMs?: number | null;
 }
@@ -266,9 +336,20 @@ export function gitJobView(): GitJob | null {
 
 export const gitJobBusy = () => !!job && !job.endedAt;
 
+export interface JobOptions {
+  /** update: what to do with uncommitted changes (default: put them in a stash). */
+  dirty?: 'stash' | 'skip';
+  /** update and sync: save conflicting local commits on a branch so a task can reapply them. */
+  fix?: boolean;
+  /** update: land a project's other branch on its default branch first. */
+  merge?: boolean;
+  /** Hears each project's result as it finishes, before the row says so (to queue a follow-up task, say). May change `detail`. */
+  onResult?: (repo: Repo, out: OpResult) => void;
+}
+
 /** Start a bulk operation and return at once. Throws when one is already running.
  *  For a commit, `message` is one message for every project, or a map from project name to its own message. */
-export function startGitJob(repos: Repo[], op: GitOp, message: string | Record<string, string> = ''): GitJob {
+export function startGitJob(repos: Repo[], op: GitOp, message: string | Record<string, string> = '', opts: JobOptions = {}): GitJob {
   if (gitJobBusy()) throw new Error('a bulk operation is already running');
   const mine: GitJob = { id: `g${++seq}`, op, startedAt: Date.now(), endedAt: null, parallel: Math.min(PARALLEL, repos.length), rows: repos.map((r) => ({ name: r.name, state: 'queued', step: 'Waiting for a free slot', pct: null, startedAt: null, endedAt: null })) };
   job = mine;
@@ -283,12 +364,20 @@ export function startGitJob(repos: Repo[], op: GitOp, message: string | Record<s
       row.startedAt = Date.now();
       let out: OpResult;
       try {
-        out = await projectOp(repo, op, typeof message === 'string' ? message : message[repo.name] ?? '', (step, pct) => {
+        const msg = typeof message === 'string' ? message : message[repo.name] ?? '';
+        out = await projectOp(repo, op, { message: msg, dirty: opts.dirty, fix: opts.fix, merge: opts.merge }, (step, pct) => {
+          // A new step (not just a new percentage of the same one): keep the one it leaves in the trail.
+          if (pct == null && row.step !== step && row.step !== 'Starting') row.trail = [...(row.trail ?? []), row.step].slice(-4);
           row.step = step;
           row.pct = pct ?? null;
         });
       } catch (e) {
         out = { name: repo.name, ok: false, detail: (e as Error).message };
+      }
+      try {
+        opts.onResult?.(repo, out);
+      } catch {
+        /* a follow-up that fails must not lose the result */
       }
       row.endedAt = Date.now();
       row.state = out.ok ? 'done' : 'failed';
@@ -303,6 +392,72 @@ export function startGitJob(repos: Repo[], op: GitOp, message: string | Record<s
   };
   void Promise.all(Array.from({ length: mine.parallel }, work)).finally(() => (mine.endedAt = Date.now()));
   return gitJobView()!;
+}
+
+// ───────── status cache: read every project a few at a time, keep the answer, serve it while it is read again ─────────
+
+export interface StatusRead {
+  /** When the answer was read (0 before the first read finished). */
+  at: number;
+  /** A new read is under way; ask again shortly for newer numbers. */
+  refreshing: boolean;
+  repos: ProjectStatus[];
+}
+
+/** Keeps the Projects table instant: answers from the last read, and reads git again behind it. */
+export class StatusCache {
+  private readonly repos: () => Repo[];
+  private readonly ttl: number;
+  private last: { at: number; repos: ProjectStatus[] } | null = null;
+  private job: Promise<void> | null = null;
+  private asked = 0;
+  private warm: NodeJS.Timeout | undefined;
+  private timer: NodeJS.Timeout | undefined;
+
+  constructor(repos: () => Repo[], ttl = 20_000) {
+    this.repos = repos;
+    this.ttl = ttl;
+  }
+
+  /** Warm it shortly after start so the first visit to Projects is instant, then keep it fresh while someone looks. */
+  start(warmMs = 8000) {
+    this.warm = setTimeout(() => void this.refresh(), warmMs);
+    this.timer = setInterval(() => (Date.now() - this.asked < 300_000 ? void this.refresh() : 0), 60_000);
+    this.warm.unref?.();
+    this.timer.unref?.();
+  }
+
+  stop() {
+    clearTimeout(this.warm);
+    clearInterval(this.timer);
+  }
+
+  /** Read every project again, six at a time. A read already running is joined. */
+  refresh(): Promise<void> {
+    this.job ??= (async () => {
+      const repos = [...this.repos()];
+      const out: ProjectStatus[] = new Array(repos.length);
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(6, repos.length) }, async () => {
+        while (next < repos.length) {
+          const i = next++;
+          out[i] = await projectStatus(repos[i]!).catch((e) => ({ ...emptyStatus(repos[i]!), error: String((e as Error).message) }));
+        }
+      }));
+      this.last = { at: Date.now(), repos: out };
+    })().finally(() => void (this.job = null));
+    return this.job;
+  }
+
+  /** The cached answer, read again behind it when older than the TTL. `fresh` waits for a new read (after an action, or Refresh). */
+  async read(fresh = false): Promise<StatusRead> {
+    this.asked = Date.now();
+    if (fresh) await this.refresh();
+    else if (!this.last || Date.now() - this.last.at > this.ttl) void this.refresh();
+    const c = this.last ?? { at: 0, repos: [] };
+    const names = new Set(this.repos().map((x) => x.name));
+    return { at: c.at, refreshing: !!this.job, repos: c.repos.filter((x) => names.has(x.name)) };
+  }
 }
 
 export interface ProjectDetail {

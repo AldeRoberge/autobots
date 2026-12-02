@@ -21,7 +21,8 @@ export interface Routed {
 const norm = (s: string): string => s.toLowerCase().replace(/[-_.\s]+/g, ' ').trim();
 const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-const ALL = /\b(?:all|every|each)\b(?:\s+\w+){0,2}?\s+(?:projects?|repos?|repositories)\b/i;
+// "all projects", "every repo", "no project fails CI", "any of my repos", "across projects": a quantifier over projects means all of them.
+const ALL = /\b(?:all|every|each|no|any|across)\b(?:\s+\w+){0,2}?\s+(?:projects?|repos?|repositories)\b/i;
 // "in Hexalt", "for the hexalt project", "on repo hexalt": the name is being used as a place, not a coincidence.
 // "in the app" is only a place when the name is long enough not to be an ordinary word.
 const PLACE_BEFORE = /(?:^|[\s(])(?:in|for|on|inside|within|at)\s+(?:(?:project|repo|repository)\s+)?$/;

@@ -44,6 +44,15 @@ export interface PeerInfo {
 /** The only requests one computer forwards to another: task actions, the inbox, pause/resume and new tasks. */
 export const FORWARDABLE: RegExp[] = [/^\/api\/tasks\/[\w.-]+\/(approve|cancel|retry|merge|priority)$/, /^\/api\/inbox\/approve$/, /^\/api\/runner$/, /^\/api\/tasks$/];
 export const forwardable = (path: string) => FORWARDABLE.some((re) => re.test(path));
+/** What the Projects table may read or do on another computer: its status, a project's details, its bulk job and starting one. */
+export const REPO_FORWARDABLE: { method: 'GET' | 'POST'; path: string }[] = [
+  { method: 'GET', path: '/api/repos/status' },
+  { method: 'GET', path: '/api/repos/detail' },
+  { method: 'GET', path: '/api/repos/git/job' },
+  { method: 'POST', path: '/api/repos/git' },
+  { method: 'POST', path: '/api/repos/commit-messages' },
+];
+export const repoForwardable = (path: string, method: 'GET' | 'POST') => REPO_FORWARDABLE.some((x) => x.path === path && x.method === method);
 
 const LOOPBACK = ['127.0.0.1', 'localhost', '[::1]', '::1'];
 
@@ -162,6 +171,35 @@ export class Peers {
     if (!res.ok) throw new HttpError(res.status, json.error?.code ?? 'peer_error', json.error?.message ?? `${name} answered HTTP ${res.status}`);
     void this.poll();
     return { status: res.status, body: json };
+  }
+
+  /**
+   * Ask another computer's autobots for its Projects data or to run a bulk git action, so one dashboard can drive them all.
+   * Only the paths in REPO_FORWARDABLE. GET when there is no body. Answers come back as they are; a missing route
+   * (an older autobots) and a token mismatch are reported as such.
+   */
+  async forward(name: string, path: string, body?: Record<string, unknown>): Promise<unknown> {
+    if (!repoForwardable(path.split('?')[0]!, body ? 'POST' : 'GET')) throw new HttpError(400, 'not_forwardable', `${path} is not something a linked computer can be asked to do`);
+    const p = this.peerCfg.find((x) => x.name === name);
+    const info = this.peers.get(name);
+    if (!p || !info) throw new HttpError(404, 'no_such_peer', `no computer called "${name}"`);
+    const t = p.token || this.cfg.token;
+    let res: Response;
+    try {
+      res = await fetch(info.url + path, {
+        method: body ? 'POST' : 'GET',
+        headers: { ...(t ? { authorization: `Bearer ${t}` } : {}), 'x-autobots': '1', ...(body ? { 'content-type': 'application/json' } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(body ? 600_000 : 120_000),
+      });
+    } catch (e) {
+      throw new HttpError(502, 'peer_unreachable', `couldn't reach ${name}: ${oneLine(String((e as Error).cause ?? (e as Error).message), 80)}`);
+    }
+    const j = (await res.json().catch(() => ({}))) as { error?: { code?: string; message?: string } };
+    if (res.status === 401) throw new HttpError(502, 'peer_token', `${name} uses a different token`);
+    if (res.status === 404 && (!j.error || j.error.code === 'not_found')) throw new HttpError(502, 'peer_outdated', `${name} does not know ${path.split('?')[0]} yet (update autobots on that computer)`);
+    if (!res.ok) throw new HttpError(res.status, j.error?.code ?? 'peer_error', `${name}: ${j.error?.message || `HTTP ${res.status}`}${res.status === 400 && /op must be/.test(j.error?.message ?? '') ? ' (update autobots on that computer)' : ''}`);
+    return j;
   }
 
   private save() {

@@ -1,15 +1,51 @@
 import { branchesView } from '../branches.ts';
 import { draftCommitMessage, draftCommitMessages } from '../commitmsg.ts';
-import { HttpError, json, type Route } from '../http.ts';
+import { HttpError, json, type Call, type Route } from '../http.ts';
 import { REFRESH_GAP_MS } from '../projects.ts';
-import { gitJobBusy, gitJobView, moveOrigin, projectDetail, projectOp, projectStatus, startGitJob, type GitOp } from '../projectstatus.ts';
+import { GIT_OPS, gitJobBusy, gitJobView, moveOrigin, projectDetail, projectOp, startGitJob, type GitOp, type OpResult } from '../projectstatus.ts';
 import type { ProjectSwitch, Repo } from '../types.ts';
 import { PROJECT_SWITCHES, now, oneLine } from '../util.ts';
 import type { ServerCtx } from './context.ts';
 
 // Projects: their details, branches, bulk git operations, commit drafts, switches and GitHub facts.
+// The status, details, bulk job and bulk actions can also be asked of another computer (`?computer=` or a `computer`
+// field), so one dashboard drives the projects on every computer.
 export function repoRoutes(s: ServerCtx): Route[] {
-  const { r, store, push } = s;
+  const { r, store, push, peers, status } = s;
+  /** Runs the request on the named computer instead, when there is one; otherwise here. */
+  const remote = (here: (c: Call) => unknown) => async (c: Call) => {
+    const { res, url, path, body } = c;
+    if (c.req.method === 'POST') {
+      if (typeof body.computer === 'string' && body.computer) {
+        const { computer, ...rest } = body;
+        return json(res, 200, await peers.forward(computer, path, rest));
+      }
+    } else {
+      const computer = url.searchParams.get('computer');
+      if (computer) {
+        const q = new URLSearchParams(url.searchParams);
+        q.delete('computer');
+        return json(res, 200, await peers.forward(computer, `${path}${q.size ? '?' + q : ''}`));
+      }
+    }
+    return here(c);
+  };
+  /** Local commits that conflicted were saved on a branch: queue a task that puts them back on top of the remote's code. */
+  const reapply = (repo: Repo, out: OpResult) => {
+    if (!out.saved) return;
+    const { branch, base, commits } = out.saved;
+    const files = out.conflicts?.length ? ` The conflicts were in: ${out.conflicts.join(', ')}.` : '';
+    const t = r.add({
+      repo: repo.name,
+      key: `reapply:${repo.name}:${branch}`,
+      priority: 2,
+      prompt: `Land local work that conflicted with ${base}.
+
+The ${commits} commit${commits === 1 ? '' : 's'} on the local branch "${branch}" are not on ${base} and could not be put on it without conflicts.${files} Look at them with read-only git (git log ${base}..${branch}, git diff ${base}...${branch}) and make the same changes on top of the current code, resolving each conflict so both sides' intent is kept. Do not delete or weaken tests. If a change is already present or no longer applies, leave it out and say so in your report.`,
+    });
+    if (t) out.detail += ` Task queued to reapply them (${t.id}).`;
+    push();
+  };
   const repoNamed = (name: string): Repo => {
     const repo = r.repos.find((x) => x.name === name);
     if (!repo) throw new HttpError(404, 'no_project', `no project named "${name}"`);
@@ -22,7 +58,7 @@ export function repoRoutes(s: ServerCtx): Route[] {
     return { names, picked: names.map(repoNamed) };
   };
   return [
-    { method: 'GET', path: '/api/repos/detail', handle: async ({ res, url }) => json(res, 200, await projectDetail(repoNamed(url.searchParams.get('name') ?? ''))) },
+    { method: 'GET', path: '/api/repos/detail', handle: remote(async ({ res, url }) => json(res, 200, await projectDetail(repoNamed(url.searchParams.get('name') ?? '')))) },
     {
       method: 'GET',
       path: '/api/branches',
@@ -33,14 +69,12 @@ export function repoRoutes(s: ServerCtx): Route[] {
         json(res, 200, url.searchParams.get('since') === v.sig ? { sig: v.sig, same: true } : v);
       },
     },
-    { method: 'GET', path: '/api/repos/git/job', handle: ({ res }) => json(res, 200, { job: gitJobView(), now: now() }) },
+    { method: 'GET', path: '/api/repos/git/job', handle: remote(({ res }) => json(res, 200, { job: gitJobView(), now: now() })) },
     {
       method: 'GET',
       path: '/api/repos/status',
-      handle: async ({ res }) => {
-        const list = await Promise.all(r.repos.map((x) => projectStatus(x)));
-        json(res, 200, { at: now(), repos: list });
-      },
+      // Answers from the cache at once and reads git again behind it; ?fresh=1 waits for a new read (after an action, or Refresh).
+      handle: remote(async ({ res, url }) => json(res, 200, await status.read(url.searchParams.get('fresh') === '1'))),
     },
     {
       method: 'POST',
@@ -56,9 +90,9 @@ export function repoRoutes(s: ServerCtx): Route[] {
     {
       method: 'POST',
       path: '/api/repos/git',
-      handle: ({ res, body: b }) => {
+      handle: remote(({ res, body: b }) => {
         const op = String(b.op ?? '') as GitOp;
-        if (!['fetch', 'pull', 'push', 'commit'].includes(op)) throw new HttpError(400, 'bad_op', 'op must be fetch, pull, push or commit');
+        if (!GIT_OPS.includes(op)) throw new HttpError(400, 'bad_op', `op must be one of ${GIT_OPS.join(', ')}`);
         const names = Array.isArray(b.repos) ? b.repos.map(String) : [];
         // One message for every project, or `messages`: each project's own (a project with none is committed only if it has nothing to commit).
         const each = b.messages && typeof b.messages === 'object' && !Array.isArray(b.messages) ? (b.messages as Record<string, unknown>) : null;
@@ -66,9 +100,12 @@ export function repoRoutes(s: ServerCtx): Route[] {
         if (op === 'commit' && !(typeof message === 'string' ? message : Object.values(message).join('')).trim()) throw new HttpError(400, 'bad_message', 'a commit message is required');
         const { picked } = pickRepos(b);
         if (gitJobBusy()) throw new HttpError(409, 'busy', 'a bulk operation is already running, wait for it to finish');
+        // update and sync: stash uncommitted changes (or skip the project), save conflicting local commits on a branch
+        // and queue a task to reapply them (fix), and land another branch on the default branch first (merge).
+        const opts = { dirty: b.dirty === 'skip' ? ('skip' as const) : ('stash' as const), fix: b.fix === true, merge: b.merge === true, onResult: reapply };
         // Runs in the background: the table polls /api/repos/git/job to show each project's step, progress and time left.
-        json(res, 202, { op, job: startGitJob(picked, op, message) });
-      },
+        json(res, 202, { op, job: startGitJob(picked, op, message, opts) });
+      }),
     },
     {
       method: 'POST',
@@ -86,7 +123,7 @@ export function repoRoutes(s: ServerCtx): Route[] {
     {
       method: 'POST',
       path: '/api/repos/commit-messages',
-      handle: async ({ res, body: b }) => {
+      handle: remote(async ({ res, body: b }) => {
         // One draft per project for the Commit dialog, each from that project's own changes. Nothing is staged or committed.
         const { picked } = pickRepos(b);
         try {
@@ -94,7 +131,7 @@ export function repoRoutes(s: ServerCtx): Route[] {
         } catch (e) {
           throw new HttpError(502, 'draft_failed', `could not write the messages: ${oneLine(String((e as Error).message), 200)}`);
         }
-      },
+      }),
     },
     {
       method: 'POST',

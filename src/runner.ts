@@ -7,7 +7,7 @@ import { scanCi } from './ci.ts';
 import { CodeIndex } from './codeindex.ts';
 import type { Config } from './config.ts';
 import { discoverRepos, readTaskFiles } from './discover.ts';
-import { buildEngines, type Engine } from './engines.ts';
+import { buildEngines, ensureClaude, type Engine } from './engines.ts';
 import { installable } from './installer.ts';
 import { gitRaw } from './git.ts';
 import { startDeploy } from './deploy.ts';
@@ -208,6 +208,7 @@ export class Runner {
       this.log.add('info', `runner started on ${this.cfg.name}: ${this.repos.length} repos`);
       this.loopOp ??= this.ops.start({ kind: 'runner', title: 'Runner loop', step: 'starting', detail: `checks for work every ${Math.round(this.cfg.pollMs / 1000)}s`, root: true });
       void this.registry.probe();
+      void ensureClaude((m) => this.log.add('info', m)).catch(() => {});
       this.startIndex();
       setInterval(() => void this.registry.probe(), 5 * MIN).unref();
       this.accounts?.start();
@@ -788,6 +789,14 @@ export class Runner {
       n,
       evidence: (f) => this.set(task, (x) => void (x.evidence = [...(x.evidence ?? []), f])),
       lock: this.lock(repo.name),
+      usage: (u) => this.set(task, (x) => {
+        const a = x.attempts.at(-1);
+        if (!a) return;
+        const all = (a.tokens ??= []);
+        const row = all.find((r) => r.model === u.model);
+        if (row) (row.in += u.in), (row.out += u.out);
+        else all.push({ ...u });
+      }),
     })
       .catch((e): AttemptResult => ({ outcome: 'engine-error', reason: 'runner error', detail: String(e?.message ?? e) }))
       .then((r) => {

@@ -13,8 +13,9 @@ import { proofFor } from '../src/lan.ts';
 import { startServer } from '../src/server.ts';
 import { Log, Store } from '../src/store.ts';
 
-// Keep the developer's own token out of the fixtures.
+// Keep the developer's own token and provider keys out of the fixtures.
 delete process.env.AUTOBOTS_TOKEN;
+for (const v of builtin.flatMap((b) => b.vars)) delete process.env[v];
 
 type Json = any;
 type Over = Parameters<typeof loadConfig>[1];
@@ -162,6 +163,30 @@ describe('autobots server', () => {
     await teardown(h);
   });
 
+  it('returns the complete prompt and every attempt log when full output is requested', async () => {
+    const prompt = 'Detail modal request '.repeat(150);
+    const task = h.runner.add({ repo: 'demo', prompt })!;
+    h.runner.store.mutate(() => {
+      task.attempts = [
+        { n: 1, engine: 'test', startedAt: 1, endedAt: 2, outcome: 'engine-error' },
+        { n: 2, engine: 'test', startedAt: 3 },
+      ];
+    });
+    const runs = join(h.cfg.home, 'runs');
+    mkdirSync(runs, { recursive: true });
+    const latest = 'First line\n' + 'a'.repeat(30_000);
+    writeFileSync(join(runs, `${task.id}-1.log`), 'First attempt');
+    writeFileSync(join(runs, `${task.id}-2.log`), latest);
+    const path = `${h.url}/api/tasks/${task.id}/log`;
+    const full = await fetch(path + '?full=1');
+    assert.equal(full.status, 200);
+    const detail = (await full.json()) as Json;
+    assert.equal(detail.task.prompt, task.prompt);
+    assert.equal(detail.task.repo, 'demo');
+    assert.deepEqual(detail.logs, [{ attempt: 1, text: 'First attempt' }, { attempt: 2, text: latest }]);
+    assert.deepEqual(await (await fetch(path)).json(), { attempt: 2, text: latest.slice(-30_000) });
+  });
+
   describe('provider model picker', () => {
     it('saves a chosen model, reports it in state, and clears it again', async () => {
       const set = await post(h.url, '/api/providers/groq/model', { model: 'my-model' });
@@ -186,13 +211,17 @@ describe('autobots server', () => {
 
   describe('project status table', () => {
     it('reports branch and local state for each project', async () => {
-      const r = await fetch(h.url + '/api/repos/status');
+      const r = await fetch(h.url + '/api/repos/status?fresh=1');
       assert.equal(r.status, 200);
       const s = (await r.json()) as Json;
       const demo = s.repos.find((x: Json) => x.name === 'demo');
       assert.ok(demo, 'demo is listed');
       assert.equal(typeof demo.branch, 'string');
       assert.equal(typeof demo.changed, 'number');
+      // After that, the same answer comes from the cache without waiting.
+      const c = (await (await fetch(h.url + '/api/repos/status')).json()) as Json;
+      assert.equal(c.at, s.at);
+      assert.ok(c.repos.some((x: Json) => x.name === 'demo'));
     });
 
     it('refuses a bad operation, an empty list and an unknown project', async () => {
@@ -206,6 +235,21 @@ describe('autobots server', () => {
       const d = (await (await fetch(h.url + '/api/repos/detail?name=demo')).json()) as Json;
       assert.ok(Array.isArray(d.files) && Array.isArray(d.recent));
       assert.equal((await fetch(h.url + '/api/repos/detail?name=nope')).status, 404);
+    });
+
+    it('runs an update in the background and reports it in the job', async () => {
+      const r = await post(h.url, '/api/repos/git', { op: 'update', repos: ['demo'], fix: true, merge: true });
+      assert.equal(r.status, 202);
+      let job: Json = null;
+      for (let i = 0; i < 100 && !job?.endedAt; i++) {
+        await new Promise((ok) => setTimeout(ok, 50));
+        job = ((await (await fetch(h.url + '/api/repos/git/job')).json()) as Json).job;
+      }
+      assert.equal(job.op, 'update', JSON.stringify(job));
+      assert.equal(typeof job.endedAt, 'number');
+      assert.equal(job.rows[0].name, 'demo');
+      assert.equal(job.rows[0].state, 'failed');
+      assert.equal(job.rows[0].step, 'no remote');
     });
 
     it('says why a project without a remote cannot pull', async () => {
@@ -596,6 +640,25 @@ describe('steering a linked computer', () => {
       assert.equal((await post(a.url, '/api/peers/act', { name: 'nope', path: '/api/runner', body: { paused: true } })).status, 404);
       // Errors from the other computer come back as they are.
       assert.equal((await post(a.url, '/api/peers/act', { name: 'b', path: '/api/tasks/zzzz/cancel' })).status, 404);
+    } finally {
+      await teardown(a);
+      await teardown(b);
+    }
+  });
+});
+
+describe('projects on a linked computer', () => {
+  it('reads its project status and details, and refuses an unknown computer', async () => {
+    const b = await harness({ token: 'secret-token', name: 'bee' });
+    const a = await harness({ name: 'ay', peers: [{ name: 'b', url: `http://127.0.0.1:${b.port}`, token: 'secret-token' }] });
+    try {
+      const repo: string = b.runner.repos[0]!.name;
+      const st = (await (await fetch(`${a.url}/api/repos/status?fresh=1&computer=b`)).json()) as Json;
+      assert.ok(st.repos.some((x: Json) => x.name === repo), JSON.stringify(st));
+      const d = (await (await fetch(`${a.url}/api/repos/detail?name=${encodeURIComponent(repo)}&computer=b`)).json()) as Json;
+      assert.ok(Array.isArray(d.files));
+      assert.equal((await fetch(`${a.url}/api/repos/status?computer=nope`)).status, 404);
+      assert.equal((await post(a.url, '/api/repos/git', { op: 'fetch', repos: [repo], computer: 'nope' })).status, 404);
     } finally {
       await teardown(a);
       await teardown(b);

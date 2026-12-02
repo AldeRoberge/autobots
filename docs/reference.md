@@ -113,6 +113,29 @@ A goal is one request for all repos. `POST /api/goals` (or `node src/cli.ts goal
 
 The dashboard's IDE tab is the chat box: pick a project, start a chat, and browse its code beside it. The same API is open to scripts (see [Chat API](chat-api.md)).
 
+## Keeping every clone up to date
+
+The **Status** table on the **Projects** tab shows, for each project, its branch (with a "not main" flag when it is somewhere else), what is waiting to push or pull, uncommitted changes, the **version** it is running (the `package.json` version and the short commit id; hover for `git describe`), pull requests and CI. A rebase or merge left half done shows as "stuck".
+
+When more than one computer is set up (see [Multiple computers](#multiple-computers)), a row of buttons above the table switches it to another computer: the status, details and every button then run on that computer, through its own autobots, using the shared token. A computer that is offline is greyed out.
+
+Tick projects (or use **Update all** for every project shown) and use:
+
+| button | `op` | what it does |
+| --- | --- | --- |
+| Fetch | `fetch` | ask the remotes for news |
+| Pull | `pull` | fast-forward only |
+| Commit | `commit` | stage everything and commit with the message you type |
+| Push | `push` | push unpushed commits, never forced |
+| Sync | `sync` | fetch, bring the current branch level with its remote (fast-forward, or rebase when both moved), then push |
+| Update to main / Update all | `update` | fetch, get onto the default branch and level with `origin`; with **merge branches** ticked (the default), a project on another branch lands its work first (below) |
+
+**Progress.** While a bulk action runs, a panel above the table shows each project's current step ("Fetching from origin", "Committing the work on feature", "Merging feature into main", "Pushing main"…), the steps already done, what happened to each project, a progress bar, elapsed time and an estimate of the time left. It stays after the action finishes, with a Close button, so you can read what happened to every project. The browser sends a `jobId` with `POST /api/repos/git` and polls `GET /api/repos/git/progress?id=<jobId>` (add `&computer=<name>` for another computer).
+
+**Merge branches.** A project that is on another branch is not just switched: its uncommitted work is committed on that branch (refused if a file looks like a secret: `.env`, keys, tokens), the branch is pushed (never forced), merged into the default branch with a merge commit, the default branch is pushed, and the project stays on it. This pushes to the default branch without running the project's checks, because you asked for it with the tick box; untick it to only switch. If the default branch refuses the push (protected), the local merge is undone, the branch stays on the remote, and a pull request is opened on GitHub projects with `gh`. If the branch conflicts with the default branch, the merge is aborted, the project ends on the unchanged default branch, and with **fix conflicts** a task is queued to do the merge. A project with nothing to land is simply switched. `POST /api/repos/git` takes `merge: true`.
+
+**Update** never throws work away. Uncommitted changes (new files included) are saved in a git stash named `autobots update <time>`; on the default branch they are put back afterwards, and when the project was on another branch they stay in the stash (`git stash pop`). Commits on the branch you leave stay on it. Local commits on the default branch are rebased on top of the remote's. If they conflict, the rebase is aborted and nothing changes, unless **fix conflicts** is ticked (the default): then the commits are saved on a branch `autobots/saved-<branch>-<time>`, the branch is made to match the remote, and a task (key `reapply:<project>:<branch>`) is queued to make the same changes on top of the current code, so it is checked and delivered like any other task. A clone with an unresolved merge or a half-done rebase is skipped with a reason. `POST /api/repos/git` takes `{ op, repos, message?, dirty?: "stash" | "skip", fix?: boolean, computer? }`; `GET /api/repos/status?computer=<name>` reads another computer.
+
 ## Projects table
 
 The **Projects** tab is a table with one row per project: its status, last deployment, CI with the latest error, open pull requests, version and last push, next to its switches and its place in the priority order. On narrow screens and phones each row becomes a card with a label on every value.
@@ -198,7 +221,7 @@ The notice after a veto has **Undo**. Vetoed ideas are listed, however old, in t
 
 Providers are OpenAI-compatible chat endpoints. The registry tries usable providers in priority order (lower runs first), and fails over on any error. A provider that fails is held for a time chosen by its error kind. `lmlink` at priority 8 is a linked computer's model through Bionic and LM Link, `bionic` at priority 10 is the local model; hosted free tiers follow.
 
-Built-in providers: `lmlink` (see below), `bionic` (keyless, `http://localhost:1235/v1` by default; override with the `BIONIC_BASE_URL` env var or `vars.BIONIC_BASE_URL` for `bionic` in `data/keys.json`; it uses whichever model the local server has loaded, or the one you name with `BIONIC_MODEL`), `groq`, `cerebras`, `nvidia`, `gemini`, `mistral`, `zai`, `openrouter`, `cloudflare`, `deepseek`, `sambanova`, `vercel`, `llm7`.
+Built-in providers: `lmlink` (see below), `bionic` (keyless, `http://localhost:1235/v1` by default; override with the `BIONIC_BASE_URL` env var or `vars.BIONIC_BASE_URL` for `bionic` in `data/keys.json`; it uses whichever model the local server has loaded, or the one you name with `BIONIC_MODEL`), `groq`, `cerebras`, `nvidia`, `gemini`, `mistral`, `zai`, `openrouter`, `cloudflare`, `deepseek`, `sambanova`, `vercel`, `ollama` (keyless, `http://localhost:11434/v1`; `OLLAMA_BASE_URL`, `OLLAMA_MODEL`), `ollamacloud`, `modelscope`, `siliconflow`, `requesty`, `meganova`, `pollinations`, `llm7`.
 
 ### LM Link
 
@@ -521,6 +544,7 @@ Replace the path with your own. If `node` is not on the PATH for scheduled tasks
 - **Usage history.** Every account poll is sampled into `data/history.json` (14 days). Trends and "full around" times are estimates (`autobots usage`).
 - **Desktop notifications** when an account window crosses 90%, reaches 100% or resets: a toast on Windows, Notification Center on macOS, `notify-send` on Linux. `NOTIFY=off` turns them off.
 - **LM Studio** is a provider (`lmstudio`, `http://localhost:1234/v1`; `LMSTUDIO_BASE_URL`, `LMSTUDIO_MODEL`).
+- **Ollama** is a provider too (`ollama`, `http://localhost:11434/v1`; `OLLAMA_BASE_URL`, `OLLAMA_MODEL`).
 - **Other agents** running on this computer: `autobots agents`.
 - **Read-only commands** against the running server: `why <id>`, `runs [n]`, `repos`, `spend`, `usage`, `ai`.
 - **Start at logon:** `powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1` (`-Remove` undoes it).

@@ -25,8 +25,12 @@ export interface RunCtx {
   /** A model for engines that take one (claude, codex); others ignore it. */
   model?: string;
   timeoutMs: number;
+  /** A chat turn, not a task: answer the person; edits are optional and no change is not a failure. */
+  chat?: boolean;
   signal: AbortSignal;
   onData: (s: string) => void;
+  /** Tokens one model call used, for engines that know (the built-in agent). */
+  onUsage?: (u: { model: string; in: number; out: number }) => void;
 }
 export interface Engine {
   name: string;
@@ -130,6 +134,42 @@ export function codexArgs(cfg: Config, model?: string): string[] {
   return out;
 }
 
+/** Progress of the one automatic Claude Code install per process: undefined until tried. */
+let claudeInstall: { state: 'installing' } | { state: 'failed'; why: string } | { state: 'done' } | undefined;
+
+/** Put `dir` on this process's PATH (a global install lands in a folder the running process may not have on it). */
+function addToPath(dir: string) {
+  const parts = (process.env.PATH ?? '').split(delimiter);
+  if (dir && !parts.some((p) => p.toLowerCase() === dir.toLowerCase())) process.env.PATH = [dir, ...parts].join(delimiter);
+}
+
+/**
+ * Install Claude Code (`npm install -g @anthropic-ai/claude-code`) when `claude` is not on PATH, then make it findable
+ * without a restart. Tried once per process: a failure is reported in the Engines list instead of retried in a loop.
+ */
+export async function ensureClaude(log: (msg: string) => void = () => {}): Promise<void> {
+  if (which('claude') || claudeInstall) return;
+  const npm = which('npm');
+  if (!npm) {
+    claudeInstall = { state: 'failed', why: 'npm is not on PATH, so Claude Code cannot be installed automatically' };
+    return;
+  }
+  claudeInstall = { state: 'installing' };
+  log('installing Claude Code (npm install -g @anthropic-ai/claude-code)');
+  const r = await run(npm, ['install', '-g', '@anthropic-ai/claude-code'], { timeoutMs: 10 * 60_000 });
+  // The global bin folder is the npm prefix on Windows and <prefix>/bin elsewhere.
+  const prefix = await run(npm, ['prefix', '-g'], { timeoutMs: 30_000 });
+  const p = prefix.stdout.trim().split(/\r?\n/).pop()?.trim() ?? '';
+  if (p) addToPath(process.platform === 'win32' ? p : join(p, 'bin'));
+  if (which('claude')) {
+    claudeInstall = { state: 'done' };
+    log('Claude Code installed; run `claude` once to sign in if it asks');
+  } else {
+    claudeInstall = { state: 'failed', why: `automatic install failed: ${oneLine(tail(r.out, 400), 160)}` };
+    log(`Claude Code install failed: ${oneLine(tail(r.out, 400), 160)}`);
+  }
+}
+
 // Windows caps a command line at 32767 characters. Keep the start (the task) and the end (the latest failure details).
 const MAX_PROMPT_ARG = 30_000;
 
@@ -169,7 +209,12 @@ function cliEngine(name: string, command: string, argv: string[] | ((ctx: RunCtx
   return {
     name,
     command,
-    unavailable: () => (find() ? null : `\`${command}\` is not installed or not on PATH`),
+    unavailable: () => {
+      if (find()) return null;
+      if (command === 'claude' && claudeInstall?.state === 'installing') return 'installing Claude Code…';
+      if (command === 'claude' && claudeInstall?.state === 'failed') return `\`claude\` is not installed or not on PATH (${claudeInstall.why})`;
+      return `\`${command}\` is not installed or not on PATH`;
+    },
     async run(ctx) {
       const exe = find();
       if (!exe) return { ok: false, out: `${command} not found` };
@@ -366,7 +411,10 @@ function apiEngine(reg: Registry, getIndex: () => CodeIndex | null, repos: () =>
         {
           role: 'system',
           content:
-            'You are an autonomous coding agent working in a git checkout. Inspect with list_dir/read_file, edit with replace_in_file or write_file, verify with run when the repo has tests, then call finish. Make the smallest correct change.' +
+            (ctx.chat
+              ? 'You are chatting with a developer about the project in the current git checkout. Answer their last message directly and briefly. Only use the tools when you need them to answer, or when they ask for a change; for a greeting or a plain question, just reply and stop. Never run commands or edit files unless asked.'
+              : 'You are an autonomous coding agent working in a git checkout.') +
+            ' Inspect with list_dir/read_file, edit with replace_in_file or write_file, verify with run when the repo has tests, then call finish. Make the smallest correct change.' +
             ' read_file returns big files in parts (use its offset and limit to jump to the part you need) and your context window is small: read only what you need, never the same part twice.' +
             (local.length ? ' search_code finds relevant code across all of the user\'s local repos; use it before reading files, and read_repo_file to look at other repos.' : '') +
             ' Never run git add, commit or push: autobots stages, commits and delivers your edits itself. Do not edit TASKS.md or TODO.md.',
@@ -385,7 +433,9 @@ function apiEngine(reg: Registry, getIndex: () => CodeIndex | null, repos: () =>
         if (conversationSize(messages) < before) log(`context compacted: ${ktok(before)} → ${ktok(conversationSize(messages))} (limit ${ktok(budget)})`);
         for (;;) {
           try {
-            ({ message } = await reg.chat(messages, tools, signal, log, undefined, only));
+            const answer = await reg.chat(messages, tools, signal, log, undefined, only);
+            message = answer.message;
+            if (answer.use) ctx.onUsage?.(answer.use);
             break;
           } catch (e) {
             if (signal.aborted) return { ok: false, out: 'stopped', aborted: ctx.signal.aborted, timedOut: !ctx.signal.aborted };
@@ -410,7 +460,7 @@ function apiEngine(reg: Registry, getIndex: () => CodeIndex | null, repos: () =>
         messages.push({ role: 'assistant', content: message.content ?? null, ...(message.tool_calls ? { tool_calls: message.tool_calls } : {}) });
         if (message.content) log(oneLine(message.content, 300));
         if (!message.tool_calls?.length) {
-          if (edits > 0) return { ok: true, out: message.content ?? 'done' };
+          if (edits > 0 || ctx.chat) return { ok: true, out: message.content ?? 'done' };
           if (nudged) return { ok: false, out: 'model made no edits' };
           nudged = true;
           messages.push({ role: 'user', content: 'Use the tools to make the change, then call finish.' });
@@ -421,7 +471,7 @@ function apiEngine(reg: Registry, getIndex: () => CodeIndex | null, repos: () =>
           try {
             const args = JSON.parse(c.function.arguments || '{}') as Record<string, string>;
             log(`→ ${c.function.name} ${oneLine(args.path ?? args.command ?? '', 80)}${args.offset !== undefined ? ` @${args.offset}${args.limit !== undefined ? `+${args.limit}` : ''}` : ''}  [context ${ktok(conversationSize(messages) + toolChars)}]`);
-            if (c.function.name === 'finish') return { ok: edits > 0, out: args.summary ?? 'done' };
+            if (c.function.name === 'finish') return { ok: edits > 0 || !!ctx.chat, out: args.summary ?? 'done' };
             const lt = local.find((t) => t.name === c.function.name);
             result = lt ? await lt.run(args) : await runTool(ctx.cwd, c.function.name, args, signal);
             if (c.function.name === 'write_file' || c.function.name === 'replace_in_file') edits++;

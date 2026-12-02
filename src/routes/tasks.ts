@@ -3,7 +3,10 @@ import { join } from 'node:path';
 import { askAssistant, type ChatTurn } from '../assistant.ts';
 import { createGoal, intakeTask, type IntakeAnswer } from '../brain.ts';
 import { HttpError, json, type Route } from '../http.ts';
-import { oneLine } from '../util.ts';
+import { noPrReason, openPr } from '../openpr.ts';
+import { draftPrText } from '../prtext.ts';
+import { taskDiff } from '../taskdiff.ts';
+import { oneLine, which } from '../util.ts';
 import type { ServerCtx } from './context.ts';
 
 // Tasks, goals, ideas and the inbox.
@@ -13,12 +16,67 @@ export function taskRoutes(s: ServerCtx): Route[] {
     {
       method: 'GET',
       path: /^\/api\/tasks\/([^/]+)\/log$/,
-      handle: ({ res, params }) => {
+      handle: ({ res, params, url }) => {
         const t = need(params[0]!);
         const n = t.attempts.at(-1)?.n ?? 1;
-        const f = join(cfg.home, 'runs', `${t.id}-${n}.log`);
-        const text = existsSync(f) ? readFileSync(f, 'utf8') : '';
-        json(res, 200, { attempt: n, text: text.slice(-30_000) });
+        const readLog = (attempt: number) => {
+          const f = join(cfg.home, 'runs', `${t.id}-${attempt}.log`);
+          return existsSync(f) ? readFileSync(f, 'utf8') : '';
+        };
+        if (url.searchParams.get('full') === '1') {
+          const { id, repo, title, prompt, status, attempts, updated, note, merged } = t;
+          const task = { id, repo, title, prompt, status, attempts, updated, note, merged, retryable: r.retryable(t) };
+          const logs = (attempts.length ? attempts.map((a) => a.n) : [n]).map((attempt) => ({ attempt, text: readLog(attempt) }));
+          return json(res, 200, { task, logs });
+        }
+        json(res, 200, { attempt: n, text: readLog(n).slice(-30_000) });
+      },
+    },
+    // The change the task delivered, per file, read from its branch. No branch or no change is an empty answer with a reason.
+    {
+      method: 'GET',
+      path: /^\/api\/tasks\/([^/]+)\/diff$/,
+      handle: async ({ res, params }) => {
+        const t = need(params[0]!);
+        json(res, 200, await taskDiff(r.repos.find((x) => x.name === t.repo), t));
+      },
+    },
+    // A pull request title and description drafted from the request and the change. Nothing is pushed or opened.
+    {
+      method: 'POST',
+      path: /^\/api\/tasks\/([^/]+)\/pr-text$/,
+      handle: async ({ res, params }) => {
+        const t = need(params[0]!);
+        try {
+          json(res, 200, await draftPrText(r.registry, r.repos.find((x) => x.name === t.repo), t, AbortSignal.timeout(60_000)));
+        } catch (e) {
+          throw new HttpError(502, 'draft_failed', `could not write the pull request text: ${oneLine(String((e as Error).message), 200)}`);
+        }
+      },
+    },
+    // Pushes the delivered branch and opens the pull request. Only a person's click calls this.
+    {
+      method: 'POST',
+      path: /^\/api\/tasks\/([^/]+)\/open-pr$/,
+      handle: async ({ res, params, body: b }) => {
+        const t = need(params[0]!);
+        const repo = r.repos.find((x) => x.name === t.repo);
+        const why = noPrReason(repo, t, !!which('gh'));
+        if (why) throw new HttpError(409, 'no_pr', why);
+        const title = String(b.title ?? '').trim() || t.title;
+        let url: string;
+        try {
+          ({ url } = await openPr(repo!, t, title, String(b.body ?? '')));
+        } catch (e) {
+          throw new HttpError(502, 'pr_failed', oneLine(String((e as Error).message), 300));
+        }
+        store.mutate(() => {
+          const a = t.attempts.at(-1)!;
+          a.prUrl = url;
+          a.delivered = 'pr';
+        });
+        push();
+        json(res, 200, { url });
       },
     },
     {

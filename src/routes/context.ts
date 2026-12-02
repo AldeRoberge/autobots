@@ -3,6 +3,7 @@ import type { ChatStore } from '../chats.ts';
 import type { Config } from '../config.ts';
 import type { Scans } from '../onboarding.ts';
 import type { Peers } from '../peers.ts';
+import type { StatusCache } from '../projectstatus.ts';
 import type { Runner } from '../runner.ts';
 import type { Store } from '../store.ts';
 import type { Task } from '../types.ts';
@@ -25,5 +26,7 @@ export interface ServerCtx {
   clients: Set<ServerResponse>;
   scans: Scans;
   peers: Peers;
+  /** Every project's git and GitHub status, cached for the Projects table. */
+  status: StatusCache;
   chats: ChatStore;
 }

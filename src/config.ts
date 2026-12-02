@@ -80,6 +80,8 @@ export interface Config {
   mcpServers: Record<string, McpServerConfig>;
   /** Push a read-only copy of the dashboard to the hosted Worker (docs/hosting.md). Empty url = off. */
   publish: PublishConfig;
+  /** POSTed to when a task finishes, fails or needs you (src/webhook.ts). Env AUTOBOTS_NOTIFY_WEBHOOK. Empty = off. */
+  notifyWebhook: string;
   /** First-run setup: set once the user finishes (or skips) the Setup wizard. `at` is an ISO date, '' while not done. */
   onboarding: { done: boolean; at: string };
   /** true when config.json has a `roots` list the user (or the Setup wizard) chose, false when roots are the built-in default. */
@@ -148,6 +150,7 @@ export function defaults(home: string): Config {
     outsideFixes: true,
     mcpServers: {},
     publish: { url: process.env.AUTOBOTS_PUBLISH_URL ?? '', token: process.env.AUTOBOTS_PUBLISH_TOKEN ?? '', minGapMs: 2 * 60_000 },
+    notifyWebhook: process.env.AUTOBOTS_NOTIFY_WEBHOOK ?? '',
     onboarding: { done: false, at: '' },
     rootsChosen: false,
   };
@@ -236,6 +239,7 @@ export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT
     mcpServers: Object.fromEntries(
       Object.entries(m.mcpServers ?? {}).filter(([n, s]) => /^[\w-]+$/.test(n) && s && typeof s.command === 'string' && Array.isArray(s.args ?? [])).map(([n, s]) => [n, { ...s, args: s.args ?? [] }]),
     ),
+    notifyWebhook: typeof m.notifyWebhook === 'string' && m.notifyWebhook ? m.notifyWebhook : base.notifyWebhook,
     onboarding: { done: m.onboarding?.done === true, at: typeof m.onboarding?.at === 'string' ? m.onboarding.at : '' },
     rootsChosen: (Array.isArray(m.roots) && m.roots.length > 0) || envRoots() !== null,
   };

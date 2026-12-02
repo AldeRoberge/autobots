@@ -113,7 +113,7 @@ export function showConnHelp() {
   const paintCmd = () => {
     const c = cmds[pick];
     const btn = h('button', { class: 'btn sm primary', type: 'button', onclick: async () => { relabel(btn, (await copyText(c.cmd)) ? 'Copied!' : 'Select and copy it'); setTimeout(() => relabel(btn, 'Copy'), 1500); } }, 'Copy');
-    fill(cmdBox, 
+    fill(cmdBox,
       cmds.length > 1 ? h('div', { class: 'ch-tabs', role: 'tablist' }, cmds.map((x, i) => h('button', { type: 'button', role: 'tab', class: 'chip', 'aria-selected': i === pick ? 'true' : 'false', onclick: () => { pick = i; paintCmd(); } }, x.label))) : null,
       h('div', { class: 'ch-cmd' }, h('code', { class: 'mono', title: 'Click to select' , onclick: (e) => getSelection().selectAllChildren(e.currentTarget) }, c.cmd), btn),
       h('div', { class: 'muted sm' }, c.how, ' It stops any older autobots, starts a fresh one and opens the dashboard.'),
@@ -133,7 +133,7 @@ export function showConnHelp() {
       retryBtn.hidden = pauseBtn.hidden = true;
     } else {
       statusEl.className = 'ch-status bad';
-      fill(statusEl, 
+      fill(statusEl,
         h('b', null, 'Disconnected for ', fmtDur(Date.now() - since)),
         h('span', { class: 'muted sm' }, lastOkAt ? ` · last update ${new Date(lastOkAt).toLocaleTimeString()}` : ' · not connected since this page opened'),
         last && !last.ok ? h('div', { class: 'muted sm' }, `Try ${last.n} at ${new Date(last.at).toLocaleTimeString()}: ${last.msg}.`) : null,

@@ -1,5 +1,5 @@
 // @ts-check
-// The Activity tab.
+// The Activity tab: what just happened, then the statistics behind it.
 import { kpi, repoTag } from '../components.js';
 import { h, ico } from '../lib/dom.js';
 import { fmtDur, when } from '../lib/format.js';
@@ -7,6 +7,7 @@ import { openTask } from '../panels/drawer.js';
 import { view } from '../shell/nav.js';
 import { render } from '../shell/render.js';
 import { S, task } from '../state.js';
+import { statsView } from './stats.js';
 
 function activityStats() {
   const HR = 3600e3;
@@ -122,7 +123,9 @@ export function activityView() {
     h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center' },
       seg('all', 'All', S.activity.length), seg('err', 'Errors', all.filter((a) => a.level === 'err').length), seg('warn', 'Warnings', all.filter((a) => a.level === 'warn').length), seg('ok', 'Success', all.filter((a) => a.level === 'ok').length), seg('info', 'Info', all.filter((a) => (a.level || 'info') === 'info').length),
       h('span', { class: 'grow' }), st.last ? h('span', { class: 'muted sm' }, 'last event ', when(st.last)) : null),
-    activityList(ev, cls));
+    activityList(ev, cls),
+    h('h2', null, 'Statistics'),
+    statsView());
 }
 
 export function activityList(ev, cls) {

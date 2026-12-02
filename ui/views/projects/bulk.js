@@ -1,11 +1,12 @@
 // @ts-check
-// Projects tab: fetch, pull, push and commit on many projects at once, with live job progress.
+// Projects tab: fetch, sync, pull, push, commit and update to main on many projects at once, with live job progress.
+// On another computer's tab, the same actions run there (the runner forwards them).
 import { api } from '../../lib/api.js';
 import { askDialog, toast } from '../../lib/dialog.js';
 import { h, ico } from '../../lib/dom.js';
 import { fmtDur } from '../../lib/format.js';
 import { overDelay, spinner } from '../../lib/progress.js';
-import { PS, loadStatus, paintStatus, statusBox, statusRows } from './table.js';
+import { PS, loadStatus, onComputer, paintStatus, statusBox, statusRows } from './table.js';
 
 /**
  * The Commit dialog for several projects: a table with one row per project. Each row drafts its own message with AI
@@ -107,7 +108,7 @@ function commitDialog(names, many) {
       r.t0 = Date.now();
       paintRow(r);
       try {
-        const res = await api('/api/repos/commit-messages', { repos: [r.name] });
+        const res = await api('/api/repos/commit-messages', { repos: [r.name], ...(PS.computer ? { computer: PS.computer } : {}) });
         if (done || gen !== r.gen) return;
         r.t1 = Date.now();
         if (res.clean.includes(r.name)) {
@@ -191,8 +192,9 @@ function commitDialog(names, many) {
 }
 /** The ticked projects an operation would actually change: the same ones the button's count shows. */
 const NEEDS = { pull: 'behind', push: 'ahead', commit: 'changed' };
-export async function bulkOp(op) {
-  let names = [...PS.sel];
+/** `list` is the projects to act on (Update all); by default, the ticked ones. */
+export async function bulkOp(op, list) {
+  let names = list ? [...list] : [...PS.sel];
   if (!names.length || PS.busy) return;
   const key = NEEDS[op];
   if (key) {
@@ -200,10 +202,9 @@ export async function bulkOp(op) {
     names = names.filter((n) => rows.get(n)?.[key]);
     if (!names.length) return toast(op === 'pull' ? 'Nothing to pull in the selection as of the last fetch. Fetch first to check the remotes.' : op === 'push' ? 'No unpushed commits in the selection.' : 'No uncommitted changes in the selection.');
   }
-  const verb = { fetch: 'Fetch', pull: 'Pull (fast-forward only)', push: 'Push', commit: 'Commit all changes in' }[op];
   let message;
   let messages;
-  const many = `${names.length} project${names.length === 1 ? '' : 's'}`;
+  const many = `${names.length} project${names.length === 1 ? '' : 's'}${PS.computer ? ` on ${PS.computer}` : ''}`;
   if (op === 'commit') {
     messages = await commitDialog(names, many);
     if (!messages) return;
@@ -211,14 +212,21 @@ export async function bulkOp(op) {
     const text = {
       pull: { title: `Pull ${many}?`, message: 'Each project is brought up to date with its remote, fast-forward only.', note: 'A project that would need a merge is left as it is and reported in its row.', confirmLabel: 'Pull' },
       push: { title: `Push ${many}?`, message: 'Each project’s unpushed commits are sent to its remote.', note: 'Never forces. A project the remote has moved ahead of is refused and reported in its row.', confirmLabel: 'Push' },
+      sync: { title: `Sync ${many}?`, message: 'Each project is fetched, its local commits are put on top of the remote’s when both moved, and what is ahead is pushed.', note: `Never forces.${PS.fix ? ' Local commits that conflict are saved on a branch and a task is queued to reapply them.' : ' A conflict leaves the project as it was.'}`, confirmLabel: 'Sync' },
+      update: { title: `Update ${many} to the default branch?`,
+        message: PS.merge
+          ? 'A project on another branch has its uncommitted work committed on that branch, the branch pushed, merged into its default branch and pushed, and then stays on the default branch. Nothing that looks like a secret is committed. Every project is then brought level with its remote.'
+          : 'Each project is switched to its default branch and brought level with its remote. Uncommitted changes are saved in a git stash first (never discarded).',
+        note: PS.fix ? 'When something conflicts, the local commits are kept on a branch and a task is queued to do the merge.' : 'A conflict leaves the project untouched.', confirmLabel: 'Update' },
     }[op];
-    if (!(await askDialog({ ...text, icon: op, items: names, itemsLabel: `${op === 'pull' ? 'Pulling' : 'Pushing'} ${many}` }))) return;
+    const icon = { pull: 'pull', push: 'push', sync: 'refresh', update: 'merge' }[op];
+    if (!(await askDialog({ ...text, icon, items: names, itemsLabel: `${OP_ING[op]} ${many}` }))) return;
   }
   PS.busy = op;
   paintStatus();
   try {
     // The runner does the work in the background; pollJob shows each project's step, progress and time left.
-    const j = await api('/api/repos/git', { op, repos: names, message, messages });
+    const j = await api('/api/repos/git', { op, repos: names, message, messages, fix: PS.fix, merge: PS.merge, dirty: 'stash', ...(PS.computer ? { computer: PS.computer } : {}) });
     names.forEach((n) => PS.notes.delete(n));
     PS.job = j.job;
     PS.sig = '';
@@ -231,13 +239,15 @@ export async function bulkOp(op) {
 }
 
 // ───────── bulk job progress ─────────
-const OP_ING = { fetch: 'Fetching', pull: 'Pulling', push: 'Pushing', commit: 'Committing' };
+const OP_ING = { fetch: 'Fetching', pull: 'Pulling', push: 'Pushing', commit: 'Committing', sync: 'Syncing', update: 'Updating' };
 const jobDone = (r) => r.state === 'done' || r.state === 'failed';
 /** Poll the runner's bulk job: repaint the rows when one changes state, otherwise only the numbers. */
 export async function pollJob() {
   clearTimeout(PS.jobTimer);
   let j;
-  try { j = await api('/api/repos/git/job'); } catch { PS.jobTimer = setTimeout(pollJob, 2000); return; }
+  const cp = PS.computer;
+  try { j = await api('/api/repos/git/job' + onComputer('?')); } catch { PS.jobTimer = setTimeout(pollJob, 2000); return; }
+  if (cp !== PS.computer) return; // switched computers while it was asking
   PS.skew = (j.now ?? Date.now()) - Date.now();
   const job = j.job;
   if (!job || (job.endedAt && !PS.busy)) return; // nothing running that this page started or picked up
@@ -257,7 +267,7 @@ function finishJob(job) {
   PS.sig = '';
   loadStatus(true);
 }
-const OP_LABEL = { fetch: 'Fetch', pull: 'Pull', push: 'Push', commit: 'Commit' };
+const OP_LABEL = { fetch: 'Fetch', pull: 'Pull', push: 'Push', commit: 'Commit', sync: 'Sync', update: 'Update' };
 const leftText = (ms) => (ms == null ? 'estimating…' : ms < 1000 ? 'almost done' : `about ${fmtDur(ms)} left`);
 /** One project's line while a job runs: what it is doing, how far along, time spent and time left. */
 export function progBody(r) {
@@ -266,9 +276,11 @@ export function progBody(r) {
   if (jobDone(r)) return h('span', { class: `pg-line ${r.ok ? 'ok' : 'bad'}` }, h('span', { class: 'pg-wait' }, ico(r.ok ? 'check' : 'close', '', 14)), h('span', { class: 'pg-step' }, r.step), r.startedAt && r.endedAt ? h('span', { class: 'pg-time muted' }, `took ${fmtDur(r.endedAt - r.startedAt)}`) : null);
   const pct = r.pct == null ? null : Math.round(r.pct * 100);
   const over = pct == null && r.etaMs === 0; // only a guess from earlier runs, and it has run out
-  return h('span', { class: 'pg-line' }, spinner(12, 'Working'), h('span', { class: 'pg-step' }, r.step),
+  const line = h('span', { class: 'pg-line' }, spinner(12, 'Working'), h('span', { class: 'pg-step' }, r.step),
     h('span', { class: `bar pg-bar${pct == null ? (over ? ' over' : ' ind') : ''}`, title: over ? 'Taking longer than usual, still working' : pct == null ? 'git gives no numbers for this step' : `${pct}% of this step` }, h('i', { style: over ? overDelay() : pct == null ? '' : `width:${pct}%` })),
     h('span', { class: 'pg-time' }, `${fmtDur(now - (r.startedAt ?? now))} elapsed · ${leftText(r.etaMs)}`));
+  // The steps it already went through (sync and update have several), so a long one shows where it is.
+  return r.trail?.length ? h('span', null, line, h('span', { class: 'pg-trail muted sm' }, r.trail.map((t) => h('span', null, '✓ ', t)))) : line;
 }
 /** The strip above the table: how many projects are done, how long it has run and how long is left. */
 export function jobBanner(job) {

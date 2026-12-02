@@ -3,10 +3,12 @@ import { timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join, normalize, sep } from 'node:path';
 import { PROJECT_ROOT } from './config.ts';
+import { postNews, statusWatcher, webhookUrl } from './webhook.ts';
 import { HttpError, json, matchRoute, readBody, sendFile, type Route } from './http.ts';
 import { isNonce, proofFor } from './lan.ts';
 import { onboardingStatus, Scans } from './onboarding.ts';
 import { Peers } from './peers.ts';
+import { StatusCache } from './projectstatus.ts';
 import { deployFromTasks, projectView } from './projects.ts';
 import type { Runner } from './runner.ts';
 import { clearLegacyCookie, LEGACY_COOKIE, readCookie, SESSION_COOKIE, sessionCookie, sessionOk } from './session.ts';
@@ -117,6 +119,9 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
   const peers = new Peers(cfg, r.log, push);
   const summary = (): Summary => buildSummary({ name: cfg.name, tickAt: r.lastTickAt, startedAt: r.startedAt, paused: store.state.paused, tasks: store.state.tasks, repos: r.repos, machine: r.machine.get(), scouts: r.council.live() }, now());
   const view = makeView(r, summary, peers);
+  // ── every project's git status for the Projects table: answered from a cache, read again behind it ──
+  const status = new StatusCache(() => r.repos);
+  status.start();
 
   // ── the hosted read-only copy (docs/hosting.md) (off unless publish.url and publish.token are set) ──
   const publisher = startPublisher(cfg.publish, view, (msg) => r.log.add(msg.includes('could not') ? 'warn' : 'info', msg));
@@ -125,6 +130,14 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     push();
     publisher?.poke();
   };
+  // ── optional webhook: told when a task finishes, fails or needs you (off unless notifyWebhook is set) ──
+  const hook = webhookUrl(cfg.notifyWebhook);
+  const watch = statusWatcher();
+  watch(store.state.tasks); // learn where things stand, so a restart announces nothing
+  const tell = () => {
+    if (hook) for (const n of watch(store.state.tasks)) void postNews(hook, n, (m) => r.log.add('warn', m));
+  };
+  store.on('change', tell);
   store.on('change', changed);
   r.facts.on('change', changed);
   r.log.on('activity', changed);
@@ -145,7 +158,7 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     const frame = `event: chat\ndata: ${JSON.stringify(c)}\n\n`;
     for (const cl of clients) cl.write(frame);
   };
-  const ctx: ServerCtx = { r, cfg, store, push, view, summary, need, clients, scans: new Scans(), peers, chats };
+  const ctx: ServerCtx = { r, cfg, store, push, view, summary, need, clients, scans: new Scans(), peers, status, chats };
   const routes: Route[] = [...coreRoutes(ctx), ...taskRoutes(ctx), ...repoRoutes(ctx), ...accountRoutes(ctx), ...onboardingRoutes(ctx), ...peerRoutes(ctx), ...chatRoutes(ctx), ...fileRoutes(ctx)];
 
   // ── auth: one shared token. A browser trades it once (POST /api/login) for a signed session cookie that lasts a year. ──
@@ -233,7 +246,9 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
           new Promise<void>((done) => {
             clearInterval(beat);
             peers.stop();
+            status.stop();
             r.facts.off('change', changed);
+            store.off('change', tell);
             store.off('change', changed);
             r.log.off('activity', changed);
             r.ops.off('change', changed);

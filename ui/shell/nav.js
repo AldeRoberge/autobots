@@ -5,7 +5,7 @@ import { S } from '../state.js';
 
 // ───────── shell ─────────
 export const view ={ name: 'home' };
-export const TABS = [['home', 'Overview'], ['team', 'Agents'], ['tasks', 'Tasks'], ['projects', 'Projects'], ['ide', 'IDE'], ['branches', 'Branches'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['stats', 'Stats'], ['computers', 'Computers'], ['activity', 'Activity'], ['onboarding', 'Setup'], ['settings', 'Settings']];
+export const TABS = [['home', 'Overview'], ['team', 'Agents'], ['tasks', 'Tasks'], ['projects', 'Projects'], ['ide', 'IDE'], ['branches', 'Branches'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['activity', 'Activity'], ['computers', 'Computers'], ['onboarding', 'Setup'], ['settings', 'Settings']];
 /** Once setup is finished (or on the read-only copy, which has none) the Setup tab goes away; Settings links to it instead. */
 export const setupHidden = () => !S.onboarding || S.onboarding.done;
 /** The tabs to list in the sidebar, the More sheet and the Go to menu. The Setup page itself stays reachable at #onboarding. */

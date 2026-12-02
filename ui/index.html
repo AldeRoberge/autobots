@@ -9,9 +9,23 @@
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <title>Autobots</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
+  <link rel="apple-touch-icon" href="icon.svg">
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
+  <div id="splash" class="splash" aria-hidden="true"><svg class="splash-bot" viewBox="0 0 16 16" width="120" height="120">
+    <ellipse class="sb-shadow" cx="8" cy="14.6" rx="3.6" ry=".5"/>
+    <g class="sb-hop"><g class="sb-head">
+      <g class="sb-antenna"><path d="M8 5V3"/><circle class="sb-bulb" cx="8" cy="2.2" r=".85"/></g>
+      <rect x="3" y="5" width="10" height="8" rx="2.4"/>
+      <ellipse class="sb-cheek" cx="4.75" cy="10.75" rx=".8" ry=".45"/><ellipse class="sb-cheek" cx="11.25" cy="10.75" rx=".8" ry=".45"/>
+      <circle class="sb-eye" cx="6" cy="8.8" r=".95"/><circle class="sb-eye" cx="10" cy="8.8" r=".95"/>
+      <path class="sb-happy" d="M5 9.2q1-1.3 2 0"/><path class="sb-happy" d="M9 9.2q1-1.3 2 0"/>
+      <path class="sb-smile" pathLength="1" d="M6.7 10.9q1.3.95 2.6 0"/>
+    </g></g>
+    <g transform="translate(13 3.2)"><path class="sb-heart" d="M0 .9C-.9.25-1.05-.5-.55-.78-.22-.95 0-.72 0-.5 0-.72.22-.95.55-.78 1.05-.5.9.25 0 .9z"/></g>
+  </svg></div>
   <header class="hdr">
     <div class="hdr-in">
       <button id="sidebtn" class="btn icon sidebtn" type="button" title="Show or hide the sidebar" aria-label="Toggle sidebar" aria-controls="side" aria-expanded="true"><svg class="ico" viewBox="0 0 16 16" width="16" height="16"><path d="M2 4h12M2 8h12M2 12h12"/></svg></button>
@@ -21,6 +35,7 @@
         <button id="askbtn" class="btn sm ask-btn" type="button" title="Ask AI about your code, projects, tasks and computers (A)" aria-pressed="false"><svg class="ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 2l1.6 4.4L14 8l-4.4 1.6L8 14l-1.6-4.4L2 8l4.4-1.6z"/></svg>Ask AI</button>
         <span id="live" class="pill" title="Connection to the runner">connecting…</span>
         <button id="pause" class="btn sm" title="Pause or resume all work"></button>
+        <button id="refresh" class="btn sm" type="button" disabled>Refresh</button>
         <button id="theme" class="btn sm icon" title="Toggle theme" aria-label="Toggle theme"><svg class="ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg></button>
       </div>
     </div>

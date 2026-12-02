@@ -1,6 +1,7 @@
 // @ts-check
 // Building blocks shared by several views: task rows, goal cards, KPI tiles, project tags and pickers, sorting.
 import { copyBtn } from './lib/clipboard.js';
+import { openTaskDetail } from './dialogs/task-detail.js';
 import { act } from './lib/dialog.js';
 import { h, ico } from './lib/dom.js';
 import { when } from './lib/format.js';
@@ -41,7 +42,12 @@ export function sigOf(s, view) {
 }
 
 // ───────── components ─────────
-export function taskRow(t, onClick = true) {
+/**
+ * One task as a list row. `pick` adds a tick box at the front for batch selection: `on` is whether it is ticked, and
+ * `toggle` gets the click (so it can read shiftKey for a range). Ticking never opens the task.
+ * @param {any} t @param {boolean} [onClick] @param {{ on: boolean, toggle: (e: MouseEvent) => void } | null} [pick]
+ */
+export function taskRow(t, onClick = true, pick = null) {
   const a = t.attempts.at(-1);
   const meta = [h('span', { class: 'mono' }, t.id), h('span', null, 'opened ', when(t.created))];
   // The hosted copy merges every computer that publishes, so say where each task lives and on which branch.
@@ -53,7 +59,18 @@ export function taskRow(t, onClick = true) {
   const line = gone ? 'Project not found on disk or ignored. This task will be cancelled.' : t.status === 'running' ? t.phase : t.status === 'blocked' && t.ask ? `${askLine(t)}. ${t.ask.why}` : t.note || t.phase || a?.reason;
   return h(
     'div',
-    { class: `row${onClick ? ' click' : ''}`, 'data-task': t.id, onclick: onClick ? () => openTask(t.id) : null },
+    {
+      class: `row${onClick ? ' click' : ''}${pick?.on ? ' picked' : ''}`, 'data-task': t.id,
+      tabindex: onClick ? '0' : null, 'aria-haspopup': onClick ? 'dialog' : null,
+      onclick: onClick ? (e) => openTaskDetail(t, e.currentTarget) : null,
+      onkeydown: onClick ? (e) => {
+        if (e.target === e.currentTarget && e.key === 'Enter' && !e.repeat) {
+          e.preventDefault();
+          openTaskDetail(t, e.currentTarget);
+        }
+      } : null,
+    },
+    pick ? pickBox(t, pick) : null,
     h('span', { class: `row-ico s-${t.status}`, 'aria-hidden': 'true' }, ico(t.status, t.status === 'running' ? 'spin' : '')),
     h(
       'div',
@@ -65,6 +82,13 @@ export function taskRow(t, onClick = true) {
     ),
     h('div', { class: 'row-acts' }, rowActions(t), taskBadge(t)),
   );
+}
+
+// The tick box in front of a row. Its cell is a bigger target than the box itself; a click anywhere in it toggles,
+// and never reaches the row (which would open the task).
+function pickBox(t, pick) {
+  const box = h('input', { type: 'checkbox', checked: pick.on, 'aria-label': `Select ${t.title}`, onclick: (e) => { e.stopPropagation(); pick.toggle(e); } });
+  return h('span', { class: 'row-pick', title: 'Select. Shift-click selects a range.', onclick: (e) => { e.stopPropagation(); if (e.target !== box) pick.toggle(e); } }, box);
 }
 
 // Inline per-row actions, mirroring the drawer and context menu. Clicks never open the drawer.
