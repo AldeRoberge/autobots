@@ -436,7 +436,9 @@ function summarize(subs: readonly Subscription[], expected: number, now: number,
   }
   const resets = counted.map((s) => s.weekly!.resetsAt).filter((n): n is number => n != null);
   const nextResetAt = resets.length ? Math.min(...resets) : null;
-  const who = (s: Subscription) => (noun === 'subscription' && s.provider !== 'claude' ? `${s.email} (${PROVIDER_NAME[s.provider]})` : s.email);
+  // On the all-providers headline, the provider says which of the same address's subscriptions is meant.
+  const mixed = noun === 'subscription' && new Set(subs.map((s) => s.provider)).size > 1;
+  const who = (s: Subscription) => (mixed ? `${s.email} (${PROVIDER_NAME[s.provider]})` : s.email);
 
   let level: Level = 'no-data';
   let headline = `No ${noun} has reported usage yet.`;

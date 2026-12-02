@@ -150,11 +150,11 @@ function weekChart(s) {
       proj ? sv('path', { d: proj, class: `sub-proj ${cls}` }) : null,
       sv('path', { d: line, class: `sub-line ${cls}` })),
     rule, dot,
-    h('div', { class: 'sub-axis' }, h('span', null, at(x0).replace(/,.*/, '')), h('span', null, 'now'), h('span', null, `resets ${at(x1)}`)));
+    h('div', { class: 'sub-axis' }, h('span', null, at(x0).replace(/,.*/, '')), h('span', null, 'now'), h('span', null, `resets ${at(x1).replace(/,.*/, '')}`)));
   const nowLab = wrap.querySelector('.sub-axis span:nth-child(2)');
   nowLab.style.left = `${(X(now) / W) * 100}%`;
   // Near either end the "now" label would sit on the dates: the vertical line says it already.
-  if (X(now) / W < 0.22 || X(now) / W > 0.62) nowLab.hidden = true;
+  if (X(now) / W < 0.3 || X(now) / W > 0.6) nowLab.hidden = true;
   // Hover or touch: the reading at that moment, or the projection past now.
   const show = (e) => {
     const r = wrap.querySelector('svg').getBoundingClientRect();
