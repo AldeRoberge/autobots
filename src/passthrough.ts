@@ -1,0 +1,167 @@
+import { once } from 'node:events';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { Readable } from 'node:stream';
+import { json } from './http.ts';
+import type { Registry } from './providers/registry.ts';
+
+// Passthrough routes ported from vvd-ai-proxy (app/main.py: _forward, _with_key, the /openai, /gemini and /anthropic
+// routes, and /ai/v1/images): the request goes to the provider's own API unchanged (path, query, body), the response
+// comes back unchanged (status, headers, body, SSE streams), and the provider's key is added when the caller sent none.
+
+/** Headers of one hop that never cross a proxy. */
+const HOP_BY_HOP = ['connection', 'keep-alive', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
+/**
+ * Not sent upstream. `authorization` is dropped on purpose: on these routes it carries autobots' own server token,
+ * which must never reach a provider. Provider keys travel in `opts.headers` or in the provider's own header.
+ */
+const REQUEST_DROP = new Set([...HOP_BY_HOP, 'host', 'content-length', 'accept-encoding', 'authorization']);
+const RESPONSE_DROP = new Set(HOP_BY_HOP);
+
+const ANTHROPIC_BASE = 'https://api.anthropic.com';
+const GEMINI_BASE = 'https://generativelanguage.googleapis.com';
+const ANTHROPIC_VERSION = '2023-06-01';
+
+/**
+ * A request body the server has already read. The server reads every POST body before routing (src/server.ts), so the
+ * route handler usually has to pass it on: a string or bytes go as they are, an object is sent as JSON.
+ */
+export type RequestBody = string | Uint8Array | object;
+
+export interface PassthroughOpts {
+  /** Full upstream URL with the path, without the query (the incoming query string is appended). */
+  upstream: string;
+  /** Headers that replace any incoming header of the same name (the provider's auth). */
+  headers?: Record<string, string>;
+  /** The body, if the server already read it. Without it, the request stream is piped upstream. */
+  body?: RequestBody;
+}
+
+/** Relays one request to `opts.upstream` and pipes the upstream status, headers and body (SSE included) back. */
+export async function passthrough(req: IncomingMessage, res: ServerResponse, opts: PassthroughOpts): Promise<void> {
+  const search = req.url?.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (value === undefined || REQUEST_DROP.has(name)) continue;
+    headers.set(name, Array.isArray(value) ? value.join(', ') : value);
+  }
+  for (const [name, value] of Object.entries(opts.headers ?? {})) headers.set(name, value);
+  // Asked for identity: the body is relayed byte for byte, and nothing is decoded on the way.
+  headers.set('accept-encoding', 'identity');
+
+  const method = req.method ?? 'GET';
+  let body: BodyInit | undefined;
+  if (method !== 'GET' && method !== 'HEAD') {
+    if (opts.body === undefined) {
+      body = Readable.toWeb(req) as unknown as BodyInit;
+    } else if (typeof opts.body === 'string' || opts.body instanceof Uint8Array) {
+      body = opts.body as BodyInit;
+    } else {
+      body = JSON.stringify(opts.body);
+      if (!headers.has('content-type')) headers.set('content-type', 'application/json');
+    }
+  }
+
+  // The caller hung up: stop the upstream call too.
+  const ac = new AbortController();
+  res.on('close', () => {
+    if (!res.writableFinished) ac.abort();
+  });
+
+  let upstream: Response;
+  try {
+    upstream = await fetch(opts.upstream + search, {
+      method,
+      headers,
+      body,
+      duplex: 'half',
+      signal: ac.signal,
+    } as RequestInit);
+  } catch (e) {
+    if (ac.signal.aborted) return void res.end();
+    const message = `upstream unreachable: ${(e as Error).message}`;
+    if (res.headersSent) return void res.end();
+    return json(res, 502, { error: { message } });
+  }
+
+  const out: Record<string, string | string[]> = {};
+  upstream.headers.forEach((value, name) => {
+    if (name !== 'set-cookie' && !RESPONSE_DROP.has(name)) out[name] = value;
+  });
+  const cookies = upstream.headers.getSetCookie();
+  if (cookies.length) out['set-cookie'] = cookies;
+  res.writeHead(upstream.status, out);
+
+  try {
+    if (upstream.body) {
+      for await (const chunk of upstream.body) {
+        // Each chunk goes out as it arrives, so a streamed (SSE) answer is not held back.
+        if (!res.write(chunk)) await once(res, 'drain');
+      }
+    }
+  } catch {
+    // The upstream stream was cut or the client left: end what was sent.
+  }
+  res.end();
+}
+
+/** The key of one registry provider, or '' when it has none (or is not in the registry). */
+function keyOf(registry: Registry | undefined, id: string): string {
+  return registry?.usable().find((p) => p.id === id)?.key ?? '';
+}
+
+function missingKey(res: ServerResponse, varName: string, provider: string): void {
+  json(res, 503, { error: { message: `no ${provider} key: set ${varName}`, type: 'autobots_error', code: 'missing_key' } });
+}
+
+/** `/anthropic/...` -> https://api.anthropic.com/... (the path keeps its `v1/`, as in vvd-ai-proxy). */
+export async function anthropicPassthrough(req: IncomingMessage, res: ServerResponse, registry?: Registry, body?: RequestBody): Promise<void> {
+  const url = new URL(req.url ?? '/', 'http://localhost');
+  const rest = url.pathname.replace(/^\/anthropic\//, '');
+  // The caller's own x-api-key wins, as in vvd-ai-proxy; otherwise the registry's key is added.
+  const clientKey = req.headers['x-api-key'];
+  const key = clientKey ? '' : keyOf(registry, 'anthropic');
+  if (!clientKey && !key) return missingKey(res, 'ANTHROPIC_API_KEY', 'Anthropic');
+  await passthrough(req, res, {
+    upstream: `${ANTHROPIC_BASE}/${rest}`,
+    headers: {
+      'anthropic-version': String(req.headers['anthropic-version'] ?? ANTHROPIC_VERSION),
+      ...(key ? { 'x-api-key': key } : {}),
+    },
+    ...(body !== undefined ? { body } : {}),
+  });
+}
+
+/** `/gemini/...` -> https://generativelanguage.googleapis.com/... (the path keeps its `v1beta/`, as in vvd-ai-proxy). */
+export async function geminiPassthrough(req: IncomingMessage, res: ServerResponse, registry?: Registry, body?: RequestBody): Promise<void> {
+  const url = new URL(req.url ?? '/', 'http://localhost');
+  const rest = url.pathname.replace(/^\/gemini\//, '');
+  // The caller's own key (header or ?key=) wins, as in vvd-ai-proxy; otherwise the registry's key is added.
+  const clientKey = req.headers['x-goog-api-key'] || url.searchParams.has('key');
+  const key = clientKey ? '' : keyOf(registry, 'gemini');
+  if (!clientKey && !key) return missingKey(res, 'GEMINI_API_KEY', 'Gemini');
+  await passthrough(req, res, {
+    upstream: `${GEMINI_BASE}/${rest}`,
+    ...(key ? { headers: { 'x-goog-api-key': key } } : {}),
+    ...(body !== undefined ? { body } : {}),
+  });
+}
+
+/**
+ * `/ai/v1/images/generations` or `/ai/v1/images/edits`: relayed to the first provider (OpenAI first, then priority order)
+ * that has an OpenAI-style base URL and a key. Answers 503 when no provider can make images.
+ */
+export async function imageRoute(req: IncomingMessage, res: ServerResponse, registry: Registry | undefined, kind: 'generations' | 'edits', body?: RequestBody): Promise<void> {
+  // `usable()` is sorted by priority; a stable sort then moves OpenAI to the front.
+  const candidates = (registry?.usable() ?? [])
+    .filter((p) => p.key && /^https?:\/\//.test(p.baseUrl))
+    .sort((a, b) => Number(b.id === 'openai') - Number(a.id === 'openai'));
+  const p = candidates[0];
+  if (!p) {
+    return json(res, 503, { error: { message: 'no provider can make images: add an OpenAI-style key (e.g. OPENAI_API_KEY)', type: 'autobots_error', code: 'no_image_provider' } });
+  }
+  await passthrough(req, res, {
+    upstream: `${p.baseUrl.replace(/\/+$/, '')}/images/${kind}`,
+    headers: { authorization: `Bearer ${p.key}` },
+    ...(body !== undefined ? { body } : {}),
+  });
+}

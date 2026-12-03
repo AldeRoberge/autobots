@@ -2,43 +2,56 @@
 
 ## Task
 
-The user liked the "Carte" tab of vvd-ai-proxy and asked for it in autobots. It is a node map: one node per project
-(cost, budget, throughput) and one per provider (Local, OpenAI, Gemini, Anthropic...), linked by edges whose width
-follows traffic. A dot travels along an edge on each request, and cost shows as it lands. Zoom, pan, drag to
-arrange (position kept), click for details. The proxy uses `app/static/graphcanvas.js` (same engine as the Trello
-Brain map).
+The user liked the "Carte" tab of vvd-ai-proxy and asked for it in autobots. It is a node map: one node per caller
+(app tag) and one per provider, linked by wires whose width follows traffic. Zoom, pan, drag to arrange (position kept
+on this computer), click for details.
 
-Goal: a "Carte" tab in the autobots dashboard fed by the request journal (`src/requests.ts`), so the map shows real
-traffic from the `/v1` endpoint.
+Follow-up requests in the same task:
+- Top right, a list of the top five providers as chips; each chip and its provider's node blinks when used.
+- Show cost in $ when a provider has a cost, otherwise "Gratuit" (free).
+- Routing prefers free providers before paid fallback, cheapest paid first (OpenAI is expected to be cheapest).
 
 ## Status
 
-- Not started. Nothing in the Carte design is built yet.
-- Depends on: the Requests work (`src/requests.ts`, `src/routes/gateway.ts`, `ui/views/requests.js`), which is
-  implemented but not committed. The per-provider lanes (`registry.lanesView()`) and attempts are available for it.
+- Done: Carte tab, `GET /api/graph`, graph engine port, drag/zoom/pan, side panel, Reset layout.
+- Done: top-five chips (top right), blink on use (chip and provider node), `$` cost or "Gratuit" per provider.
+- Done: routing order free first, then cheapest paid, then least busy, then priority (`src/providers/registry.ts`).
+- Verified: `npm run check` passes (678 pass, 0 fail, 10 skipped). Browser check on the scratch instance (port 4791):
+  chips render top right with costs or "gratuit"; a request made from the page made the chip and provider node get the
+  `blink` class.
+- Not verified: the blink animation is seen only as a class change in the DOM, not by a screenshot in motion. The
+  "Gratuit" label only appeared on free providers, since no paid provider was in the scratch run.
+- Nothing is committed.
 
 ## Key decisions
 
-- Data: a new `GET /api/graph` in `src/routes/gateway.ts`, built from the journal. Nodes: projects (app tag) and
-  providers. Edges: (app, provider) with request count, cost and errors for today.
-- Engine: port `graphcanvas.js` from `C:\Users\demersa\Documents\GitHub\vvd-ai-proxy\app\static\graphcanvas.js`
-  into `ui/lib/graphcanvas.js` (check its license first; it is the user's own project). Do not add a dependency.
-- View: `ui/views/carte.js`, a new tab "Carte" in `ui/shell/nav.js` and `ui/shell/render.js`.
-- Positions dragged by the user are saved in localStorage (as the proxy does), not on the server.
+- Data: `GET /api/graph` in `src/routes/gateway.ts`, built by `buildGraph` in `src/graph.ts` from the journal.
+  Providers appear only with traffic, errors, in-flight calls or waiting calls, so unused keyless providers do not
+  clutter the map.
+- Engine: `ui/lib/graphcanvas.js`, copied from `vvd-ai-proxy/app/static/graphcanvas.js`, with `// @ts-nocheck`
+  because its circular `export=` alias breaks the UI typecheck.
+- Blink: the view compares each provider's request count and in-flight count with the previous 2 s poll. A rise or
+  an in-flight call starts a 1.4 s blink window (`BLINK_MS`).
+- Unknown prices rank as free in the routing order (`unitCost` returns 0 when no price is known). The endpoint doc
+  says so, so the user can add a price in `pricing.json`.
+- Labels are "Gratuit" in the Carte, to match the French UI labels in the rest of the dashboard.
 
 ## Files touched
 
-(none yet for Carte)
+- `ui/views/carte.js`: chips (`paintTop`), blink state (`CARTE.prev`, `CARTE.blinkUntil`), `costLabel`.
+- `ui/app.css`: `.carte-top`, `.carte-chip` (with `.dot`, `.cost`, `.free`, `.blink`), `carte-blink` keyframes.
+- `src/providers/registry.ts`: `unitCost()` and free-first sort in `chat()`.
+- `test/gateway.test.ts`: "routing cost order" test.
+- `docs/openai-endpoint.md`: routing order, Carte tab, `/api/graph` route.
+- `scratchpad/patch-carte.mjs`: one-off patch script (applied). Not part of the project.
 
 ## Next steps
 
-1. Read `graphcanvas.js` in vvd-ai-proxy and decide the port (copy the file, keep the API surface small).
-2. Add `buildGraph(journal, lanes)` as a pure function in `src/graph.ts` with a unit test in `test/graph.test.ts`.
-3. Add `GET /api/graph` to `gatewayRoutes`.
-4. Add `ui/lib/graphcanvas.js` and `ui/views/carte.js`; register the tab.
-5. Verify in the browser pane against the scratch instance (port 4791, `ab-home`, fake providers on 4899).
+1. Optional: capture a screenshot mid-blink to confirm it visually.
+2. Test with a paid provider configured (or a `pricing.json` entry) to see a `$` chip.
+3. Decide whether to commit. Nothing is committed.
 
 ## Open questions / blockers
 
-- The "Carte" tab name: the user called it "Carte" (French). Kept as is.
+- Whether the French "Gratuit" wording should be "Gratuit" or "Free" (the nav is French, the Carte header is English).
 - Projects with no tag appear as "?" the same way as in the table.

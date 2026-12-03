@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { join, normalize, sep } from 'node:path';
 import { PROJECT_ROOT } from './config.ts';
 import { postNews, statusWatcher, webhookUrl } from './webhook.ts';
-import { HttpError, json, matchRoute, readBody, sendFile, type Route } from './http.ts';
+import { HttpError, json, matchRoute, readBody, readRaw, sendFile, type Route } from './http.ts';
 import { isNonce, proofFor } from './lan.ts';
 import { onboardingStatus, Scans } from './onboarding.ts';
 import { Peers } from './peers.ts';
@@ -30,6 +30,8 @@ import { ChatStore } from './chats.ts';
 import { chatRoutes } from './routes/chat.ts';
 import { gatewayRoutes } from './routes/gateway.ts';
 import { RequestJournal } from './requests.ts';
+import { Budgets } from './budgets.ts';
+import { Credits } from './credits.ts';
 import { coreRoutes } from './routes/core.ts';
 import { fileRoutes } from './routes/files.ts';
 import { taskRoutes } from './routes/tasks.ts';
@@ -164,7 +166,9 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     for (const cl of clients) cl.write(frame);
   };
   const requests = new RequestJournal(cfg.home);
-  const ctx: ServerCtx = { r, cfg, store, push, view, summary, need, clients, scans: new Scans(), peers, status, chats, requests };
+  const budgets = new Budgets(join(cfg.home, 'budgets.json'));
+  const credits = new Credits(join(cfg.home, 'credits.json'));
+  const ctx: ServerCtx = { r, cfg, store, push, view, summary, need, clients, scans: new Scans(), peers, status, chats, requests, budgets, credits };
   const routes: Route[] = [...coreRoutes(ctx), ...taskRoutes(ctx), ...repoRoutes(ctx), ...accountRoutes(ctx), ...onboardingRoutes(ctx), ...peerRoutes(ctx), ...chatRoutes(ctx), ...gatewayRoutes(ctx), ...fileRoutes(ctx)];
 
   // ── auth: one shared token. A browser trades it once (POST /api/login) for a signed session cookie that lasts a year. ──
@@ -211,7 +215,9 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       return json(res, 200, { proof: proofFor(cfg.token, nonce), name: cfg.name });
     }
     // /v1 is the OpenAI-compatible API: called by SDKs and tools, so it needs the bearer token but not the browser's x-autobots header.
-    const isApi = path.startsWith('/api/') || path.startsWith('/v1/') || path === '/v1';
+    // The provider passthroughs (/anthropic, /gemini, /openai) and the /ai/v1 alias are called by SDKs too.
+    const sdkPath = /^\/(v1|ai\/v1|anthropic|gemini|openai)(\/|$)/.test(path);
+    const isApi = path.startsWith('/api/') || sdkPath;
     const isStatic = !isApi && !path.startsWith('/evidence/');
     if (!isStatic) {
       const how = authOf(req);
@@ -219,14 +225,21 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       // A browser signed in by an older version holds the raw token: swap it for a session cookie.
       if (how === 'legacy') res.setHeader('set-cookie', [sessionCookie(cfg.token), clearLegacyCookie()]);
     }
-    const openai = path === '/v1' || path.startsWith('/v1/');
+    const openai = sdkPath;
     if (req.method === 'POST' && !openai && req.headers['x-autobots'] !== '1') throw new HttpError(403, 'csrf', 'missing x-autobots header');
 
     if (req.method !== 'GET' && req.method !== 'POST') throw new HttpError(404, 'not_found', `no route for ${req.method} ${path}`);
     // A chat request can carry a whole conversation (and images): allow more than the 200 KB used elsewhere.
-    const body = req.method === 'POST' ? await readBody(req, openai ? 16_000_000 : 200_000) : {};
+    // SDK paths keep the raw bytes (multipart image uploads, passthroughs) and also parse JSON when they can.
+    let body: Record<string, unknown> = {};
+    let raw: Buffer | undefined;
+    if (req.method === 'POST' && openai) {
+      const bytes = await readRaw(req, 16_000_000);
+      raw = bytes;
+      try { const v: unknown = bytes.length ? JSON.parse(bytes.toString('utf8')) : {}; if (v && typeof v === 'object' && !Array.isArray(v)) body = v as Record<string, unknown>; } catch { /* not JSON: the route reads raw */ }
+    } else if (req.method === 'POST') body = await readBody(req, 200_000);
     const hit = matchRoute(routes, req.method, path);
-    if (hit) return void (await hit.route.handle({ req, res, url, path, params: hit.params, body }));
+    if (hit) return void (await hit.route.handle({ req, res, url, path, params: hit.params, body, raw }));
     if (req.method === 'POST' || path.startsWith('/api/')) throw new HttpError(404, 'not_found', `no route for ${req.method} ${path}`);
     // Everything else is the dashboard itself.
     const rel = path === '/' ? 'index.html' : path.slice(1);

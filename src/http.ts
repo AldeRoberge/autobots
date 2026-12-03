@@ -20,6 +20,19 @@ export function json(res: ServerResponse, status: number, body: unknown, extra: 
   res.end(JSON.stringify(body));
 }
 
+/** The raw request bytes, up to `limit`. */
+export async function readRaw(req: IncomingMessage, limit: number): Promise<Buffer> {
+  const parts: Buffer[] = [];
+  let size = 0;
+  for await (const c of req) {
+    const b = Buffer.isBuffer(c) ? c : Buffer.from(c);
+    size += b.length;
+    if (size > limit) throw new HttpError(413, 'too_large', 'request body too large');
+    parts.push(b);
+  }
+  return Buffer.concat(parts);
+}
+
 export async function readBody(req: IncomingMessage, limit = 200_000): Promise<Record<string, unknown>> {
   let s = '';
   for await (const c of req) {
@@ -51,6 +64,8 @@ export interface Call {
   params: string[];
   /** The parsed JSON body of a POST ({} for GET). */
   body: Record<string, unknown>;
+  /** The raw bytes of a POST to an SDK path (/v1, /ai/v1, /anthropic, /gemini, /openai): for passthrough and multipart uploads. */
+  raw?: Buffer;
 }
 
 export interface Route {

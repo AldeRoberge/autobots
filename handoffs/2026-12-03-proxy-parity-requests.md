@@ -19,7 +19,8 @@ autobots like an OpenAI endpoint, and every request is visible in real time (the
   provider slots shown as a box.
 - Not yet verified in the browser: thread and slots boxes against the scratch instance (flaky provider answers 429
   to chat only, to show a retry). Unit tests for lanes pass (16 gateway tests).
-- Next: the Carte node map. See `handoffs/2026-12-03-carte-node-map.md`.
+- Done since: the Carte node map, top-five provider chips with blink, `$`/"Gratuit" costs, and free-first routing. See `handoffs/2026-12-03-carte-node-map.md`.
+- Not done: budgets, cost/savings tabs, Anthropic/Gemini passthroughs.
 - Done: `npm run check` passes (lint 337 files, 673 tests pass, 0 fail).
 - Verified by hand on a scratch instance (port 4791, scratch data dir): calls answered, rows and totals shown in the
   Requests tab.

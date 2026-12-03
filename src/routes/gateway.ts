@@ -2,8 +2,12 @@ import { randomBytes } from 'node:crypto';
 import { json, type Call, type Route } from '../http.ts';
 import { costUsd, readOverrides } from '../pricing.ts';
 import { ProviderError, type ChatMessage } from '../providers/types.ts';
-import { appName, preview } from '../requests.ts';
+import { appName, dayOf, preview } from '../requests.ts';
 import { buildGraph } from '../graph.ts';
+import { join } from 'node:path';
+import { CREDIT_PROVIDERS } from '../credits.ts';
+import { anthropicPassthrough, geminiPassthrough, imageRoute } from '../passthrough.ts';
+import { appUsageReport, auditReport, costsReport, readJournalEntries, summaryReport } from '../reports.ts';
 import type { ServerCtx } from './context.ts';
 
 // The OpenAI-compatible endpoint (what vvd-ai-proxy offered on /v1): any OpenAI SDK or curl can point at
@@ -88,6 +92,41 @@ export function gatewayRoutes(s: ServerCtx): Route[] {
   // Previews of prompts and answers can be switched off for privacy: AUTOBOTS_LOG_PROMPTS=0.
   const previews = process.env.AUTOBOTS_LOG_PROMPTS !== '0';
 
+  // ───── budgets, credits and reports, all read from the request journal ─────
+  const journalFile = join(cfg.home, 'requests.jsonl');
+  const loadEntries = (days: number) => readJournalEntries(journalFile, Date.now() - Math.max(1, Math.min(days, 366)) * 86_400_000);
+  const clampDays = (v: string | null, dflt: number) => Math.max(1, Math.min(Number(v) || dflt, 365));
+  /** Spend today and this month, per app, from the journal. */
+  function budgetStates() {
+    const entries = loadEntries(40);
+    const today = dayOf(Date.now());
+    const month = today.slice(0, 7);
+    const day: Record<string, number> = {};
+    const mon: Record<string, number> = {};
+    for (const e of entries) {
+      const c = e.costUsd ?? 0;
+      const d = dayOf(e.startedAt);
+      if (d === today) day[e.app] = (day[e.app] ?? 0) + c;
+      if (d.startsWith(month)) mon[e.app] = (mon[e.app] ?? 0) + c;
+    }
+    const apps = new Set([...Object.keys(day), ...Object.keys(mon), ...Object.keys(s.budgets.all()).filter((a) => a !== '*')]);
+    const out: Record<string, ReturnType<typeof s.budgets.status>> = {};
+    for (const a of apps) out[a] = s.budgets.status(a, day[a] ?? 0, mon[a] ?? 0);
+    return out;
+  }
+  /** Estimated credit left per provider: the declared balance minus what the journal measured since then. */
+  function creditStates() {
+    const entries = loadEntries(366);
+    const spent: Record<string, number> = {};
+    for (const p of CREDIT_PROVIDERS) {
+      const asOf = (s.credits.get(p).as_of ?? 0) * 1000;
+      if (!asOf) continue;
+      spent[p] = entries.filter((e) => e.provider === p && e.startedAt >= asOf).reduce((sum, e) => sum + (e.costUsd ?? 0), 0);
+    }
+    return s.credits.status(spent);
+  }
+  const numOrNull = (v: unknown) => (v === null || v === undefined || v === '' ? null : Number.isFinite(Number(v)) ? Number(v) : NaN);
+
   async function chat(c: Call) {
     const { res, req, body } = c;
     const model = typeof body.model === 'string' ? body.model : '';
@@ -147,6 +186,8 @@ export function gatewayRoutes(s: ServerCtx): Route[] {
 
   return [
     { method: 'POST', path: '/v1/chat/completions', handle: chat },
+    // The path vvd-ai-proxy used, so tools pointed at the proxy keep working when pointed here.
+    { method: 'POST', path: '/ai/v1/chat/completions', handle: chat },
     {
       method: 'GET',
       path: '/v1/models',
@@ -161,6 +202,49 @@ export function gatewayRoutes(s: ServerCtx): Route[] {
         json(res, 200, { object: 'list', data });
       },
     },
+    // Images and the provider passthroughs of vvd-ai-proxy: the raw body goes to the provider unchanged.
+    { method: 'POST', path: '/ai/v1/images/generations', handle: ({ req, res, raw }) => imageRoute(req, res, r.registry, 'generations', raw) },
+    { method: 'POST', path: '/ai/v1/images/edits', handle: ({ req, res, raw }) => imageRoute(req, res, r.registry, 'edits', raw) },
+    { method: 'GET', path: /^\/anthropic\//, handle: ({ req, res, raw }) => anthropicPassthrough(req, res, r.registry, raw) },
+    { method: 'POST', path: /^\/anthropic\//, handle: ({ req, res, raw }) => anthropicPassthrough(req, res, r.registry, raw) },
+    { method: 'GET', path: /^\/gemini\//, handle: ({ req, res, raw }) => geminiPassthrough(req, res, r.registry, raw) },
+    { method: 'POST', path: /^\/gemini\//, handle: ({ req, res, raw }) => geminiPassthrough(req, res, r.registry, raw) },
+    // Budgets and credits. The proxy used PUT for these; POST is the same here.
+    { method: 'GET', path: '/api/budgets', handle: ({ res }) => json(res, 200, { budgets: s.budgets.all(), status: budgetStates() }) },
+    {
+      method: 'POST',
+      path: /^\/api\/budgets\/([^/]+)$/,
+      handle: ({ res, params, body }) => {
+        const monthly = numOrNull(body.monthly_usd), daily = numOrNull(body.daily_usd);
+        if (Number.isNaN(monthly) || Number.isNaN(daily)) return json(res, 400, { error: { message: 'Corps JSON attendu : {monthly_usd, daily_usd}' } });
+        s.budgets.set(decodeURIComponent(params[0]!), monthly, daily);
+        json(res, 200, { budgets: s.budgets.all(), status: budgetStates() });
+      },
+    },
+    { method: 'GET', path: '/api/credits', handle: ({ res }) => json(res, 200, { credits: creditStates(), note: 'Estimé : solde déclaré moins la dépense mesurée par autobots depuis. Les fournisseurs n\'exposent pas le solde réel.' }) },
+    {
+      method: 'POST',
+      path: /^\/api\/credits\/([a-z0-9_-]+)$/i,
+      handle: ({ res, params, body }) => {
+        const provider = decodeURIComponent(params[0]!);
+        if (!(CREDIT_PROVIDERS as readonly string[]).includes(provider)) return json(res, 404, { error: { message: `Fournisseur inconnu : ${provider}` } });
+        const balance = numOrNull(body.balance_usd), warn = numOrNull(body.warn_usd);
+        if (Number.isNaN(balance) || Number.isNaN(warn)) return json(res, 400, { error: { message: 'Corps JSON attendu : {balance_usd, warn_usd}' } });
+        s.credits.set(provider, balance, warn);
+        json(res, 200, { credits: creditStates() });
+      },
+    },
+    { method: 'GET', path: '/api/costs', handle: ({ res, url }) => { const days = clampDays(url.searchParams.get('days'), 30); json(res, 200, costsReport(loadEntries(days), days, Date.now())); } },
+    {
+      method: 'GET',
+      path: '/api/summary',
+      handle: ({ res, url }) => {
+        const days = clampDays(url.searchParams.get('days'), 1);
+        json(res, 200, summaryReport({ entries: loadEntries(days), days, now: Date.now(), budgets: budgetStates(), credits: creditStates() }));
+      },
+    },
+    { method: 'GET', path: /^\/api\/apps\/([^/]+)\/usage$/, handle: ({ res, params, url }) => { const days = clampDays(url.searchParams.get('days'), 7); json(res, 200, appUsageReport(loadEntries(days), decodeURIComponent(params[0]!), days, Date.now(), budgetStates())); } },
+    { method: 'GET', path: '/api/audit', handle: ({ res }) => json(res, 200, auditReport(loadEntries(30), [])) },
     // Live state of the feed: the snapshot also carries each provider's slots (running, waiting, current limit).
     // The Carte: callers and providers as nodes, their traffic today as edges (ui/views/carte.js).
     { method: 'GET', path: '/api/graph', handle: ({ res }) => json(res, 200, buildGraph({ now: Date.now(), entries: requests.recent, active: requests.activeList(), providers: r.registry.list().map((p) => ({ id: p.id, name: p.name, model: p.model, status: p.health.status })), lanes: r.registry.lanesView() })) },

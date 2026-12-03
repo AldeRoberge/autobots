@@ -305,3 +305,33 @@ describe('provider lanes', () => {
     assert.equal(registry.lanesView().find((l) => l.id === 'one')!.limit, 2);
   });
 });
+
+// ───────── routing: free providers before paid ones ─────────
+
+describe('routing cost order', () => {
+  it('answers from a free provider before a paid one, even when the paid one has the better priority', async () => {
+    const upstream = createServer(async (req, res) => {
+      await readBody(req).catch(() => ({}));
+      const who = req.url?.split('/')[1] ?? '';
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: who } }] }));
+    });
+    await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', () => r()));
+    const base = `http://127.0.0.1:${(upstream.address() as { port: number }).port}`;
+    const home = mkdtempSync(join(tmpdir(), 'ab-cost-'));
+    try {
+      mkdirSync(join(home, 'plugins'));
+      // "openai" with a priced model: paid. "freeprov" has no price: free. The paid one has the lower priority number.
+      writeFileSync(join(home, 'plugins', 'paid.mjs'), `export default { id: 'openai', name: 'Paid', vars: [], keyless: true, baseUrl: '${base}/paid/v1', model: 'gpt-4o', priority: 1 };\n`);
+      writeFileSync(join(home, 'plugins', 'free.mjs'), `export default { id: 'freeprov', name: 'Free', vars: [], keyless: true, baseUrl: '${base}/free/v1', model: 'some-model', priority: 50 };\n`);
+      const registry = new Registry(home, builtin.map((b) => b.id));
+      await registry.load();
+      const out = await registry.chat([{ role: 'user', content: 'hi' }], [], new AbortController().signal);
+      assert.equal(out.provider, 'freeprov');
+    } finally {
+      upstream.closeAllConnections();
+      await new Promise((r) => upstream.close(r));
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});

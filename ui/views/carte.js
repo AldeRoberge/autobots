@@ -26,7 +26,15 @@ const CARTE = {
   dragging: false,
   fitted: false,
   /** @type {ReturnType<typeof setInterval> | 0} */ timer: 0,
+  /** Providers' counts at the previous poll, to see who was used since. */
+  /** @type {Record<string, {requests: number, inFlight: number}>} */ prev: {},
+  /** Until when each provider blinks (ms since epoch). */
+  /** @type {Record<string, number>} */ blinkUntil: {},
 };
+const BLINK_MS = 1400;
+
+/** Cost for display: '$1.23', or 'Gratuit' when nothing was charged. */
+const costLabel = (/** @type {number} */ n) => (n > 0 ? (n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`) : 'Gratuit');
 
 function load(/** @type {string} */ key, /** @type {any} */ fallback) {
   try { return JSON.parse(localStorage.getItem(key) || 'null') ?? fallback; } catch { return fallback; }
@@ -98,12 +106,20 @@ function paint() {
         a.errors ? h('span', { class: 'cnt q on' }, `${a.errors} errors`) : null)), n));
   });
 
+  const now = Date.now();
+  for (const p of d.providers) {
+    const before = CARTE.prev[p.id];
+    const used = before && (p.requests > before.requests || p.inFlight > 0);
+    if (used) CARTE.blinkUntil[p.id] = now + BLINK_MS;
+    CARTE.prev[p.id] = { requests: p.requests, inFlight: p.inFlight };
+  }
   d.providers.forEach((/** @type {any} */ p, /** @type {number} */ i) => {
     const n = place(`prov:${p.id}`, 1, i);
+    const blink = (CARTE.blinkUntil[p.id] ?? 0) > now ? ' blink' : '';
     const slots = p.limit ? `${p.inFlight}/${p.limit} slots` : 'no slots yet';
-    world.appendChild(nodeEl(`prov:${p.id}`, h('div', { class: 'nd prov carte-n' + (p.inFlight ? ' busy' : '') + (p.status === 'error' ? ' quiet' : ''), style: `--c:${colorOf(p.id)}` },
+    world.appendChild(nodeEl(`prov:${p.id}`, h('div', { class: 'nd prov carte-n' + (p.inFlight ? ' busy' : '') + (p.status === 'error' ? ' quiet' : '') + blink, style: `--c:${colorOf(p.id)}` },
       h('div', { class: 'h' }, h('span', { class: 't' }, p.name)),
-      h('div', { class: 'big' }, money(p.costUsd)),
+      h('div', { class: 'big' }, costLabel(p.costUsd)),
       h('div', { class: 'sm' }, `${p.requests} requests today${p.errors ? ` · ${p.errors} failed` : ''}`),
       h('div', { class: 'cnts' },
         h('span', { class: 'cnt r' + (p.inFlight ? ' on' : '') }, slots),
@@ -112,8 +128,20 @@ function paint() {
   });
 
   drawWires();
+  paintTop();
   paintSide();
   if (!CARTE.fitted && d.apps.length + d.providers.length) fit();
+}
+
+/** The five providers used most today, as chips in the top right: a chip blinks while its provider is in use. */
+function paintTop() {
+  const box = CARTE.host?.querySelector('.carte-top');
+  const d = CARTE.data;
+  if (!box || !d) return;
+  const now = Date.now();
+  const top = [...d.providers].sort((a, b) => b.requests - a.requests || b.inFlight - a.inFlight).slice(0, 5);
+  box.replaceChildren(...top.map((/** @type {any} */ p) => h('span', { class: 'carte-chip' + ((CARTE.blinkUntil[p.id] ?? 0) > now ? ' blink' : ''), style: `--c:${colorOf(p.id)}`, title: `${p.name}: ${p.requests} requests today` },
+    h('span', { class: 'dot' }), p.name, ' ', h('b', null, String(p.requests)), p.costUsd > 0 ? h('span', { class: 'cost' }, ` ${costLabel(p.costUsd)}`) : h('span', { class: 'free' }, ' gratuit'))));
 }
 
 /** A node element, wired to the drag and click handlers of the engine. */
@@ -237,6 +265,7 @@ export function carteView() {
       ? `${CARTE.data.totals.requests} requests today · ${money(CARTE.data.totals.costUsd)} · ${CARTE.data.totals.running} running`
       : 'Waiting for the first requests…'),
     h('span', { class: 'grow' }),
+    h('div', { class: 'carte-top' }),
     h('button', { class: 'btn sm', onclick: () => resetLayout() }, 'Reset layout'));
   host.appendChild(hdr);
   // The canvas is attached after this view is in the page, so it can measure itself.

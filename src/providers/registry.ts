@@ -7,6 +7,7 @@ import { builtin } from './builtin.ts';
 import { chat, listModels, ping, type QuotaWindow } from './client.ts';
 import type { ProviderStat } from '../types.ts';
 import { estimateCallTokens, type QuotaHint } from '../usage.ts';
+import { priceFor, readOverrides } from '../pricing.ts';
 import { ProviderError, type ChatMessage, type ErrorKind, type ProviderPlugin, type Resolved } from './types.ts';
 
 /** What a caller learns about each attempt of one chat call, as it happens: a start, then an end. */
@@ -82,8 +83,11 @@ export class Registry {
   ops?: Ops;
   private home: string;
   private disabled: string[];
+  /** Price overrides from <home>/pricing.json, read once. */
+  private prices: Record<string, [number, number]>;
   constructor(home: string, disabled: string[] = []) {
     this.home = home;
+    this.prices = readOverrides(home);
     this.disabled = disabled;
   }
 
@@ -330,6 +334,11 @@ export class Registry {
     const l = this.lane(p);
     return (l.inFlight + l.waiters.length) / l.limit;
   }
+  /** Price per million tokens (input + output) for a provider's model. 0 means free, or unknown: never invented as paid. */
+  private unitCost(p: Resolved): number {
+    const pr = priceFor(p.id, p.model, this.prices);
+    return pr ? pr[0] + pr[1] : 0;
+  }
   /** Hands free slots to waiting calls. */
   private pump(l: Lane) {
     while (l.waiters.length && l.inFlight < l.limit) {
@@ -381,7 +390,8 @@ export class Registry {
       order = [...order.slice(k), ...order.slice(0, k)];
     } else if (order.length > 1) {
       // Spread the work: the least busy provider first; the priority order only breaks ties.
-      order = [...order].sort((a, b) => this.busyness(a) - this.busyness(b) || a.priority - b.priority);
+      // Free providers first, then the cheapest paid one. Among equals: the least busy, then the priority order.
+      order = [...order].sort((a, b) => this.unitCost(a) - this.unitCost(b) || this.busyness(a) - this.busyness(b) || a.priority - b.priority);
     }
     // Shown live on the Activity page, nested under whatever asked (a scout, a task, a goal).
     const first = order[0];
