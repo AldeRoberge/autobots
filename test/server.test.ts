@@ -801,7 +801,11 @@ describe('subscriptions routes', () => {
   it('saves the expected accounts and email settings, shows them as gaps, and never sends the SMTP password', async () => {
     let r = await post(hx.url, '/api/subscriptions/expected', { emails: ['A@example.com', 'b@example.com', 'a@example.com'] });
     assert.equal(r.status, 200);
-    assert.deepEqual((await r.json()).expected, ['a@example.com', 'b@example.com']);
+    assert.deepEqual((await r.json()).expected, [{ provider: 'claude', email: 'a@example.com' }, { provider: 'claude', email: 'b@example.com' }]);
+    assert.equal((await post(hx.url, '/api/subscriptions/expected', { expected: [{ provider: 'myspace', email: 'a@example.com' }] })).status, 400);
+    r = await post(hx.url, '/api/subscriptions/expected', { expected: [{ provider: 'claude', email: 'A@example.com' }, { provider: 'claude', email: 'b@example.com' }, { provider: 'cursor', email: 'a@example.com' }] });
+    assert.equal(r.status, 200);
+    assert.deepEqual((await r.json()).expected.map((e: Json) => `${e.provider}|${e.email}`), ['claude|a@example.com', 'claude|b@example.com', 'cursor|a@example.com']);
     assert.equal((await post(hx.url, '/api/subscriptions/expected', { emails: ['not an email'] })).status, 400);
     assert.equal((await post(hx.url, '/api/subscriptions/email', { to: 'x@example.com, y@example.com' })).status, 400);
     r = await post(hx.url, '/api/subscriptions/email', { to: 'me@example.com', thresholds: [90, 50], digest: 'weekly' });
@@ -814,7 +818,7 @@ describe('subscriptions routes', () => {
     const text = await res.text();
     assert.ok(!text.includes('s3cret-pass'), 'the SMTP password must never reach a browser');
     const s = JSON.parse(text).subscriptions;
-    assert.deepEqual(s.subscriptions.map((x: Json) => [x.email, x.state]), [['a@example.com', 'not-linked'], ['b@example.com', 'not-linked']]);
+    assert.deepEqual(s.subscriptions.map((x: Json) => [x.provider, x.email, x.state]), [['claude', 'a@example.com', 'not-linked'], ['claude', 'b@example.com', 'not-linked'], ['cursor', 'a@example.com', 'not-linked']]);
     assert.equal(s.fleet.level, 'no-data');
     assert.deepEqual(s.email.thresholds, [50, 90]);
     assert.equal(s.email.digest, 'weekly');

@@ -77,7 +77,7 @@ export function render(force) {
   paintTabbar(counts);
   $('#nav').replaceChildren(...navTabs().flatMap(([k, label]) => [
     k === 'providers' ? h('div', { class: 'nav-sep', role: 'separator' }) : null,
-    h('a', { href: `#${k}`, 'aria-current': navCur === k ? 'page' : null }, tabIcon(k), label, counts[k] || counts[k] === 0 ? h('span', { class: `cnt${(k === 'home' && blocked) || (k === 'usage' && ['slow-down', 'out'].includes(S.subscriptions?.fleet?.level)) ? ' attn' : ''}`, ...(k === 'usage' ? { title: 'Left across all Claude subscriptions this week' } : {}) }, counts[k]) : null),
+    h('a', { href: `#${k}`, 'aria-current': navCur === k ? 'page' : null }, tabIcon(k), label, counts[k] || counts[k] === 0 ? h('span', { class: `cnt${(k === 'home' && blocked) || (k === 'usage' && ['slow-down', 'out'].includes(S.subscriptions?.fleet?.level)) ? ' attn' : ''}`, ...(k === 'usage' ? { title: 'Left across all subscriptions this cycle' } : {}) }, counts[k]) : null),
   ]).filter(Boolean));
   paintCrumbs();
   sizeHeader();

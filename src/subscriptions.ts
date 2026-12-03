@@ -4,15 +4,17 @@ import type { AccountSnapshot, WindowUsage } from './accounts.ts';
 import type { Sample } from './history.ts';
 
 /**
- * The Subscriptions dashboard: every Claude subscription you expect to have, how much of each is left, how fast it is
- * being used and when it would run out at that pace.
+ * The Subscriptions dashboard: every Claude, Codex (ChatGPT), Cursor and Antigravity subscription you expect to have, how
+ * much of each is left, how fast it is being used and when it would run out at that pace.
  *
- * The numbers are the ones the Accounts watcher already reads from Anthropic (the 5-hour and 7-day windows, as a percent
- * used and a reset time). Nothing here is measured that the provider did not report: the rate and the run-out time are
- * projections, and say so. An account that is expected but not signed in yet is listed as a gap, never as 0% used.
+ * The numbers are the ones the Accounts watcher already reads: Anthropic's 5-hour and 7-day windows, ChatGPT's 5-hour and
+ * weekly windows for Codex, Cursor's billing cycle, and Antigravity's hand-entered windows from data/manual.json. Each
+ * subscription is judged by its main window (the week, or Cursor's month). Nothing here is measured that the provider did
+ * not report: the rate and the run-out time are projections, and say so. An account that is expected but not signed in yet
+ * is listed as a gap, never as 0% used.
  *
- * data/subscriptions.json, edited from the dashboard:
- *   { "expected": ["you@example.com", ...],
+ * data/subscriptions.json, edited from the dashboard (a bare address is a Claude account):
+ *   { "expected": ["you@example.com", { "provider": "cursor", "email": "you@example.com" }, ...],
  *     "email": { "to": "you@example.com", "enabled": true, "thresholds": [50, 75, 90], "digest": "daily", "digestHour": 8, "perAccount": true },
  *     "smtp": { "host": "smtp.gmail.com", "port": 465, "security": "tls", "user": "you@example.com", "pass": "app password", "from": "you@example.com" } }
  * The SMTP password stays in that file (owner-only) and is never sent to a browser. AUTOBOTS_SMTP_URL
@@ -21,9 +23,9 @@ import type { Sample } from './history.ts';
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-/** How long each window Anthropic reports lasts, to know where its cycle started. */
-export const WINDOW_MS: Record<string, number> = { '5-hour': 5 * HOUR, '7-day': 7 * DAY, '7-day Opus': 7 * DAY };
-/** The window a subscription is judged by: the weekly one. The 5-hour one refills within the session. */
+/** How long the fixed windows providers report last, to know where a cycle started. Monthly ones are worked out on the calendar. */
+export const WINDOW_MS: Record<string, number> = { '5-hour': 5 * HOUR, '7-day': 7 * DAY, '7-day Opus': 7 * DAY, Weekly: 7 * DAY, Daily: DAY };
+/** Claude's weekly window. The 5-hour one refills within the session. */
 export const WEEKLY = '7-day';
 export const SESSION = '5-hour';
 /** How far back the "recent" rate looks. */
@@ -36,6 +38,51 @@ const CYCLE_MIN_ELAPSED = 2 * HOUR;
 /** How far ahead the fleet projection looks, in steps. */
 const SIM_HORIZON = 8 * DAY;
 const SIM_STEP = 15 * 60_000;
+
+// ───────────────────────── providers ─────────────────────────
+
+/** The subscriptions this tab follows. Codex is the ChatGPT plan; Antigravity has no usage API and comes from data/manual.json. */
+export type SubProvider = 'claude' | 'codex' | 'cursor' | 'antigravity';
+export const SUB_PROVIDERS: SubProvider[] = ['claude', 'codex', 'cursor', 'antigravity'];
+export const PROVIDER_NAME: Record<SubProvider, string> = { claude: 'Claude', codex: 'Codex', cursor: 'Cursor', antigravity: 'Antigravity' };
+/** The window each provider's subscription is judged by, in order of preference. Other providers fall back on the label. */
+const MAIN_WINDOW: Record<SubProvider, string[]> = { claude: ['7-day'], codex: ['Weekly'], cursor: ['Billing cycle'], antigravity: [] };
+/** The OpenAI API accounts are a spend, not a subscription: they stay on the Providers tab. */
+export const subProvider = (p: string): SubProvider | null => (SUB_PROVIDERS.includes(p as SubProvider) ? (p as SubProvider) : null);
+
+export type Period = 'week' | 'month' | 'day' | 'session' | 'cycle';
+/** What a window's label says about its length. */
+export function windowPeriod(label: string): Period {
+  if (/^5-hour$|hour/i.test(label)) return 'session';
+  if (/7-day|week/i.test(label)) return 'week';
+  if (/month|billing/i.test(label)) return 'month';
+  if (/^daily$|^day$|24-hour/i.test(label)) return 'day';
+  return 'cycle';
+}
+/** When the cycle that ends at `resetsAt` began: the window length back, or one calendar month back. null when unknown. */
+export function windowStart(label: string, resetsAt: number | null): number | null {
+  if (resetsAt == null) return null;
+  const len = WINDOW_MS[label];
+  if (len) return resetsAt - len;
+  const p = windowPeriod(label);
+  if (p === 'week') return resetsAt - 7 * DAY;
+  if (p === 'day') return resetsAt - DAY;
+  if (p === 'month') {
+    const d = new Date(resetsAt);
+    d.setMonth(d.getMonth() - 1);
+    return d.getTime();
+  }
+  return null;
+}
+/** The window a subscription is judged by: the provider's own, else the weekly-looking one, else a monthly one, else the first with a number. */
+export function mainWindow(provider: SubProvider, windows: readonly WindowUsage[]): WindowUsage | undefined {
+  for (const label of MAIN_WINDOW[provider]) {
+    const w = windows.find((x) => x.label === label);
+    if (w) return w;
+  }
+  const known = windows.filter((w) => w.usedPercent != null && windowPeriod(w.label) !== 'session');
+  return known.find((w) => windowPeriod(w.label) === 'week') ?? known.find((w) => windowPeriod(w.label) === 'month') ?? known[0];
+}
 
 // ───────────────────────── settings file ─────────────────────────
 
@@ -61,8 +108,13 @@ export interface SmtpSettings {
   pass: string;
   from: string;
 }
+/** One account you pay for, by the address it signs in with. */
+export interface Expected {
+  provider: SubProvider;
+  email: string;
+}
 export interface SubscriptionsFile {
-  expected: string[];
+  expected: Expected[];
   email: EmailPrefs;
   smtp: SmtpSettings | null;
 }
@@ -80,11 +132,13 @@ export const isEmail = (s: string) => /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$
 export function parseSubscriptions(raw: unknown): SubscriptionsFile {
   const r = rec(raw);
   const seen = new Set<string>();
-  const expected = (Array.isArray(r.expected) ? r.expected : []).flatMap((e) => {
+  // A bare address is a Claude account (the file's first format); { provider, email } names another provider.
+  const expected = (Array.isArray(r.expected) ? r.expected : []).flatMap((e): Expected[] => {
     const s = str(typeof e === 'string' ? e : rec(e).email).toLowerCase();
-    if (!isEmail(s) || seen.has(s)) return [];
-    seen.add(s);
-    return [s];
+    const provider = typeof e === 'string' ? 'claude' : subProvider(str(rec(e).provider).toLowerCase() || 'claude');
+    if (!provider || !isEmail(s) || seen.has(`${provider}|${s}`)) return [];
+    seen.add(`${provider}|${s}`);
+    return [{ provider, email: s }];
   });
   const e = rec(r.email);
   const to = str(e.to).toLowerCase();
@@ -175,9 +229,10 @@ export interface WindowStat {
 
 export type SubState = 'live' | 'needs-signin' | 'error' | 'not-linked';
 export interface Subscription {
+  provider: SubProvider;
   /** The email you listed, or the account's own label for one you did not list. */
   email: string;
-  /** The watcher's id ("claude:cli", "claude:0"), null when not linked. */
+  /** The watcher's id ("claude:cli", "claude:0", "codex:cli", "cursor:0", or a manual entry's), null when not linked. */
   accountId: string | null;
   expected: boolean;
   state: SubState;
@@ -185,19 +240,30 @@ export interface Subscription {
   error: string | null;
   fetchedAt: number | null;
   source: string | null;
+  /** The main window: the week for Claude, Codex and most Antigravity entries, the billing cycle (a month) for Cursor. */
   weekly: WindowStat | null;
+  /** How long that main window is, for the wording ("left this week", "left this month"). */
+  period: Period | null;
   session: WindowStat | null;
   opus: WindowStat | null;
-  /** Weekly use over the current cycle: [time, percent used], oldest first, for the chart. */
+  /** Use of the main window over the current cycle: [time, percent used], oldest first, for the chart. */
   series: [number, number][];
 }
 
 export type Level = 'no-data' | 'ok' | 'watch' | 'slow-down' | 'out';
+/** One provider's subscriptions together, for the hero's breakdown. */
+export interface ProviderFleet extends Fleet {
+  provider: SubProvider;
+  name: string;
+  /** Every subscription of this provider on the page, counted or not. */
+  total: number;
+}
+
 export interface Fleet {
   /** Subscriptions with numbers, counted in the totals. */
   counted: number;
   expected: number;
-  /** Average weekly percent used across counted subscriptions: "you've used 52% of all your Claude subscriptions". */
+  /** Average percent used of each counted subscription's main window: "you've used 52% of all your subscriptions". */
   usedPercent: number | null;
   leftPercent: number | null;
   /** Where even use would put the fleet now (average of each one's pace). */
@@ -220,12 +286,16 @@ export interface Gap {
   kind: 'not-linked' | 'needs-signin' | 'error' | 'no-email-to' | 'no-smtp' | 'little-history' | 'no-expected';
   text: string;
   email?: string;
+  provider?: SubProvider;
 }
 
 export interface SubscriptionsView {
   now: number;
   subscriptions: Subscription[];
+  /** Every subscription together. */
   fleet: Fleet;
+  /** Each provider with at least one subscription on the page, in SUB_PROVIDERS order. */
+  providers: ProviderFleet[];
   gaps: Gap[];
   email: Omit<EmailPrefs, never> & { smtp: { configured: boolean; source: 'env' | 'file' | null; host: string; port: number | null; security: SmtpSecurity | null; user: string; from: string; hasPassword: boolean } };
   mail: MailLogEntry[];
@@ -271,10 +341,10 @@ export function cycleSeries(samples: readonly Sample[], account: string, window:
 
 export function windowStat(w: WindowUsage, series: [number, number][], now: number): WindowStat | null {
   if (w.usedPercent == null) return null;
-  const len = WINDOW_MS[w.label] ?? null;
   const fresh = w.resetsAt != null && w.resetsAt <= now;
   const used = fresh ? 0 : clampPct(w.usedPercent);
-  const startsAt = !fresh && w.resetsAt != null && len ? w.resetsAt - len : null;
+  const startsAt = fresh ? null : windowStart(w.label, w.resetsAt);
+  const len = startsAt != null && w.resetsAt != null ? w.resetsAt - startsAt : null;
   const resetsAt = fresh ? null : w.resetsAt;
   const pacePercent = startsAt != null && len ? round1(clampPct((100 * (now - startsAt)) / len)) : null;
 
@@ -312,7 +382,7 @@ export function windowStat(w: WindowUsage, series: [number, number][], now: numb
 /** Steps every counted subscription forward at its own rate, refilling each at its reset, and finds when one, then all, hit 100%. */
 export function projectFleet(subs: { email: string; w: WindowStat }[], now: number): { firstOutAt: number | null; firstOutEmail: string | null; allOutAt: number | null } {
   if (!subs.length) return { firstOutAt: null, firstOutEmail: null, allOutAt: null };
-  const st = subs.map(({ email, w }) => ({ email, used: w.usedPercent, rate: w.ratePerHour ?? 0, reset: w.resetsAt, len: WINDOW_MS[w.label] ?? 7 * DAY }));
+  const st = subs.map(({ email, w }) => ({ email, used: w.usedPercent, rate: w.ratePerHour ?? 0, reset: w.resetsAt, len: w.resetsAt != null && w.startsAt != null ? w.resetsAt - w.startsAt : 7 * DAY }));
   let firstOutAt: number | null = null;
   let firstOutEmail: string | null = null;
   // Look as far as the last of the current resets: by then every subscription has refilled once, and further out the
@@ -345,37 +415,12 @@ const fmtDay = (t: number, now: number) => {
   return sameDay ? `today at ${time}` : `${d.toLocaleDateString('en-US', { weekday: 'long' })} at ${time}`;
 };
 
-export function buildSubscriptions(accounts: readonly AccountSnapshot[], samples: readonly Sample[], file: SubscriptionsFile, now: number, env: NodeJS.ProcessEnv = process.env, mail: MailLogEntry[] = []): SubscriptionsView {
-  const claude = accounts.filter((a) => a.provider === 'claude');
-  const byEmail = new Map(claude.filter((a) => a.label.includes('@')).map((a) => [a.label.toLowerCase(), a]));
-  const listed = new Set(file.expected);
-  const rows: { email: string; expected: boolean; a: AccountSnapshot | undefined }[] = [
-    ...file.expected.map((email) => ({ email, expected: true, a: byEmail.get(email) })),
-    // A signed-in Claude account you did not list still counts: it is a subscription autobots can use.
-    ...claude.filter((a) => !listed.has(a.label.toLowerCase())).map((a) => ({ email: a.label, expected: false, a })),
-  ];
+const PERIOD_WORD: Record<Period, string> = { week: 'week', month: 'month', day: 'day', session: 'session', cycle: 'cycle' };
 
-  const subscriptions: Subscription[] = rows.map(({ email, expected, a }) => {
-    if (!a) return { email, accountId: null, expected, state: 'not-linked', plan: null, error: null, fetchedAt: null, source: null, weekly: null, session: null, opus: null, series: [] };
-    const find = (label: string) => a.windows.find((w) => w.label === label);
-    const stat = (label: string) => {
-      const w = find(label);
-      if (!w) return null;
-      const len = WINDOW_MS[label];
-      const startsAt = w.resetsAt != null && len ? w.resetsAt - len : null;
-      return windowStat(w, cycleSeries(samples, a.id, label, startsAt), now);
-    };
-    const weekly = stat(WEEKLY);
-    const wk = find(WEEKLY);
-    const series = weekly && !weekly.fresh ? cycleSeries(samples, a.id, WEEKLY, weekly.startsAt) : [];
-    // The live reading is the newest point, even when history has not caught up with it yet.
-    if (weekly && !weekly.fresh && a.fetchedAt != null && wk?.usedPercent != null && (!series.length || series.at(-1)![0] < a.fetchedAt)) series.push([a.fetchedAt, wk.usedPercent]);
-    const state: SubState = a.status === 'ok' ? 'live' : a.status === 'auth-required' ? 'needs-signin' : 'error';
-    return { email, accountId: a.id, expected, state, plan: a.plan, error: a.error, fetchedAt: a.fetchedAt, source: a.source, weekly, session: stat(SESSION), opus: stat('7-day Opus'), series };
-  });
-
-  // Totals count subscriptions with a weekly number; an account with an error keeps its last good numbers, which still count.
-  const counted = subscriptions.filter((s) => s.weekly && s.state !== 'not-linked');
+/** The totals, projection, level and headline of a set of subscriptions. `noun` is "subscription" or "Cursor subscription". */
+function summarize(subs: readonly Subscription[], expected: number, now: number, noun: string): Fleet {
+  // Totals count subscriptions with a main-window number; an account with an error keeps its last good numbers, which still count.
+  const counted = subs.filter((s) => s.weekly && s.state !== 'not-linked');
   const avg = (xs: number[]) => (xs.length ? round1(xs.reduce((a, b) => a + b, 0) / xs.length) : null);
   const usedPercent = avg(counted.map((s) => s.weekly!.usedPercent));
   const paces = counted.map((s) => s.weekly!.pacePercent).filter((n): n is number => n != null);
@@ -391,47 +436,91 @@ export function buildSubscriptions(accounts: readonly AccountSnapshot[], samples
   }
   const resets = counted.map((s) => s.weekly!.resetsAt).filter((n): n is number => n != null);
   const nextResetAt = resets.length ? Math.min(...resets) : null;
+  // On the all-providers headline, the provider says which of the same address's subscriptions is meant.
+  const mixed = noun === 'subscription' && new Set(subs.map((s) => s.provider)).size > 1;
+  const who = (s: Subscription) => (mixed ? `${s.email} (${PROVIDER_NAME[s.provider]})` : s.email);
 
   let level: Level = 'no-data';
-  let headline = 'No Claude subscription has reported usage yet.';
+  let headline = `No ${noun} has reported usage yet.`;
   if (counted.length && usedPercent != null) {
     const allOut = counted.every((s) => s.weekly!.usedPercent >= 100);
     const ahead = pacePercent != null && usedPercent - pacePercent >= 10;
     const someBeforeReset = counted.some((s) => s.weekly!.outBeforeReset);
     if (allOut) {
       level = 'out';
-      headline = `Every Claude subscription is used up.${nextResetAt ? ` The first one refills ${fmtDay(nextResetAt, now)}.` : ''}`;
+      headline = `Every ${noun} is used up.${nextResetAt ? ` The first one refills ${fmtDay(nextResetAt, now)}.` : ''}`;
     } else if (proj.allOutAt != null || ahead) {
       level = 'slow-down';
       headline = proj.allOutAt != null
-        ? `Slow down: at this pace every subscription is used up ${fmtDay(proj.allOutAt, now)}.`
+        ? `Slow down: at this pace every ${noun} is used up ${fmtDay(proj.allOutAt, now)}.`
         : `Slow down: ${Math.round(usedPercent)}% used, ${Math.round(usedPercent - pacePercent!)} points ahead of an even pace.`;
     } else if (someBeforeReset) {
       level = 'watch';
       const first = counted.filter((s) => s.weekly!.outBeforeReset).sort((a, b) => a.weekly!.runsOutAt! - b.weekly!.runsOutAt!)[0]!;
-      headline = `On track overall, but ${first.email} runs out ${fmtDay(first.weekly!.runsOutAt!, now)}, before it resets.`;
+      headline = `On track overall, but ${who(first)} runs out ${fmtDay(first.weekly!.runsOutAt!, now)}, before it resets.`;
     } else {
       level = 'ok';
-      headline = `On track: ${Math.round(100 - usedPercent)}% left across ${counted.length} subscription${counted.length === 1 ? '' : 's'}, and none runs out before it resets.`;
+      headline = `On track: ${Math.round(100 - usedPercent)}% left across ${counted.length} ${noun}${counted.length === 1 ? '' : 's'}, and none runs out before it resets.`;
     }
   }
+  return { counted: counted.length, expected, usedPercent, leftPercent: usedPercent == null ? null : round1(100 - usedPercent), pacePercent, ratePerHour, ...proj, nextResetAt, level, headline };
+}
+
+export function buildSubscriptions(accounts: readonly AccountSnapshot[], samples: readonly Sample[], file: SubscriptionsFile, now: number, env: NodeJS.ProcessEnv = process.env, mail: MailLogEntry[] = []): SubscriptionsView {
+  const key = (provider: string, email: string) => `${provider}|${email.toLowerCase()}`;
+  const tracked = accounts.flatMap((a) => {
+    const provider = subProvider(a.provider);
+    return provider ? [{ provider, a }] : [];
+  });
+  const byKey = new Map(tracked.filter(({ a }) => a.label.includes('@')).map(({ provider, a }) => [key(provider, a.label), a]));
+  const listed = new Set(file.expected.map((e) => key(e.provider, e.email)));
+  const rows: { provider: SubProvider; email: string; expected: boolean; a: AccountSnapshot | undefined }[] = [
+    ...file.expected.map((e) => ({ provider: e.provider, email: e.email, expected: true, a: byKey.get(key(e.provider, e.email)) })),
+    // A signed-in account you did not list still counts: it is a subscription autobots can use.
+    ...tracked.filter(({ provider, a }) => !listed.has(key(provider, a.label))).map(({ provider, a }) => ({ provider, email: a.label, expected: false, a })),
+  ];
+
+  const subscriptions: Subscription[] = rows.map(({ provider, email, expected, a }) => {
+    if (!a) return { provider, email, accountId: null, expected, state: 'not-linked', plan: null, error: null, fetchedAt: null, source: null, weekly: null, period: null, session: null, opus: null, series: [] };
+    const stat = (w: WindowUsage | undefined) => (w ? windowStat(w, cycleSeries(samples, a.id, w.label, windowStart(w.label, w.resetsAt)), now) : null);
+    const main = mainWindow(provider, a.windows);
+    const weekly = stat(main);
+    const series = weekly && main && !weekly.fresh ? cycleSeries(samples, a.id, main.label, weekly.startsAt) : [];
+    // The live reading is the newest point, even when history has not caught up with it yet.
+    if (weekly && !weekly.fresh && a.fetchedAt != null && main?.usedPercent != null && (!series.length || series.at(-1)![0] < a.fetchedAt)) series.push([a.fetchedAt, main.usedPercent]);
+    const state: SubState = a.status === 'ok' ? 'live' : a.status === 'auth-required' ? 'needs-signin' : 'error';
+    const session = a.windows.find((w) => w !== main && windowPeriod(w.label) === 'session');
+    const opus = a.windows.find((w) => w !== main && w.label === '7-day Opus');
+    return { provider, email, accountId: a.id, expected, state, plan: a.plan, error: a.error, fetchedAt: a.fetchedAt, source: a.source, weekly, period: main ? windowPeriod(main.label) : null, session: stat(session), opus: stat(opus), series };
+  });
+
+  const fleet = summarize(subscriptions, file.expected.length, now, 'subscription');
+  const providers: ProviderFleet[] = SUB_PROVIDERS.flatMap((p) => {
+    const mine = subscriptions.filter((s) => s.provider === p);
+    if (!mine.length) return [];
+    return [{ ...summarize(mine, file.expected.filter((e) => e.provider === p).length, now, `${PROVIDER_NAME[p]} subscription`), provider: p, name: PROVIDER_NAME[p], total: mine.length }];
+  });
 
   const { smtp, source } = activeSmtp(file, env);
   const gaps: Gap[] = [];
-  if (!file.expected.length) gaps.push({ kind: 'no-expected', text: 'List the Claude accounts you pay for, so a missing one shows up here instead of silently not counting.' });
+  if (!file.expected.length) gaps.push({ kind: 'no-expected', text: 'List the accounts you pay for (Claude, Codex, Cursor, Antigravity), so a missing one shows up here instead of silently not counting.' });
   for (const s of subscriptions) {
-    if (s.state === 'not-linked') gaps.push({ kind: 'not-linked', email: s.email, text: `${s.email} is not signed in to autobots, so its usage is unknown and not in the totals.` });
-    else if (s.state === 'needs-signin') gaps.push({ kind: 'needs-signin', email: s.email, text: `${s.email} needs signing in again: ${s.error ?? 'its token expired'}.` });
-    else if (s.state === 'error') gaps.push({ kind: 'error', email: s.email, text: `${s.email} could not be read: ${s.error ?? 'unknown error'}. The last good numbers are shown.` });
+    const name = `${s.email} (${PROVIDER_NAME[s.provider]})`;
+    const unlinked = s.provider === 'antigravity' ? 'has no entry in data/manual.json' : 'is not signed in to autobots';
+    if (s.state === 'not-linked') gaps.push({ kind: 'not-linked', email: s.email, provider: s.provider, text: `${name} ${unlinked}, so its usage is unknown and not in the totals.` });
+    else if (s.state === 'needs-signin') gaps.push({ kind: 'needs-signin', email: s.email, provider: s.provider, text: `${name} needs signing in again: ${s.error ?? 'its token expired'}.` });
+    else if (s.state === 'error') gaps.push({ kind: 'error', email: s.email, provider: s.provider, text: `${name} could not be read: ${s.error ?? 'unknown error'}. The last good numbers are shown.` });
   }
-  if (counted.length && counted.every((s) => s.weekly!.rateBasis !== 'recent')) gaps.push({ kind: 'little-history', text: 'Rates are the average since each week started. After a few hours of readings they follow the last 24 hours instead.' });
+  const counted = subscriptions.filter((s) => s.weekly && s.state !== 'not-linked');
+  if (counted.length && counted.every((s) => s.weekly!.rateBasis !== 'recent')) gaps.push({ kind: 'little-history', text: 'Rates are the average since each cycle started. After a few hours of readings they follow the last 24 hours instead.' });
   if (!file.email.to) gaps.push({ kind: 'no-email-to', text: 'No address to email usage updates to.' });
   if (!smtp) gaps.push({ kind: 'no-smtp', text: 'No mail server set, so usage emails cannot be sent.' });
 
   return {
     now,
     subscriptions,
-    fleet: { counted: counted.length, expected: file.expected.length, usedPercent, leftPercent: usedPercent == null ? null : round1(100 - usedPercent), pacePercent, ratePerHour, ...proj, nextResetAt, level, headline },
+    fleet,
+    providers,
     gaps,
     email: {
       ...file.email,
@@ -441,14 +530,22 @@ export function buildSubscriptions(accounts: readonly AccountSnapshot[], samples
   };
 }
 
+/** "left this week", "left this month": how a subscription's main window reads. */
+export const periodWord = (p: Period | null) => PERIOD_WORD[p ?? 'week'];
+
 /** What the hosted read-only copy may show: no email addresses, no mail settings. */
 export function sanitizeSubscriptions(v: SubscriptionsView): SubscriptionsView {
-  const alias = new Map(v.subscriptions.map((s, i) => [s.email, `Claude subscription ${i + 1}`]));
+  // Numbered per provider ("Cursor subscription 2"). The same address can be on two providers: free text uses its first alias.
+  const n: Partial<Record<SubProvider, number>> = {};
+  const rowAlias = v.subscriptions.map((s) => `${PROVIDER_NAME[s.provider]} subscription ${(n[s.provider] = (n[s.provider] ?? 0) + 1)}`);
+  const alias = new Map<string, string>();
+  v.subscriptions.forEach((s, i) => alias.has(s.email) || alias.set(s.email, rowAlias[i]!));
   const hide = (t: string) => [...alias].reduce((acc, [e, a]) => acc.split(e).join(a), t);
   return {
     ...v,
-    subscriptions: v.subscriptions.map((s) => ({ ...s, email: alias.get(s.email)! })),
+    subscriptions: v.subscriptions.map((s, i) => ({ ...s, email: rowAlias[i]! })),
     fleet: { ...v.fleet, firstOutEmail: v.fleet.firstOutEmail ? alias.get(v.fleet.firstOutEmail) ?? null : null, headline: hide(v.fleet.headline) },
+    providers: v.providers.map((p) => ({ ...p, firstOutEmail: p.firstOutEmail ? alias.get(p.firstOutEmail) ?? null : null, headline: hide(p.headline) })),
     gaps: v.gaps.map((g) => ({ ...g, text: hide(g.text), email: g.email ? alias.get(g.email) : undefined })),
     email: { ...v.email, to: v.email.to ? 'hidden' : '', smtp: { ...v.email.smtp, host: '', user: '', from: '' } },
     mail: v.mail.map((m) => ({ ...m, subject: hide(m.subject), error: m.error ? hide(m.error) : undefined })),

@@ -3,13 +3,13 @@ import { join } from 'node:path';
 import { sendMail, type Mail } from './smtp.ts';
 import type { AccountSnapshot } from './accounts.ts';
 import { readHistory } from './history.ts';
-import { activeSmtp, buildSubscriptions, readSubscriptions, type MailLogEntry, type Subscription, type SubscriptionsFile, type SubscriptionsView } from './subscriptions.ts';
+import { activeSmtp, buildSubscriptions, periodWord, PROVIDER_NAME, readSubscriptions, type MailLogEntry, type Subscription, type SubscriptionsFile, type SubscriptionsView } from './subscriptions.ts';
 
 /**
  * Usage emails for the Subscriptions dashboard, to the one address in data/subscriptions.json (email.to) and nowhere else.
  *
- * - A warning each time the average weekly use of all subscriptions crosses a threshold (50%, 75%, 90% by default):
- *   "Slow down: you've used 52% of all your Claude subscriptions". It re-arms once use drops 10 points below it (after resets).
+ * - A warning each time the average use of all subscriptions (Claude, Codex, Cursor, Antigravity) crosses a threshold
+ *   (50%, 75%, 90% by default): "Slow down: you've used 52% of all your subscriptions". It re-arms once use drops 10 points below it (after resets).
  * - Once per cycle per account (when `perAccount`): it ran out, or it is on pace to run out within 2 days, before it resets.
  * - When every subscription is used up.
  * - A digest, daily or weekly (Mondays), at `digestHour` local time.
@@ -65,12 +65,14 @@ export const localDay = (t: number) => {
 const pct = (n: number | null | undefined) => (n == null ? '–' : `${Math.round(n)}%`);
 const at = (t: number) => new Date(t).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const rateText = (r: number | null | undefined) => (r == null ? 'not known yet' : `${(r * 24).toFixed(r * 24 >= 10 ? 0 : 1)}% a day`);
+/** "a@x.com" for Claude, "a@x.com (Cursor)" for the others, so the same address on two providers reads apart. */
+const who = (s: Subscription) => (s.provider === 'claude' ? s.email : `${s.email} (${PROVIDER_NAME[s.provider]})`);
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
 function outlook(s: Subscription): string {
   const w = s.weekly;
   if (s.state === 'not-linked') return 'not signed in to autobots';
-  if (!w) return 'no weekly number reported';
+  if (!w) return 'no usage number reported';
   if (w.usedPercent >= 100) return w.resetsAt ? `used up, refills ${at(w.resetsAt)}` : 'used up';
   if (w.runsOutAt && w.outBeforeReset) return `runs out ${at(w.runsOutAt)}, before it resets`;
   return w.resetsAt ? `lasts until it resets ${at(w.resetsAt)}` : 'lasts';
@@ -83,7 +85,7 @@ export function compose(v: SubscriptionsView, lead: string, dashboardUrl: string
   const rows = v.subscriptions.map((s) => ({ s, left: s.weekly ? pct(s.weekly.leftPercent) : '–', rate: rateText(s.weekly?.ratePerHour), out: outlook(s) }));
   const text = [
     lead, '', total, f.headline, '',
-    ...rows.map((r) => `• ${r.s.email}: ${r.left} left this week, using ${r.rate}; ${r.out}.`),
+    ...rows.map((r) => `• ${who(r.s)}: ${r.left} left this ${periodWord(r.s.period)}, using ${r.rate}; ${r.out}.`),
     '', `Rates and run-out times are projections from the readings so far. Dashboard: ${dashboardUrl}`,
     'You get this because your address is set for usage emails in autobots (Subscriptions tab).',
   ].join('\n');
@@ -95,12 +97,12 @@ export function compose(v: SubscriptionsView, lead: string, dashboardUrl: string
   const td = 'padding:8px 10px;border-top:1px solid #d8dee4;vertical-align:middle;font-size:13px';
   const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#f6f8fa;font-family:-apple-system,'Segoe UI',system-ui,Helvetica,Arial,sans-serif;color:#1f2328">
 <div style="max-width:640px;margin:0 auto;background:#fff;border:1px solid #d0d7de;border-radius:8px;overflow:hidden">
-<div style="padding:18px 20px 6px"><div style="font-size:12px;color:#59636e;letter-spacing:.04em;text-transform:uppercase">Autobots · Claude subscriptions</div>
+<div style="padding:18px 20px 6px"><div style="font-size:12px;color:#59636e;letter-spacing:.04em;text-transform:uppercase">Autobots · Subscriptions</div>
 <h1 style="font-size:20px;line-height:1.3;margin:6px 0 8px">${esc(lead)}</h1>
 <p style="margin:0 0 4px;font-size:14px">${esc(total)}</p><p style="margin:0 0 12px;font-size:14px;color:#59636e">${esc(f.headline)}</p></div>
 <table style="border-collapse:collapse;width:100%">
-<tr><th style="${td};text-align:left;color:#59636e;font-weight:600">Account</th><th style="${td};text-align:left;color:#59636e;font-weight:600">Left this week</th><th style="${td};text-align:left;color:#59636e;font-weight:600">Using</th><th style="${td};text-align:left;color:#59636e;font-weight:600">Outlook</th></tr>
-${rows.map((r) => `<tr><td style="${td};word-break:break-all">${esc(r.s.email)}${r.s.plan ? ` <span style="color:#59636e">· ${esc(r.s.plan)}</span>` : ''}</td><td style="${td}"><b>${esc(r.left)}</b>${r.s.weekly ? bar(r.s) : ''}</td><td style="${td}">${esc(r.rate)}</td><td style="${td};color:${color(r.s)}">${esc(r.out)}</td></tr>`).join('\n')}
+<tr><th style="${td};text-align:left;color:#59636e;font-weight:600">Account</th><th style="${td};text-align:left;color:#59636e;font-weight:600">Left</th><th style="${td};text-align:left;color:#59636e;font-weight:600">Using</th><th style="${td};text-align:left;color:#59636e;font-weight:600">Outlook</th></tr>
+${rows.map((r) => `<tr><td style="${td};word-break:break-all">${esc(r.s.email)} <span style="color:#59636e">· ${esc(PROVIDER_NAME[r.s.provider])}${r.s.plan ? ` ${esc(r.s.plan)}` : ''}</span></td><td style="${td}"><b>${esc(r.left)}</b>${r.s.weekly ? bar(r.s) : ''}</td><td style="${td}">${esc(r.rate)}</td><td style="${td};color:${color(r.s)}">${esc(r.out)}</td></tr>`).join('\n')}
 </table>
 <div style="padding:14px 20px 18px;font-size:12px;color:#59636e">Rates and run-out times are projections from the readings so far. <a href="${esc(dashboardUrl)}" style="color:#0969da">Open the dashboard</a>.<br>You get this because your address is set for usage emails in autobots (Subscriptions tab).</div>
 </div></body></html>`;
@@ -128,13 +130,13 @@ export function planMails(v: SubscriptionsView, st: MailState, now: number, dash
       if (k.startsWith('all-out') && f.level !== 'out') delete fired[k];
     }
     if (f.level === 'out') {
-      if (!fired['all-out']) mails.push(mk('all-out', ['all-out', ...v.email.thresholds.map((t) => `threshold:${t}`)], 'Every Claude subscription is used up', `Every Claude subscription is used up.`));
+      if (!fired['all-out']) mails.push(mk('all-out', ['all-out', ...v.email.thresholds.map((t) => `threshold:${t}`)], 'Every subscription is used up', `Every subscription is used up.`));
     } else {
       const crossed = v.email.thresholds.filter((t) => f.usedPercent! >= t);
       const top = crossed.at(-1);
       if (top != null && !fired[`threshold:${top}`]) {
         const used = Math.round(f.usedPercent);
-        mails.push(mk('threshold', crossed.map((t) => `threshold:${t}`), `Slow down: you've used ${used}% of all your Claude subscriptions`, `Slow down: you've used ${used}% of all your Claude subscriptions.`));
+        mails.push(mk('threshold', crossed.map((t) => `threshold:${t}`), `Slow down: you've used ${used}% of all your subscriptions`, `Slow down: you've used ${used}% of all your subscriptions.`));
       }
     }
   }
@@ -144,12 +146,16 @@ export function planMails(v: SubscriptionsView, st: MailState, now: number, dash
       const w = s.weekly;
       if (!w || s.state === 'not-linked') continue;
       const cycle = w.resetsAt ?? 'none';
+      // Claude keeps its first keys (bare address) so nothing already sent goes out again.
+      const id = s.provider === 'claude' ? s.email : `${s.provider}:${s.email}`;
+      const name = PROVIDER_NAME[s.provider];
+      const per = periodWord(s.period);
       if (w.usedPercent >= 100) {
-        const key = `out:${s.email}:${cycle}`;
-        if (!fired[key] && f.level !== 'out') mails.push(mk('account-out', [key], `${s.email} has used its whole Claude week`, `${s.email} has used 100% of its weekly Claude allowance${w.resetsAt ? `. It refills ${at(w.resetsAt)}` : ''}.`));
+        const key = `out:${id}:${cycle}`;
+        if (!fired[key] && f.level !== 'out') mails.push(mk('account-out', [key], `${who(s)} has used its whole ${name} ${per}`, `${who(s)} has used 100% of its ${name} allowance for the ${per}${w.resetsAt ? `. It refills ${at(w.resetsAt)}` : ''}.`));
       } else if (w.outBeforeReset && w.runsOutAt != null && w.runsOutAt - now <= PACE_WARN_MS && w.usedPercent >= 20) {
-        const key = `pace:${s.email}:${cycle}`;
-        if (!fired[key]) mails.push(mk('account-pace', [key], `${s.email} runs out ${at(w.runsOutAt)} at this pace`, `At this pace ${s.email} runs out ${at(w.runsOutAt)}, before it resets${w.resetsAt ? ` ${at(w.resetsAt)}` : ''}. Slow down or move work to another account.`));
+        const key = `pace:${id}:${cycle}`;
+        if (!fired[key]) mails.push(mk('account-pace', [key], `${who(s)} runs out ${at(w.runsOutAt)} at this pace`, `At this pace ${who(s)} runs out ${at(w.runsOutAt)}, before it resets${w.resetsAt ? ` ${at(w.resetsAt)}` : ''}. Slow down or move work to another account.`));
       }
     }
   }
@@ -159,8 +165,8 @@ export function planMails(v: SubscriptionsView, st: MailState, now: number, dash
   const due = v.email.digest === 'daily' || (v.email.digest === 'weekly' && d.getDay() === 1);
   if (due && d.getHours() >= v.email.digestHour && st.digestDay !== day) {
     const used = v.fleet.usedPercent;
-    const subj = used == null ? 'Claude subscriptions: no usage reported yet' : `Claude subscriptions: ${pct(v.fleet.leftPercent)} left across ${v.fleet.counted}`;
-    mails.push(mk('digest', [`digest:${day}`], subj, v.email.digest === 'weekly' ? 'Your weekly Claude usage update.' : 'Your daily Claude usage update.'));
+    const subj = used == null ? 'Subscriptions: no usage reported yet' : `Subscriptions: ${pct(v.fleet.leftPercent)} left across ${v.fleet.counted}`;
+    mails.push(mk('digest', [`digest:${day}`], subj, v.email.digest === 'weekly' ? 'Your weekly subscriptions usage update.' : 'Your daily subscriptions usage update.'));
   }
   return { mails, fired };
 }

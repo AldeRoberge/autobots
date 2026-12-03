@@ -3,7 +3,7 @@ import { installBusy, startInstall } from '../installer.ts';
 import { parseLimits, readLimits, writeLimits } from '../spend.ts';
 import { STATS_CAP, summarizeStats } from '../store.ts';
 import { now } from '../util.ts';
-import { isEmail, parseSmtp, parseSubscriptions, readSubscriptions, writeSubscriptions } from '../subscriptions.ts';
+import { isEmail, parseSmtp, parseSubscriptions, readSubscriptions, SUB_PROVIDERS, subProvider, writeSubscriptions } from '../subscriptions.ts';
 import type { ServerCtx } from './context.ts';
 
 // The Providers tab: subscription accounts, spend caps, model providers (keys, models, probes) and installing engines.
@@ -96,13 +96,24 @@ export function accountRoutes(s: ServerCtx): Route[] {
       method: 'POST',
       path: '/api/subscriptions/expected',
       handle: ({ res, body: b }) => {
-        if (!Array.isArray(b.emails) || b.emails.some((e: unknown) => typeof e !== 'string')) throw new HttpError(400, 'bad_emails', 'send {"emails": ["you@example.com", ...]}');
-        const bad = (b.emails as string[]).map((e) => e.trim()).filter((e) => e && !isEmail(e));
+        // {"expected": [{"provider": "cursor", "email": "you@example.com"}, ...]} replaces the whole list;
+        // {"emails": ["you@example.com", ...]} (the first format) lists Claude accounts only.
+        const usage = 'send {"expected": [{"provider": "claude", "email": "you@example.com"}, ...]}';
+        let items: { provider: string; email: string }[];
+        if (Array.isArray(b.expected)) {
+          if (b.expected.some((e: unknown) => !e || typeof e !== 'object' || typeof (e as Record<string, unknown>).email !== 'string')) throw new HttpError(400, 'bad_emails', usage);
+          items = (b.expected as Record<string, unknown>[]).map((e) => ({ provider: String(e.provider ?? 'claude').toLowerCase(), email: String(e.email) }));
+        } else if (Array.isArray(b.emails) && b.emails.every((e: unknown) => typeof e === 'string')) {
+          items = (b.emails as string[]).map((email) => ({ provider: 'claude', email }));
+        } else throw new HttpError(400, 'bad_emails', usage);
+        const badProvider = items.filter((e) => !subProvider(e.provider)).map((e) => e.provider);
+        if (badProvider.length) throw new HttpError(400, 'bad_provider', `not a subscription provider: ${[...new Set(badProvider)].join(', ')} (use ${SUB_PROVIDERS.join(', ')})`);
+        const bad = items.map((e) => e.email.trim()).filter((e) => e && !isEmail(e));
         if (bad.length) throw new HttpError(400, 'bad_emails', `not an email address: ${bad.join(', ')}`);
         const f = readSubscriptions(cfg.home);
-        f.expected = parseSubscriptions({ expected: b.emails }).expected;
+        f.expected = parseSubscriptions({ expected: items.filter((e) => e.email.trim()) }).expected;
         writeSubscriptions(cfg.home, f);
-        r.log.add('info', `subscriptions: watching ${f.expected.length} Claude account${f.expected.length === 1 ? '' : 's'}`);
+        r.log.add('info', `subscriptions: watching ${f.expected.length} account${f.expected.length === 1 ? '' : 's'}`);
         push();
         json(res, 200, { expected: f.expected });
       },

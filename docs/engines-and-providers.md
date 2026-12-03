@@ -182,19 +182,19 @@ A reached cap pauses the engines it covers until the first of next month. Spend 
 
 ### The Subscriptions tab
 
-The **Subscriptions** tab puts every Claude subscription on one page: how much of the week is left on each, how fast it is going, and when it runs out at that pace.
+The **Subscriptions** tab puts every Claude, Codex (ChatGPT), Cursor and Antigravity subscription on one page: how much of its cycle is left on each, how fast it is going, and when it runs out at that pace. Each subscription is judged by its main window: the 7-day week for Claude, the weekly window for Codex, the billing cycle (a month) for Cursor, and for Antigravity the weekly window of its `data/manual.json` entry (else its monthly one, else its first). With more than one provider, the cards are grouped by provider and the hero shows a chip per provider.
 
-- **List the accounts you pay for** with *Edit list* (saved in `data/subscriptions.json`). A listed account that autobots has no sign-in for shows as a gap with a *Sign in* button, never as 0% used, and is left out of the totals. Signed-in Claude accounts you did not list still show.
-- **The ring** is what is left across all of them (the average of each one's 7-day window). The tick on it is where an even pace through the week would leave you now.
-- **Using** is a rate in percent per day: the slope of the last 24 hours of readings once there are a few hours of them, otherwise the average since that account's week started. **Runs out** projects that rate forward. Both are estimates and say so.
+- **List the accounts you pay for** with *Edit list*, one box per provider (saved in `data/subscriptions.json`). A listed account that autobots has no sign-in for shows as a gap with a *Sign in* button, never as 0% used, and is left out of the totals. Signed-in accounts you did not list still show. An Antigravity account is matched to the `label` of its `data/manual.json` entry, so use its email there.
+- **The ring** is what is left across all of them (the average of each one's main window, each over its own cycle). The tick on it is where an even pace would leave you now.
+- **Using** is a rate in percent per day: the slope of the last 24 hours of readings once there are a few hours of them, otherwise the average since that account's cycle started. **Runs out** projects that rate forward. Both are estimates and say so.
 - **First runs out / All run out** step every account forward at its own rate, refilling each at its reset, up to the last of the current resets.
 
 **Usage emails** go to the one address you set under *Email settings*, and nowhere else:
 
 | Email | When |
 | --- | --- |
-| "Slow down: you've used 52% of all your Claude subscriptions" | All subscriptions together cross a threshold (50%, 75%, 90% by default). Once per threshold; it re-arms when use drops 10 points below it. |
-| One account runs out, or is on pace to run out within 2 days before it resets | Once per account per week (turn off with *Also tell me…*). |
+| "Slow down: you've used 52% of all your subscriptions" | All subscriptions together cross a threshold (50%, 75%, 90% by default). Once per threshold; it re-arms when use drops 10 points below it. |
+| One account runs out, or is on pace to run out within 2 days before it resets | Once per account per cycle (turn off with *Also tell me…*). |
 | Every subscription used up | Once, until one refills. |
 | Daily or weekly update | At the hour you pick (weekly is Mondays). |
 

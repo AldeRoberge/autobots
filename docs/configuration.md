@@ -191,7 +191,7 @@ Everything is in `data/` (or `AUTOBOTS_HOME`), which git ignores. Back it up to 
 | `tokens.json` | Claude and ChatGPT accounts you signed in to from autobots, and Cursor cookies. |
 | `limits.json` | Monthly spend caps. |
 | `manual.json` | Usage numbers you enter by hand for accounts autobots cannot read. |
-| `subscriptions.json` | The Claude accounts you pay for, usage email settings and the mail server (its password included; owner-only). |
+| `subscriptions.json` | The Claude, Codex, Cursor and Antigravity accounts you pay for, usage email settings and the mail server (its password included; owner-only). |
 | `usage-mail.json` | Which usage emails were sent, so none is sent twice. |
 | `state.json` | Tasks, goals, ideas, project order and switches. |
 | `events.jsonl` | The activity log. |
