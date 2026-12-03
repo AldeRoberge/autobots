@@ -8,7 +8,21 @@ import { join } from 'node:path';
 // so costs survive a restart. Texts are never stored whole: only a short preview, and not at all when previews are off.
 // API keys are never recorded.
 
+import type { AttemptEvent } from './providers/registry.ts';
+
 export type RequestStatus = 'running' | 'ok' | 'error' | 'aborted';
+
+/** One try at a provider inside a request. A request that failed over has one per provider it tried. */
+export interface Attempt {
+  provider: string;
+  model: string;
+  outcome: 'running' | 'ok' | 'error' | 'aborted';
+  kind?: string;
+  message?: string;
+  startedAt: number;
+  endedAt?: number;
+  latencyMs?: number;
+}
 
 export interface RequestEntry {
   id: string;
@@ -31,6 +45,8 @@ export interface RequestEntry {
   costUsd?: number;
   /** Last failover note: "groq: rate_limit; trying next". */
   note?: string;
+  /** Every provider tried, in order. More than one means the request was retried elsewhere. */
+  attempts: Attempt[];
   error?: { kind: string; message: string };
   /** First characters of the last user message. Absent when previews are off. */
   preview?: string;
@@ -139,6 +155,7 @@ export class RequestJournal extends EventEmitter {
       tools: input.tools,
       status: 'running',
       startedAt: Date.now(),
+      attempts: [],
       ...(input.preview ? { preview: input.preview } : {}),
     };
     this.active.set(e.id, e);
@@ -152,6 +169,19 @@ export class RequestJournal extends EventEmitter {
     if (!e) return;
     e.note = text.slice(0, 200);
     this.emit('change', { type: 'note', entry: e });
+  }
+
+  /** A provider attempt started or ended. The live views get the whole entry, so the thread redraws in place. */
+  attempt(id: string, ev: AttemptEvent) {
+    const e = this.active.get(id);
+    if (!e) return;
+    if (ev.type === 'start') {
+      e.attempts.push({ provider: ev.provider, model: ev.model, outcome: 'running', startedAt: Date.now() });
+    } else {
+      const a = [...e.attempts].reverse().find((x) => x.outcome === 'running' && x.provider === ev.provider);
+      if (a) Object.assign(a, { outcome: ev.outcome, latencyMs: ev.latencyMs, endedAt: Date.now(), ...(ev.kind ? { kind: ev.kind } : {}), ...(ev.message ? { message: ev.message } : {}) });
+    }
+    this.emit('change', { type: 'attempt', entry: e });
   }
 
   /** The request is over. Stores it, adds it to the day's totals, and tells the live views. */

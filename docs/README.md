@@ -25,6 +25,7 @@ autobots is a runner you leave on. You tell it what you want changed in your git
 | **[Full reference](reference.md)** | Everything on one long page: every feature, tab, switch and route. |
 | **[CLI and HTTP API](cli-and-api.md)** | Every command and every route, with examples. |
 | **[Chat API](chat-api.md)** | The routes behind the IDE view: project chats, backends, streaming answers. |
+| **[OpenAI-compatible endpoint](openai-endpoint.md)** | Point OpenAI-compatible tools at autobots (`/v1`), pick models, and watch every request in the Requests tab. |
 | **[Troubleshooting](troubleshooting.md)** | What an error means and how to fix it. |
 
 ## Contributing

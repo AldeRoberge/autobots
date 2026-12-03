@@ -78,6 +78,8 @@ Files are flat on purpose (one module per concern, no barrels). Grouped by role:
 
 | File | Role |
 | --- | --- |
+| `requests.ts` | Request journal for model calls: `requests.jsonl` and `requests-totals.json`, live events, totals per app. |
+| `pricing.ts` | Model price table used to estimate request costs; overrides come from `pricing.json`. |
 | `runner.ts` | The `Runner` class: lifecycle, intake and scheduling. The hub every other part plugs into. The flows it starts (CI scan, merge, deploy, outside fixes) live in their own modules and reach back through the narrow `RunnerHost` interface. |
 | `types.ts` | Shared data types (`Task`, `Attempt`, `Repo`, `Idea`, `Goal`…). Persisted shapes live here. |
 | `config.ts` | Loads `data/config.json` + `.env` into a typed `Config` with defaults. |
@@ -128,6 +130,7 @@ Files are flat on purpose (one module per concern, no barrels). Grouped by role:
 | --- | --- |
 | `server.ts` | The HTTP API and static UI. `/api/state` is the full view, `/api/events` is an SSE stream of changes; writes need the `x-autobots: 1` header and, off loopback, the token. |
 | `routes/*.ts` | The API's route tables, one per area (core, tasks, repos, accounts, onboarding, peers). `server.ts` does auth and dispatch; `http.ts` holds the shared helpers. |
+| `routes/gateway.ts` | The OpenAI-compatible endpoint (`/v1/chat/completions`, `/v1/models`) with failover, and `/api/requests` (snapshot and SSE stream). See docs/openai-endpoint.md. |
 | `views.ts` | Pure builders for what the server shows: the computer summary peers read, goal rollups, delivery stats, trimmed tasks. |
 | `peers.ts`, `session.ts` | Other computers (polling, adding, network discovery) and the signed sign-in cookie. |
 | `report.ts` | Pure formatting for the read-only CLI commands. |

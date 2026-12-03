@@ -20,11 +20,11 @@ export function json(res: ServerResponse, status: number, body: unknown, extra: 
   res.end(JSON.stringify(body));
 }
 
-export async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+export async function readBody(req: IncomingMessage, limit = 200_000): Promise<Record<string, unknown>> {
   let s = '';
   for await (const c of req) {
     s += c;
-    if (s.length > 200_000) throw new HttpError(413, 'too_large', 'request body too large');
+    if (s.length > limit) throw new HttpError(413, 'too_large', 'request body too large');
   }
   try {
     const v: unknown = s ? JSON.parse(s) : {};

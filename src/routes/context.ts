@@ -5,6 +5,7 @@ import type { Scans } from '../onboarding.ts';
 import type { Peers } from '../peers.ts';
 import type { StatusCache } from '../projectstatus.ts';
 import type { Runner } from '../runner.ts';
+import type { RequestJournal } from '../requests.ts';
 import type { Store } from '../store.ts';
 import type { Task } from '../types.ts';
 import type { StateView } from '../server.ts';
@@ -29,4 +30,6 @@ export interface ServerCtx {
   /** Every project's git and GitHub status, cached for the Projects table. */
   status: StatusCache;
   chats: ChatStore;
+  /** Every call made to the OpenAI-compatible endpoint (/v1), live and finished (the Requests tab). */
+  requests: RequestJournal;
 }

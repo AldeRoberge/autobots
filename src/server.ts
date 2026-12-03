@@ -28,6 +28,8 @@ import { buildSummary, deliveryStats, lockedSwitches, rollup, trimTask, visibleI
 import type { ServerCtx } from './routes/context.ts';
 import { ChatStore } from './chats.ts';
 import { chatRoutes } from './routes/chat.ts';
+import { gatewayRoutes } from './routes/gateway.ts';
+import { RequestJournal } from './requests.ts';
 import { coreRoutes } from './routes/core.ts';
 import { fileRoutes } from './routes/files.ts';
 import { taskRoutes } from './routes/tasks.ts';
@@ -161,8 +163,9 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     const frame = `event: chat\ndata: ${JSON.stringify(c)}\n\n`;
     for (const cl of clients) cl.write(frame);
   };
-  const ctx: ServerCtx = { r, cfg, store, push, view, summary, need, clients, scans: new Scans(), peers, status, chats };
-  const routes: Route[] = [...coreRoutes(ctx), ...taskRoutes(ctx), ...repoRoutes(ctx), ...accountRoutes(ctx), ...onboardingRoutes(ctx), ...peerRoutes(ctx), ...chatRoutes(ctx), ...fileRoutes(ctx)];
+  const requests = new RequestJournal(cfg.home);
+  const ctx: ServerCtx = { r, cfg, store, push, view, summary, need, clients, scans: new Scans(), peers, status, chats, requests };
+  const routes: Route[] = [...coreRoutes(ctx), ...taskRoutes(ctx), ...repoRoutes(ctx), ...accountRoutes(ctx), ...onboardingRoutes(ctx), ...peerRoutes(ctx), ...chatRoutes(ctx), ...gatewayRoutes(ctx), ...fileRoutes(ctx)];
 
   // ── auth: one shared token. A browser trades it once (POST /api/login) for a signed session cookie that lasts a year. ──
   const tokenOk = (given: string) => {
@@ -207,17 +210,21 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
       if (!cfg.token || !isNonce(nonce)) throw new HttpError(404, 'not_found', 'no route for GET /api/hello');
       return json(res, 200, { proof: proofFor(cfg.token, nonce), name: cfg.name });
     }
-    const isStatic = !path.startsWith('/api/') && !path.startsWith('/evidence/');
+    // /v1 is the OpenAI-compatible API: called by SDKs and tools, so it needs the bearer token but not the browser's x-autobots header.
+    const isApi = path.startsWith('/api/') || path.startsWith('/v1/') || path === '/v1';
+    const isStatic = !isApi && !path.startsWith('/evidence/');
     if (!isStatic) {
       const how = authOf(req);
       if (!how) throw new HttpError(401, 'auth_required', 'token required');
       // A browser signed in by an older version holds the raw token: swap it for a session cookie.
       if (how === 'legacy') res.setHeader('set-cookie', [sessionCookie(cfg.token), clearLegacyCookie()]);
     }
-    if (req.method === 'POST' && req.headers['x-autobots'] !== '1') throw new HttpError(403, 'csrf', 'missing x-autobots header');
+    const openai = path === '/v1' || path.startsWith('/v1/');
+    if (req.method === 'POST' && !openai && req.headers['x-autobots'] !== '1') throw new HttpError(403, 'csrf', 'missing x-autobots header');
 
     if (req.method !== 'GET' && req.method !== 'POST') throw new HttpError(404, 'not_found', `no route for ${req.method} ${path}`);
-    const body = req.method === 'POST' ? await readBody(req) : {};
+    // A chat request can carry a whole conversation (and images): allow more than the 200 KB used elsewhere.
+    const body = req.method === 'POST' ? await readBody(req, openai ? 16_000_000 : 200_000) : {};
     const hit = matchRoute(routes, req.method, path);
     if (hit) return void (await hit.route.handle({ req, res, url, path, params: hit.params, body }));
     if (req.method === 'POST' || path.startsWith('/api/')) throw new HttpError(404, 'not_found', `no route for ${req.method} ${path}`);

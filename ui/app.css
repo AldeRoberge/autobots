@@ -1524,3 +1524,28 @@ a.orch:hover, a.orch-h:hover { text-decoration: none; background: var(--subtle);
   .ops .row.opr.sub { padding-left: calc(12px + var(--d, 1) * 14px); }
   .ops .row.opr.sub::before { left: calc(4px + var(--d, 1) * 14px); }
 }
+
+/* Requests tab (ui/views/requests.js) */
+.req-connect .row { gap: 8px; align-items: center; flex-wrap: wrap; }
+.req-code { white-space: pre-wrap; font-size: 12px; margin: 0 16px 10px; overflow: auto; }
+.req-table { overflow-x: auto; }
+.req-table table { width: 100%; border-collapse: collapse; }
+.req-table th, .req-table td { padding: 8px 10px; text-align: left; vertical-align: top; font-size: 13px; }
+.req-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.req-table tr.click { cursor: pointer; }
+.req-detail td { font-size: 13px; line-height: 1.5; }
+
+/* Requests: the attempt thread and provider slots */
+.req-thread { margin: 4px 0 8px; padding-left: 4px; }
+.req-step { display: flex; gap: 10px; align-items: flex-start; padding: 4px 0; position: relative; font-size: 13px; }
+.req-step:not(:last-child)::after { content: ""; position: absolute; left: 4px; top: 16px; bottom: -4px; width: 1px; background: var(--border); }
+.req-dot { width: 9px; height: 9px; border-radius: 50%; margin-top: 5px; flex: none; background: var(--muted); }
+.req-step.ok .req-dot { background: var(--success, #3fb950); }
+.req-step.running .req-dot { background: var(--attn); }
+.req-step.error .req-dot, .req-step.aborted .req-dot { background: var(--danger); }
+.req-retry { color: var(--attn); }
+.req-live { align-items: flex-start; }
+.req-lanes .row { align-items: center; gap: 10px; }
+.req-lanes .row > b { min-width: 90px; }
+.req-bar { width: 120px; height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; display: inline-block; }
+.req-bar i { display: block; height: 100%; background: var(--attn); }

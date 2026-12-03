@@ -9,6 +9,20 @@ import type { ProviderStat } from '../types.ts';
 import { estimateCallTokens, type QuotaHint } from '../usage.ts';
 import { ProviderError, type ChatMessage, type ErrorKind, type ProviderPlugin, type Resolved } from './types.ts';
 
+/** What a caller learns about each attempt of one chat call, as it happens: a start, then an end. */
+export type AttemptEvent =
+  | { type: 'start'; provider: string; model: string }
+  | { type: 'end'; provider: string; model: string; outcome: 'ok' | 'error' | 'aborted'; kind?: ErrorKind; message?: string; latencyMs: number };
+
+interface Lane {
+  inFlight: number;
+  limit: number;
+  max: number;
+  /** Successful calls since the limit last changed. */
+  ok: number;
+  waiters: (() => void)[];
+}
+
 export interface Health {
   status: 'ok' | 'error' | 'unchecked' | 'no-key' | 'disabled';
   checkedAt?: number;
@@ -296,13 +310,78 @@ export class Registry {
     });
   }
 
+  /**
+   * Concurrency lanes. Each provider takes at most `limit` calls at once. The limit grows by one after every `limit`
+   * successful calls (up to `max`) and halves when the provider pushes back (rate limit, quota, server error, timeout).
+   * A local server starts at one slot, so two calls never load the same model together.
+   */
+  private lanes = new Map<string, Lane>();
+  private lane(p: Resolved): Lane {
+    let l = this.lanes.get(p.id);
+    if (!l) {
+      const local = /(localhost|127.0.0.1|[::1])/.test(p.baseUrl);
+      l = { inFlight: 0, limit: local ? 1 : 2, max: local ? 2 : 16, ok: 0, waiters: [] };
+      this.lanes.set(p.id, l);
+    }
+    return l;
+  }
+  /** Calls in flight plus calls waiting, per slot: lower means less busy. */
+  private busyness(p: Resolved): number {
+    const l = this.lane(p);
+    return (l.inFlight + l.waiters.length) / l.limit;
+  }
+  /** Hands free slots to waiting calls. */
+  private pump(l: Lane) {
+    while (l.waiters.length && l.inFlight < l.limit) {
+      l.inFlight++;
+      l.waiters.shift()!();
+    }
+  }
+  /** Takes a slot on a provider, waiting for one if it is full. Call the returned function to give it back. */
+  private async acquire(p: Resolved): Promise<() => void> {
+    const l = this.lane(p);
+    if (!l.waiters.length && l.inFlight < l.limit) l.inFlight++;
+    else await new Promise<void>((resolve) => l.waiters.push(resolve));
+    let given = false;
+    return () => {
+      if (given) return;
+      given = true;
+      l.inFlight--;
+      this.pump(l);
+    };
+  }
+  /** Adjusts a provider's limit from one call's outcome. */
+  private learn(p: Resolved, ok: boolean, kind?: ErrorKind) {
+    const l = this.lane(p);
+    if (ok) {
+      l.ok++;
+      if (l.ok >= l.limit && l.limit < l.max) {
+        l.limit++;
+        l.ok = 0;
+        this.pump(l);
+      }
+      return;
+    }
+    if (kind === 'rate_limit' || kind === 'quota' || kind === 'server' || kind === 'timeout') {
+      l.limit = Math.max(1, Math.floor(l.limit / 2));
+      l.ok = 0;
+    }
+  }
+  /** Each provider's slots now: calls running, calls waiting, and the current limit. */
+  lanesView(): { id: string; inFlight: number; waiting: number; limit: number; max: number }[] {
+    return [...this.lanes].map(([id, l]) => ({ id, inFlight: l.inFlight, waiting: l.waiters.length, limit: l.limit, max: l.max }));
+  }
+
   /** One completion with failover down the priority list. Only throws ProviderError('unknown'|last error) when all fail. */
-  async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}, prefer?: number, only?: string, model?: string, hooks?: { onDelta?: (s: string) => void; onReset?: () => void }): Promise<{ message: ChatMessage; provider: string; use?: { model: string; in: number; out: number } }> {
+  async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}, prefer?: number, only?: string, model?: string, hooks?: { onDelta?: (s: string) => void; onReset?: () => void; onAttempt?: (ev: AttemptEvent) => void }): Promise<{ message: ChatMessage; provider: string; use?: { model: string; in: number; out: number } }> {
     let order = only ? this.usable().filter((p) => p.id === only) : this.usable();
     // `prefer` rotates the start so different agents are served by different models when several are available.
     if (prefer !== undefined && order.length > 1) {
       const k = prefer % order.length;
       order = [...order.slice(k), ...order.slice(0, k)];
+    } else if (order.length > 1) {
+      // Spread the work: the least busy provider first; the priority order only breaks ties.
+      order = [...order].sort((a, b) => this.busyness(a) - this.busyness(b) || a.priority - b.priority);
     }
     // Shown live on the Activity page, nested under whatever asked (a scout, a task, a goal).
     const first = order[0];
@@ -317,7 +396,7 @@ export class Registry {
     }
   }
 
-  private async chatIn(order: Resolved[], messages: ChatMessage[], tools: unknown[], signal: AbortSignal, note: (s: string) => void, step: (s: string) => void, model?: string, hooks?: { onDelta?: (s: string) => void; onReset?: () => void }): Promise<{ message: ChatMessage; provider: string; use?: { model: string; in: number; out: number } }> {
+  private async chatIn(order: Resolved[], messages: ChatMessage[], tools: unknown[], signal: AbortSignal, note: (s: string) => void, step: (s: string) => void, model?: string, hooks?: { onDelta?: (s: string) => void; onReset?: () => void; onAttempt?: (ev: AttemptEvent) => void }): Promise<{ message: ChatMessage; provider: string; use?: { model: string; in: number; out: number } }> {
     // Failover notes go to the caller's log and also become the live step.
     const onNote = (s: string) => {
       note(s);
@@ -334,6 +413,8 @@ export class Registry {
     for (const p of order) {
       const t0 = Date.now();
       step(`waiting for ${p.name} (${model ?? p.model})`);
+      const release = await this.acquire(p);
+      hooks?.onAttempt?.({ type: 'start', provider: p.id, model: model ?? p.model });
       this.record(p.id, (h) => h.calls++);
       try {
         const usage: { tokensIn?: number; tokensOut?: number; quota?: QuotaWindow[] } = {};
@@ -372,10 +453,14 @@ export class Registry {
           if (quota) h.quota = { windows: quota, at: Date.now() };
           else if (h.quota?.exhausted) delete h.quota;
         });
+        this.learn(p, true);
+        hooks?.onAttempt?.({ type: 'end', provider: p.id, model: answeredBy, outcome: 'ok', latencyMs: Date.now() - t0 });
         return { message, provider: p.id, use: { model: answeredBy, in: stat.tokensIn!, out: stat.tokensOut! } };
       } catch (e) {
         const err = e instanceof ProviderError ? e : new ProviderError('unknown', p.id, String((e as Error)?.message ?? e));
+        hooks?.onAttempt?.({ type: 'end', provider: p.id, model: model ?? p.model, outcome: err.kind === 'aborted' ? 'aborted' : 'error', kind: err.kind, message: err.message.slice(0, 300), latencyMs: Date.now() - t0 });
         if (err.kind === 'aborted') throw err;
+        this.learn(p, false, err.kind);
         restart();
         this.onStat?.(p.id, { t: t0, outcome: err.kind === 'timeout' ? 'timeout' : 'error', latencyMs: Date.now() - t0 });
         if (err.kind === 'context') {
@@ -387,6 +472,8 @@ export class Registry {
         this.fail(p.id, err);
         onNote(`${p.id}: ${err.kind} — ${oneLine(err.message, 100)}; trying next`);
         last = err;
+      } finally {
+        release();
       }
     }
     throw tooBig ?? last ?? new ProviderError('unknown', 'none', this.unavailable() ?? 'no provider');
