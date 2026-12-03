@@ -3,6 +3,7 @@ import { json, type Call, type Route } from '../http.ts';
 import { costUsd, readOverrides } from '../pricing.ts';
 import { ProviderError, type ChatMessage } from '../providers/types.ts';
 import { appName, preview } from '../requests.ts';
+import { buildGraph } from '../graph.ts';
 import type { ServerCtx } from './context.ts';
 
 // The OpenAI-compatible endpoint (what vvd-ai-proxy offered on /v1): any OpenAI SDK or curl can point at
@@ -161,6 +162,8 @@ export function gatewayRoutes(s: ServerCtx): Route[] {
       },
     },
     // Live state of the feed: the snapshot also carries each provider's slots (running, waiting, current limit).
+    // The Carte: callers and providers as nodes, their traffic today as edges (ui/views/carte.js).
+    { method: 'GET', path: '/api/graph', handle: ({ res }) => json(res, 200, buildGraph({ now: Date.now(), entries: requests.recent, active: requests.activeList(), providers: r.registry.list().map((p) => ({ id: p.id, name: p.name, model: p.model, status: p.health.status })), lanes: r.registry.lanesView() })) },
     { method: 'GET', path: '/api/requests', handle: ({ res }) => json(res, 200, { ...requests.snapshot(), lanes: r.registry.lanesView() }) },
     {
       // Live feed: `snapshot` once, then `start`, `note` and `done` for each request as it changes.

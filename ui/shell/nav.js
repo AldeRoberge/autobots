@@ -5,7 +5,7 @@ import { S } from '../state.js';
 
 // ───────── shell ─────────
 export const view ={ name: 'home' };
-export const TABS = [['home', 'Overview'], ['team', 'Agents'], ['tasks', 'Tasks'], ['projects', 'Projects'], ['ide', 'IDE'], ['branches', 'Branches'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['usage', 'Subscriptions'], ['requests', 'Requests'], ['activity', 'Activity'], ['computers', 'Computers'], ['onboarding', 'Setup'], ['settings', 'Settings']];
+export const TABS = [['home', 'Overview'], ['team', 'Agents'], ['tasks', 'Tasks'], ['projects', 'Projects'], ['ide', 'IDE'], ['branches', 'Branches'], ['ideas', 'Ideas'], ['providers', 'Providers'], ['usage', 'Subscriptions'], ['requests', 'Requests'], ['carte', 'Carte'], ['activity', 'Activity'], ['computers', 'Computers'], ['onboarding', 'Setup'], ['settings', 'Settings']];
 /** Once setup is finished (or on the read-only copy, which has none) the Setup tab goes away; Settings links to it instead. */
 export const setupHidden = () => !S.onboarding || S.onboarding.done;
 /** The tabs to list in the sidebar, the More sheet and the Go to menu. The Setup page itself stays reachable at #onboarding. */
@@ -25,6 +25,7 @@ export const TAB_ICONS = {
   branches: '<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="6" r="1.5"/><path d="M4.5 5v6M11.5 7.5c0 2.5-3 2.5-7 3.5"/>',
   stats: '<path d="M2.5 13.5h11"/><path d="M4.5 11V8M8 11V4.5M11.5 11V6.5"/>',
   providers: '<path d="M6 2v3M10 2v3M4 5h8v2.5a4 4 0 0 1-8 0zM8 11.5V14"/>',
+  carte: '<circle cx="4" cy="4" r="2"/><circle cx="12" cy="5" r="2"/><circle cx="8" cy="12" r="2"/><path d="M5.6 5.2 6.8 10.4M10.4 6l-1.6 4.6"/>',
   requests: '<path d="M2 8h3.5M10.5 8H14M5.5 8 8 3l2.5 5M5.5 8 8 13l2.5-5"/>',
   usage: '<path d="M2.2 11.5a6 6 0 1 1 11.6 0"/><path d="M8 9.6 10.6 6"/><circle cx="8" cy="10" r=".9" fill="currentColor"/>',
   computers: '<rect x="2" y="2.5" width="12" height="8.5" rx="1.5"/><path d="M6 14h4M8 11v3"/>',

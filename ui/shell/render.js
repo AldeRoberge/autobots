@@ -22,13 +22,14 @@ import { dragging, refocus } from '../views/projects/order.js';
 import { projectsView } from '../views/projects/table.js';
 import { providersView } from '../views/providers.js';
 import { requestsView } from '../views/requests.js';
+import { carteView } from '../views/carte.js';
 import { settingsView } from '../views/settings.js';
 import { setupView } from '../views/setup.js';
 import { tasksView } from '../views/tasks.js';
 import { usageView } from '../views/usage.js';
 import { allAgents, teamView } from '../views/team.js';
 
-export const VIEWS = { home: homeView, team: teamView, project: projectView, tasks: tasksView, projects: projectsView, ide: ideView, branches: branchesView, ideas: ideasView, providers: providersView, usage: usageView, requests: requestsView, computers: computersView, activity: activityView, onboarding: setupView, settings: settingsView };
+export const VIEWS = { home: homeView, team: teamView, project: projectView, tasks: tasksView, projects: projectsView, ide: ideView, branches: branchesView, ideas: ideasView, providers: providersView, usage: usageView, requests: requestsView, carte: carteView, computers: computersView, activity: activityView, onboarding: setupView, settings: settingsView };
 let lastSig = '';
 
 // The sidebar sticks just under the header, so tell the CSS how tall the header is right now.
