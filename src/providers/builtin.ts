@@ -3,20 +3,6 @@ import type { ProviderPlugin } from './types.ts';
 /** Built-in provider plugins. All speak the OpenAI chat-completions protocol. */
 export const builtin: ProviderPlugin[] = [
   {
-    // LM Studio's local server. Held like any provider when it is not running.
-    id: 'lmstudio',
-    name: 'LM Studio (this computer)',
-    vars: [],
-    keyless: true,
-    baseUrl: 'http://localhost:1234/v1',
-    urlVar: 'LMSTUDIO_BASE_URL',
-    modelVar: 'LMSTUDIO_MODEL',
-    autoModel: true,
-    model: 'local-model',
-    priority: 12,
-    limits: 'none (your hardware)',
-  },
-  {
     id: 'ollama',
     name: 'Ollama (this computer)',
     vars: [],
@@ -27,19 +13,6 @@ export const builtin: ProviderPlugin[] = [
     autoModel: true,
     model: 'local-model',
     priority: 13,
-    limits: 'none (your hardware)',
-  },
-  {
-    id: 'llamacpp',
-    name: 'llama.cpp server (this computer)',
-    vars: [],
-    keyless: true,
-    baseUrl: 'http://localhost:8080/v1',
-    urlVar: 'LLAMACPP_BASE_URL',
-    modelVar: 'LLAMACPP_MODEL',
-    autoModel: true,
-    model: 'local-model',
-    priority: 14,
     limits: 'none (your hardware)',
   },
   {
@@ -54,21 +27,6 @@ export const builtin: ProviderPlugin[] = [
     model: 'prism-ml/bonsai-27b@q1_0',
     priority: 10,
     limits: 'none (your hardware)',
-  },
-  {
-    // A model on another of your computers (e.g. a GPU box), reached through Bionic. LM Link joins the computers and
-    // Bionic's local API answers for all of them, so this is the same server as `bionic`, pinned to that model instead of
-    // whatever happens to be loaded here. Uses BIONIC_BASE_URL too, so one setting moves both.
-    id: 'lmlink',
-    name: 'LM Link (via Bionic)',
-    vars: [],
-    keyless: true,
-    baseUrl: 'http://localhost:1235/v1',
-    urlVar: ['LMLINK_BASE_URL', 'BIONIC_BASE_URL'],
-    modelVar: 'LMLINK_MODEL',
-    model: 'qwen/qwen3.8-27b',
-    priority: 8,
-    limits: 'none (your linked computer)',
   },
   {
     id: 'groq',

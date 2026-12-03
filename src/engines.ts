@@ -492,7 +492,6 @@ export function buildEngines(cfg: Config, reg: Registry, getIndex: () => CodeInd
   m.set('claude', cliEngine('claude', 'claude', (ctx) => claudeArgs(cfg, ctx.model)));
   m.set('codex', cliEngine('codex', 'codex', (ctx) => ['exec', '--sandbox', 'workspace-write', ...codexArgs(cfg, ctx.model), '-']));
   m.set('antigravity', cliEngine('antigravity', 'agy', (ctx) => antigravityArgs(ctx.prompt, ctx.timeoutMs), false, process.env.LOCALAPPDATA ? [join(process.env.LOCALAPPDATA, 'agy', 'bin')] : [], ['models']));
-  m.set('lmlink', apiEngine(reg, getIndex, repos, 'lmlink', 'lmlink'));
   m.set('bionic', apiEngine(reg, getIndex, repos, 'bionic', 'bionic'));
   m.set('api', apiEngine(reg, getIndex, repos));
   for (const [name, c] of Object.entries(cfg.engines.custom)) m.set(name, cliEngine(name, c.command, c.args));

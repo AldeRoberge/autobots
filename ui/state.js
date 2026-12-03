@@ -58,13 +58,12 @@ export const switchOn = (r, k) => r.switches?.[k] !== false;
 
 /**
  * How each engine is shown. The id stays what config and retries use; this is only the label.
- * `api`, `lmlink` and `bionic` are all autobots' own agent loop (file tools, code search, tests); they differ in which models they call.
+ * `api` and `bionic` are both autobots' own agent loop (file tools, code search, tests); they differ in which models they call.
  */
 const ENGINES = {
   claude: { icon: '✳️', name: 'Claude Code', what: 'Anthropic’s CLI on this computer' },
   codex: { icon: '📘', name: 'Codex', what: 'OpenAI’s CLI on this computer' },
   antigravity: { icon: '🪐', name: 'Antigravity', what: 'Google’s CLI on this computer' },
-  lmlink: { icon: '🔗', name: 'LM Link', what: 'built-in agent on your linked computer’s model, through Bionic and LM Link' },
   bionic: { icon: '🖥️', name: 'Bionic', what: 'built-in agent on this computer’s own model' },
   api: { icon: '🌐', name: 'Autobots agent', what: 'built-in agent on the model providers below' },
   outside: { icon: '🤝', name: 'Fixed outside autobots', what: 'a fix from a copied prompt, found by its Autobots-Task line' },
@@ -72,6 +71,6 @@ const ENGINES = {
 export const engineInfo = (id) => ENGINES[id] || { icon: '🛠️', name: id ? id[0].toUpperCase() + id.slice(1) : '?', what: 'custom command' };
 export const engineName = (id) => engineInfo(id).name;
 
-export const PROVIDER_ICONS = { lmlink: '🔗', bionic: '🖥️', groq: '⚡', cerebras: '🧠', nvidia: '🟩', gemini: '✨', mistral: '🌬️', zai: '🔷',openrouter: '🔀', cloudflare: '☁️', deepseek: '🐋', ollama: '🦙', ollamacloud: '🦙', modelscope: '🔭', siliconflow: '🪨', requesty: '🧭', meganova: '🌟', pollinations: '🐝', github: '🐙' };
+export const PROVIDER_ICONS = { bionic: '🖥️', groq: '⚡', cerebras: '🧠', nvidia: '🟩', gemini: '✨', mistral: '🌬️', zai: '🔷',openrouter: '🔀', cloudflare: '☁️', deepseek: '🐋', ollama: '🦙', ollamacloud: '🦙', modelscope: '🔭', siliconflow: '🪨', requesty: '🧭', meganova: '🌟', pollinations: '🐝', github: '🐙' };
 /** Seconds between the connection help's own tries to reach the runner. */
 export const RETRY_EVERY = 10;

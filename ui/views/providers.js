@@ -278,10 +278,6 @@ function engineReadyDetail(e) {
     const chain = first.flatMap((x, i) => (i ? [h('span', { class: 'eng-arrow', 'aria-label': 'then' }, '→'), x] : [x]));
     return h('span', { class: 'eng-chain', title: 'Tries these in order and moves to the next when one is limited or failing' }, 'tries ', ...chain, ps.length > 3 ? h('span', { class: 'muted' }, `+${ps.length - 3} more`) : null);
   }
-  if (e.name === 'lmlink') {
-    const b = S.providers.find((p) => p.id === 'lmlink');
-    return b ? h('span', null, 'runs ', h('span', { class: 'mono' }, b.model), ' on your linked computer, no limits') : null;
-  }
   if (e.name === 'bionic') {
     const b = S.providers.find((p) => p.id === 'bionic');
     return b ? h('span', null, 'runs ', h('span', { class: 'mono' }, b.model || b.models?.[0] || 'the local model'), ', no limits') : null;

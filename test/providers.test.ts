@@ -494,11 +494,11 @@ test('readQuota reads x-ratelimit headers', async () => {
   assert.equal(readQuota(new Headers({})).length, 0);
 });
 
-test('built-in providers: unique ids; Ollama and llama.cpp are local and need no key; Hugging Face needs HF_TOKEN', async () => {
+test('built-in providers: unique ids; Ollama is local and needs no key; Hugging Face needs HF_TOKEN', async () => {
   const { builtin } = await import('../src/providers/builtin.ts');
   assert.equal(new Set(builtin.map((p) => p.id)).size, builtin.length);
   const by = (id: string) => builtin.find((p) => p.id === id)!;
-  for (const id of ['ollama', 'llamacpp']) {
+  for (const id of ['ollama']) {
     assert.equal(by(id).keyless, true);
     assert.equal(by(id).autoModel, true);
     assert.match(by(id).baseUrl, /^http:\/\/localhost:/);

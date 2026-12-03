@@ -143,7 +143,7 @@ export function defaults(home: string): Config {
     ignoredPeers: [],
     discovery: true,
     disabledProviders: [],
-    engines: { order: ['claude', 'codex', 'antigravity', 'lmlink', 'bionic', 'api'], custom: {} },
+    engines: { order: ['claude', 'codex', 'antigravity', 'bionic', 'api'], custom: {} },
     repos: {},
     codeIndex: true,
     orchestrator: true,
