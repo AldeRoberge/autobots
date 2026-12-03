@@ -42,7 +42,8 @@
     "typecheck": "tsc -p . && tsc -p tsconfig.ui.json",
     "lint": "node scripts/lint.mjs",
     "check": "npm run lint && npm run typecheck && npm test",
-    "setup": "node scripts/setup.mjs"
+    "setup": "node scripts/setup.mjs",
+    "handoff": "node scripts/handoff.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
