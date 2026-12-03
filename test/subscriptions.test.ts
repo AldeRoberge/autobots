@@ -144,10 +144,17 @@ describe('the subscriptions view', () => {
     assert.equal(v.fleet.usedPercent, 32.5);
     assert.deepEqual(v.providers.map((p) => [p.provider, p.counted, p.total, p.expected, p.usedPercent]), [['claude', 1, 1, 1, 20], ['codex', 1, 1, 0, 30], ['cursor', 1, 1, 1, 40], ['antigravity', 1, 2, 1, 40]]);
     assert.equal(v.providers[2]!.headline, 'On track: 60% left across 1 Cursor subscription, and none runs out before it resets.');
-    assert.ok(v.gaps.some((g) => g.kind === 'not-linked' && g.provider === 'antigravity' && /data\/manual\.json/.test(g.text)));
+    assert.ok(v.gaps.some((g) => g.kind === 'not-linked' && g.provider === 'antigravity' && /Antigravity app/.test(g.text)));
     const hosted = sanitizeSubscriptions(v);
     assert.deepEqual(hosted.subscriptions.map((s) => s.email), ['Claude subscription 1', 'Cursor subscription 1', 'Antigravity subscription 1', 'Codex subscription 1', 'Antigravity subscription 2']);
     assert.ok(!/@x\.com/.test(JSON.stringify(hosted)));
+  });
+  it('reads Antigravity from the app: the most used weekly quota decides, and an account with no address pairs with the listed one', () => {
+    const ag: AccountSnapshot = { id: 'antigravity:local', provider: 'antigravity', label: 'Antigravity', plan: 'Pro', status: 'ok', error: null, fetchedAt: NOW, source: 'local',
+      windows: [{ label: 'Gemini · 5-hour', usedPercent: 90, resetsAt: NOW + H }, { label: 'Gemini · weekly', usedPercent: 20, resetsAt: NOW + 3 * D }, { label: 'Claude and GPT · weekly', usedPercent: 55, resetsAt: NOW + 3 * D }] };
+    const v = buildSubscriptions([ag], [], parseSubscriptions({ expected: [{ provider: 'antigravity', email: 'g@x.com' }] }), NOW, noEnv);
+    assert.deepEqual(v.subscriptions.map((s) => [s.email, s.state, s.weekly?.label, s.session?.label]), [['g@x.com', 'live', 'Claude and GPT · weekly', 'Gemini · 5-hour']]);
+    assert.equal(v.fleet.usedPercent, 55);
   });
   it('hides every address and the mail settings in the hosted copy', () => {
     const v = buildSubscriptions([acct('claude:0', 'a@x.com', 95, 4 * D)], [], file({ smtp: { host: 'smtp.x.com', port: 465, security: 'tls', user: 'me@x.com', pass: 'pw', from: 'me@x.com' } }), NOW, noEnv);

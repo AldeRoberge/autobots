@@ -8,8 +8,8 @@ import type { Sample } from './history.ts';
  * much of each is left, how fast it is being used and when it would run out at that pace.
  *
  * The numbers are the ones the Accounts watcher already reads: Anthropic's 5-hour and 7-day windows, ChatGPT's 5-hour and
- * weekly windows for Codex, Cursor's billing cycle, and Antigravity's hand-entered windows from data/manual.json. Each
- * subscription is judged by its main window (the week, or Cursor's month). Nothing here is measured that the provider did
+ * weekly windows for Codex, Cursor's billing cycle, and Antigravity's quotas read from the running app (or typed into
+ * data/manual.json). Each subscription is judged by its main window (the week, or Cursor's month). Nothing here is measured that the provider did
  * not report: the rate and the run-out time are projections, and say so. An account that is expected but not signed in yet
  * is listed as a gap, never as 0% used.
  *
@@ -41,7 +41,7 @@ const SIM_STEP = 15 * 60_000;
 
 // ───────────────────────── providers ─────────────────────────
 
-/** The subscriptions this tab follows. Codex is the ChatGPT plan; Antigravity has no usage API and comes from data/manual.json. */
+/** The subscriptions this tab follows. Codex is the ChatGPT plan; Antigravity has no public usage API and is read from the running app. */
 export type SubProvider = 'claude' | 'codex' | 'cursor' | 'antigravity';
 export const SUB_PROVIDERS: SubProvider[] = ['claude', 'codex', 'cursor', 'antigravity'];
 export const PROVIDER_NAME: Record<SubProvider, string> = { claude: 'Claude', codex: 'Codex', cursor: 'Cursor', antigravity: 'Antigravity' };
@@ -81,7 +81,9 @@ export function mainWindow(provider: SubProvider, windows: readonly WindowUsage[
     if (w) return w;
   }
   const known = windows.filter((w) => w.usedPercent != null && windowPeriod(w.label) !== 'session');
-  return known.find((w) => windowPeriod(w.label) === 'week') ?? known.find((w) => windowPeriod(w.label) === 'month') ?? known[0];
+  // Antigravity reports one weekly quota per model family: the most used one is the one that runs out first.
+  const most = (p: Period) => known.filter((w) => windowPeriod(w.label) === p).sort((a, b) => b.usedPercent! - a.usedPercent!)[0];
+  return most('week') ?? most('month') ?? known[0];
 }
 
 // ───────────────────────── settings file ─────────────────────────
@@ -474,11 +476,20 @@ export function buildSubscriptions(accounts: readonly AccountSnapshot[], samples
   });
   const byKey = new Map(tracked.filter(({ a }) => a.label.includes('@')).map(({ provider, a }) => [key(provider, a.label), a]));
   const listed = new Set(file.expected.map((e) => key(e.provider, e.email)));
-  const rows: { provider: SubProvider; email: string; expected: boolean; a: AccountSnapshot | undefined }[] = [
-    ...file.expected.map((e) => ({ provider: e.provider, email: e.email, expected: true, a: byKey.get(key(e.provider, e.email)) })),
-    // A signed-in account you did not list still counts: it is a subscription autobots can use.
-    ...tracked.filter(({ provider, a }) => !listed.has(key(provider, a.label))).map(({ provider, a }) => ({ provider, email: a.label, expected: false, a })),
-  ];
+  const rows: { provider: SubProvider; email: string; expected: boolean; a: AccountSnapshot | undefined }[] = file.expected.map((e) => ({ provider: e.provider, email: e.email, expected: true, a: byKey.get(key(e.provider, e.email)) }));
+  // An account that did not say who it is (Antigravity when the app reports no address, a CLI without a profile) is paired
+  // with the first listed account of its provider that found no match, rather than showing a gap and a stranger side by side.
+  const paired = new Set<AccountSnapshot>();
+  for (const r of rows) {
+    if (r.a) continue;
+    const anon = tracked.find(({ provider, a }) => provider === r.provider && !a.label.includes('@') && !paired.has(a));
+    if (anon) {
+      r.a = anon.a;
+      paired.add(anon.a);
+    }
+  }
+  // A signed-in account you did not list still counts: it is a subscription autobots can use.
+  rows.push(...tracked.filter(({ provider, a }) => !paired.has(a) && !listed.has(key(provider, a.label))).map(({ provider, a }) => ({ provider, email: a.label, expected: false, a })));
 
   const subscriptions: Subscription[] = rows.map(({ provider, email, expected, a }) => {
     if (!a) return { provider, email, accountId: null, expected, state: 'not-linked', plan: null, error: null, fetchedAt: null, source: null, weekly: null, period: null, session: null, opus: null, series: [] };
@@ -506,10 +517,10 @@ export function buildSubscriptions(accounts: readonly AccountSnapshot[], samples
   if (!file.expected.length) gaps.push({ kind: 'no-expected', text: 'List the accounts you pay for (Claude, Codex, Cursor, Antigravity), so a missing one shows up here instead of silently not counting.' });
   for (const s of subscriptions) {
     const name = `${s.email} (${PROVIDER_NAME[s.provider]})`;
-    const unlinked = s.provider === 'antigravity' ? 'has no entry in data/manual.json' : 'is not signed in to autobots';
+    const unlinked = s.provider === 'antigravity' ? 'has not been seen in the Antigravity app on this computer' : s.provider === 'cursor' ? 'is not added to autobots' : 'is not signed in to autobots';
     if (s.state === 'not-linked') gaps.push({ kind: 'not-linked', email: s.email, provider: s.provider, text: `${name} ${unlinked}, so its usage is unknown and not in the totals.` });
-    else if (s.state === 'needs-signin') gaps.push({ kind: 'needs-signin', email: s.email, provider: s.provider, text: `${name} needs signing in again: ${s.error ?? 'its token expired'}.` });
-    else if (s.state === 'error') gaps.push({ kind: 'error', email: s.email, provider: s.provider, text: `${name} could not be read: ${s.error ?? 'unknown error'}. The last good numbers are shown.` });
+    else if (s.state === 'needs-signin') gaps.push({ kind: 'needs-signin', email: s.email, provider: s.provider, text: `${name} is signed out, so these are its last numbers. Sign in again to update them.` });
+    else if (s.state === 'error') gaps.push({ kind: 'error', email: s.email, provider: s.provider, text: `${name} could not be read (${(s.error ?? 'unknown error').replace(/\.\s*$/, '')}). Its last good numbers are shown.` });
   }
   const counted = subscriptions.filter((s) => s.weekly && s.state !== 'not-linked');
   if (counted.length && counted.every((s) => s.weekly!.rateBasis !== 'recent')) gaps.push({ kind: 'little-history', text: 'Rates are the average since each cycle started. After a few hours of readings they follow the last 24 hours instead.' });

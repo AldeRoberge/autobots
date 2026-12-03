@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import http from 'node:http';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import type { AntigravityUsage } from './antigravity.ts';
 import { recordHistory, transitions, type Alert } from './history.ts';
 
 /**
@@ -14,13 +15,14 @@ import { recordHistory, transitions, type Alert } from './history.ts';
  * - `api`: an account you signed in with `node src/cli.ts signin claude|codex` (saved in data/tokens.json).
  * - `scraped`: Cursor, from the Cookie header you put in CURSOR_COOKIE.
  * - Cursor accounts added in the dashboard keep their cookie in data/tokens.json too (source `api`).
- * - `manual`: entries you keep in data/manual.json (Antigravity has no usage API), optionally with `spendUsd`.
+ * - `local`: Antigravity, read from the app's own language server while it is open (it has no public usage API).
+ * - `manual`: entries you keep in data/manual.json, for anything else, optionally with `spendUsd`.
  *
  * An engine whose every account is at 100% of a window is paused until the window resets (see engineQuota).
  */
 
 export type AccountProvider = 'claude' | 'codex' | 'cursor' | 'antigravity' | 'openai';
-export type AccountSource = 'cli' | 'api' | 'scraped' | 'manual';
+export type AccountSource = 'cli' | 'api' | 'scraped' | 'local' | 'manual';
 
 export interface WindowUsage {
   /** "5-hour", "7-day", "Primary", "Secondary", "Billing cycle", or a manual label. */
@@ -304,6 +306,8 @@ export interface AccountsOptions {
   onAlert?: (a: Alert) => void;
   /** Opens the sign-in page in a browser (the CLI passes its own opener). The URL is also returned to the caller. */
   openUrl?: (url: string) => void;
+  /** Reads Antigravity's quota from the running app (null when it is closed). The CLI passes readAntigravity; off when AUTOBOTS_ANTIGRAVITY=off. */
+  antigravity?: () => Promise<AntigravityUsage | null>;
 }
 
 const MAX_BACKOFF = 30 * 60_000;
@@ -322,6 +326,8 @@ export class Accounts {
   private timer?: NodeJS.Timeout;
   private polling?: Promise<void>;
   private seen: AccountSnapshot[] = [];
+  /** Antigravity answered once: when the app is closed later, its last numbers stay, marked as not current. */
+  private antigravitySeen = false;
   readonly tokensFile: string;
   readonly manualFile: string;
   private readonly f: Fetch;
@@ -499,13 +505,29 @@ export class Accounts {
       });
     }
 
+    const probe = this.env.AUTOBOTS_ANTIGRAVITY === 'off' ? undefined : this.o.antigravity;
+    if (probe) {
+      const got = await probe().catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+      if (got) this.antigravitySeen = true;
+      if (got || this.antigravitySeen) {
+        targets.push({
+          id: 'antigravity:local', provider: 'antigravity', source: 'local',
+          run: async () => {
+            if (got instanceof Error) throw got;
+            if (!got) throw new Error('Antigravity is closed, so its quota cannot be read. Open it to update these numbers.');
+            return { windows: got.windows, label: got.email ?? 'Antigravity', plan: got.plan };
+          },
+        });
+      }
+    }
+
     const ids = new Set(targets.map((t) => t.id));
     for (const id of [...this.latest.keys()]) if (!ids.has(id)) this.latest.delete(id);
     let changed = false;
     await Promise.all(
       targets.map(async (t) => {
         const fail = this.fails.get(t.id);
-        if (fail && this.now() - fail.at < Math.min(MAX_BACKOFF, 60_000 * 2 ** Math.min(fail.n, 8))) return;
+        if (fail && t.source !== 'local' && this.now() - fail.at < Math.min(MAX_BACKOFF, 60_000 * 2 ** Math.min(fail.n, 8))) return;
         const base: AccountSnapshot = { id: t.id, provider: t.provider, label: t.id, plan: null, status: 'ok', error: null, windows: [], fetchedAt: this.now(), source: t.source };
         try {
           const got = await t.run();

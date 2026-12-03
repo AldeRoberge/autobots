@@ -13,6 +13,7 @@ const SOURCE_NOTE = {
   cli: 'Read from the token the CLI saved on this computer (never refreshed by autobots).',
   api: 'Added from this page (Add account). Its sign-in is kept in data/tokens.json and can be removed here.',
   scraped: 'Read from cursor.com with the cookie in CURSOR_COOKIE.',
+  local: 'Read from the Antigravity app while it is open on this computer.',
   manual: 'Entered by hand in data/manual.json.',
 };
 // One usage window ("5-hour", "7-day"…) as a bar of what is used: green, amber from 75%, red from 90%.
@@ -51,7 +52,7 @@ export function accountsSection() {
   wrap.append(accts.length
     ? h('div', { class: 'grid2' }, accts.map(accountCard))
     : h('div', { class: 'box meta', style: 'padding:12px;display:block' },
-      'No accounts found. Autobots reads the token the claude and codex CLIs save after you sign in to them. Use ', h('b', null, 'Add account'), ' to watch more: Claude, ChatGPT or Cursor logins. Antigravity and other accounts without a usage API go in ', h('code', null, 'data/manual.json'), '.'));
+      'No accounts found. Autobots reads the token the claude and codex CLIs save after you sign in to them. Use ', h('b', null, 'Add account'), ' to watch more: Claude, ChatGPT or Cursor logins. Antigravity is read from its app while it is open. Anything else without a usage API goes in ', h('code', null, 'data/manual.json'), '.'));
   wrap.append(spendSection());
   return wrap;
 }
@@ -69,6 +70,7 @@ const ADD_KINDS = {
   claude: { name: 'Claude', note: 'Your Claude subscription (Pro, Max, Team). Sign in as the account you want to add.' },
   codex: { name: 'ChatGPT (Codex)', note: 'Your ChatGPT subscription (Plus, Pro, Team), the one Codex uses.' },
   cursor: { name: 'Cursor', note: 'Cursor has no sign-in button for this: paste the Cookie header of a signed-in cursor.com request.' },
+  antigravity: { name: 'Antigravity', note: 'Antigravity has no public usage API. While the Antigravity app is open on this computer, autobots reads the quota of the account signed in to it, every 5 minutes. Nothing to paste.' },
 };
 export function addAccount(kind = 'claude') {
   let d = $('#acctdlg');
@@ -89,6 +91,29 @@ export function addAccount(kind = 'claude') {
         h('div', { style: 'display:flex;gap:8px' }, h('input', { readonly: true, value: url, style: 'flex:1;min-width:0', 'aria-label': 'Sign-in link', onfocus: (e) => e.target.select() }), copyBtn(() => url)),
         h('div', { style: 'display:flex;justify-content:flex-end' }, close),
       ];
+    } else if (k === 'antigravity') {
+      const go = h('button', { class: 'btn primary', type: 'submit' }, 'Check now');
+      body = [
+        h('div', { class: 'meta' }, 'Open Antigravity on this computer and sign in to the account you want. To follow another Antigravity account, sign in to it in the app: autobots keeps the last numbers it read.'),
+        err,
+        h('div', { style: 'display:flex;gap:8px;justify-content:flex-end' }, close, go),
+      ];
+      d.onsubmit = async (e) => {
+        e.preventDefault();
+        err.textContent = '';
+        busy(go, true, 'Checking…');
+        try {
+          const r = await api('/api/accounts/refresh', {});
+          const found = (r.accounts || []).find((a) => a.provider === 'antigravity' && a.source === 'local');
+          if (!found) throw new Error('Antigravity was not found running on this computer. Open it, sign in, then press Check now again.');
+          if (found.status !== 'ok') throw new Error(found.error || 'Antigravity answered with an error.');
+          toast(`Found ${found.label}`);
+          d.close();
+        } catch (x) {
+          err.textContent = x.message;
+          busy(go, false, 'Check now');
+        }
+      };
     } else if (k === 'cursor') {
       const cookie = h('textarea', { 'data-nodraft': '', rows: '4', placeholder: 'WorkosCursorSessionToken=…; …', style: 'font-family:monospace;font-size:12px' });
       const go = h('button', { class: 'btn primary', type: 'submit' }, 'Add Cursor account');
