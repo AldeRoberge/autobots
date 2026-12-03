@@ -32,7 +32,7 @@ export async function testProvider(p) {
 }
 
 /** Paste boxes for a provider's missing keys. Saving sends each key to the server, which tests the provider. */
-function providerKeyForm(p) {
+export function providerKeyForm(p) {
   const fields = p.missing.map((name) => ({
     name,
     inp: h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', 'data-nodraft': '', placeholder: 'paste it here', 'aria-label': `${p.name} ${name}`, style: 'flex:1;min-width:160px' }),

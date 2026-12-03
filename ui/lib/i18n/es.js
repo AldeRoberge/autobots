@@ -39,6 +39,7 @@ export default {
  "Add it with its token": "Añadirlo con su token",
  "Add this folder": "Añadir esta carpeta",
  "Add {0} folder{1}": "Añadir {0} carpeta{1}",
+ "Paste {0} below. It is saved to data/keys.json and tested right away.{1}": "Pega {0} abajo. Se guarda en data/keys.json y se prueba de inmediato.{1}",
  "Add {0} in data/keys.json or the environment.${p.limits ?": "Añade {0} en data/keys.json o en el entorno.${p.limits ?",
  "Added from this page (Add account). Its sign-in is kept in data/tokens.json and can be removed here.": "Añadida desde esta página (Añadir cuenta). Su inicio de sesión se guarda en data/tokens.json y se puede eliminar aquí.",
  "Added {0}": "{0} añadido",

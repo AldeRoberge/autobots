@@ -8,7 +8,7 @@ import { jobButton } from '../lib/jobs.js';
 import { render } from '../shell/render.js';
 import { PROVIDER_ICONS, S, openKeys } from '../state.js';
 import { ACCOUNT_ICONS } from './accounts.js';
-import { ERR_HEAD, modelPicker, probeExpectMs, probeSeen, testProvider } from './providers.js';
+import { ERR_HEAD, modelPicker, probeExpectMs, probeSeen, providerKeyForm, testProvider } from './providers.js';
 import { dayLabel } from './stats.js';
 
 // ───────── providers overview and "make them better" ─────────
@@ -386,7 +386,8 @@ function improvement() {
     const hl = p.health, r = hist.get(p.id), icon = PROVIDER_ICONS[p.id] || '🔌';
     const row = { kind: 'provider', id: p.id, icon, name: p.name };
     const kind = hl.lastError?.kind;
-    if (hl.status === 'no-key') g.setup.push({ ...row, why: `Add ${p.missing.join(', ')} in data/keys.json or the environment.${p.limits ? ` Free tier: ${p.limits}.` : ''}`, acts: [keyBtn(p)] });
+    if (hl.status === 'no-key' && !S.hosted) g.setup.push({ ...row, why: `Paste ${p.missing.join(', ')} below. It is saved to data/keys.json and tested right away.${p.limits ? ` Free tier: ${p.limits}.` : ''}`, form: providerKeyForm(p), acts: [keyBtn(p)] });
+    else if (hl.status === 'no-key') g.setup.push({ ...row, why: `Add ${p.missing.join(', ')} in data/keys.json or the environment.${p.limits ? ` Free tier: ${p.limits}.` : ''}`, acts: [keyBtn(p)] });
     else if (hl.status === 'disabled') g.setup.push({ ...row, why: 'Turned off in the config file. Remove it from the disabled list to use it.', acts: [] });
     else if (hl.holdUntil > t) g.wait.push({ ...row, until: hl.holdUntil, why: `${ERR_HEAD[kind] || 'Paused'} · back ${fmtWhen(hl.holdUntil, 'in')}`, acts: [] });
     else if (hl.status === 'error') g.fix.push({ ...row, why: `${ERR_HEAD[kind] || 'Failing'}. ${FIX_HINT[kind] || FIX_HINT.unknown}`, acts: [testBtn(p)] });
@@ -427,7 +428,7 @@ export function improvementSection() {
     items.length
       ? h('div', { class: 'imp-list' }, items.map((i) => h('div', { class: 'imp-row' },
         h('span', { 'aria-hidden': 'true' }, i.icon),
-        h('div', { class: 'who' }, i.kind ? h('a', { href: '#providers', onclick: (e) => { e.preventDefault(); jumpTo(i.kind, i.id); } }, i.name) : h('b', null, i.name), h('span', { class: 'why' }, i.why)),
+        h('div', { class: 'who' }, i.kind ? h('a', { href: '#providers', onclick: (e) => { e.preventDefault(); jumpTo(i.kind, i.id); } }, i.name) : h('b', null, i.name), h('span', { class: 'why' }, i.why), i.form || null),
         h('div', { class: 'acts' }, i.acts.filter(Boolean)))))
       : h('div', { class: 'imp-empty' }, empty));
   const line = [`${g.good.length} working well`, g.fix.length && `${g.fix.length} to fix`, g.setup.length && `${g.setup.length} to set up`, g.wait.length && `${g.wait.length} waiting`].filter(Boolean).join(' · ');
