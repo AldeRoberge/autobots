@@ -57,6 +57,8 @@ export interface ProviderView {
   health: Health;
   /** Which env/keys vars are missing, when status is no-key. */
   missing: string[];
+  /** Every credential var the provider takes (names only), so the UI can replace a rejected key. */
+  vars: string[];
 }
 
 interface Entry {
@@ -263,6 +265,7 @@ export class Registry {
           source: e.source,
           health: { ...e.health, status: this.status(e, missing) },
           missing,
+          vars: [...e.plugin.vars],
         };
       })
       .sort((a, b) => a.priority - b.priority);

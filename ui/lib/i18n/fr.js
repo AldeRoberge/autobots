@@ -692,6 +692,8 @@ export default {
  "Running tasks": "Tâches en cours",
  "Save": "Enregistrer",
  "Save and test": "Enregistrer et tester",
+ "Reset key": "Réinitialiser la clé",
+ "The provider refused this key. Paste a new one to replace it, or reset it first.": "Le fournisseur a refusé cette clé. Collez-en une nouvelle pour la remplacer, ou réinitialisez-la d’abord.",
  "Saved. {0} project{1} found.": "Enregistré. {0} projet{1} trouvé{1}.",
  "Saving…": "Enregistrement…",
  "Scan every drive (slow)": "Analyser tous les lecteurs (lent)",

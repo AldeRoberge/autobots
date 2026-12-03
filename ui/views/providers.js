@@ -32,8 +32,30 @@ export async function testProvider(p) {
 }
 
 /** Paste boxes for a provider's missing keys. Saving sends each key to the server, which tests the provider. */
-export function providerKeyForm(p) {
-  const fields = p.missing.map((name) => ({
+/** A key the provider refused: reset it (clears the saved value) or paste a new one over it. */
+function rejectedKeyBox(p) {
+  const reset = h('button', { class: 'btn sm', type: 'button' }, 'Reset key');
+  reset.addEventListener('click', async () => {
+    reset.disabled = true;
+    try {
+      let last = null;
+      for (const name of p.vars) last = await api(`/api/providers/${p.id}/key`, { var: name, value: '' });
+      if (last?.missing?.length) toast(`${p.name}: key reset. Paste a new one below.`);
+      else toast(`${p.name}: key reset, but a key still comes from an environment variable. Remove it there.`, true);
+      render(true);
+    } catch (err) {
+      toast(err.message, true);
+      reset.disabled = false;
+    }
+  });
+  return h('div', { class: 'rejected-key', style: 'display:flex;flex-direction:column;gap:6px;margin-top:8px' },
+    h('div', { class: 'meta', style: 'display:block' }, 'The provider refused this key. Paste a new one to replace it, or reset it first.'),
+    h('div', null, reset),
+    providerKeyForm(p, p.vars));
+}
+
+export function providerKeyForm(p, names = p.missing) {
+  const fields = names.map((name) => ({
     name,
     inp: h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', 'data-nodraft': '', placeholder: 'paste it here', 'aria-label': `${p.name} ${name}`, style: 'flex:1;min-width:160px' }),
   }));
@@ -465,6 +487,7 @@ export function providersView() {
           p.missing.length ? h('div', { class: 'meta' }, `needs ${p.missing.join(', ')} in data/keys.json or env`) : null,
           p.missing.length && p.signup ? h('div', { style: 'margin-top:6px' }, h('a', { class: 'btn sm', href: p.signup, target: '_blank', rel: 'noopener noreferrer' }, ico('key'), ' Open API key page')) : null,
           p.missing.length ? providerKeyForm(p) : null,
+          !p.missing.length && hl.lastError?.kind === 'auth' && p.vars?.length ? rejectedKeyBox(p) : null,
           p.limits ? h('div', { class: 'meta' }, p.limits) : null,
           hl.calls ? h('div', { class: 'meta' }, explainable(`pcalls:${p.id}`, `${hl.calls.toLocaleString()} calls since start`, `Calls this provider has handled since autobots started (not saved across restarts). ${hl.failures.toLocaleString()} of them failed, which is ${Math.round((100 * hl.failures) / hl.calls)}%.`)) : null,
           providerStatsView(p.stats, p.id),
