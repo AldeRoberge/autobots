@@ -42,7 +42,7 @@ export interface PeerInfo {
 }
 
 /** The only requests one computer forwards to another: task actions, the inbox, pause/resume and new tasks. */
-export const FORWARDABLE: RegExp[] = [/^\/api\/tasks\/[\w.-]+\/(approve|cancel|retry|merge|priority)$/, /^\/api\/inbox\/approve$/, /^\/api\/runner$/, /^\/api\/tasks$/];
+export const FORWARDABLE: RegExp[] = [/^\/api\/tasks\/[\w.-]+\/(approve|cancel|retry|merge|priority)$/, /^\/api\/inbox\/approve$/, /^\/api\/runner$/, /^\/api\/tasks$/, /^\/api\/machine\/runners\/start$/];
 export const forwardable = (path: string) => FORWARDABLE.some((re) => re.test(path));
 /** What the Projects table may read or do on another computer: its status, a project's details, its bulk job and starting one. */
 export const REPO_FORWARDABLE: { method: 'GET' | 'POST'; path: string }[] = [
