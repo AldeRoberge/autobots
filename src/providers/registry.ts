@@ -67,6 +67,26 @@ interface Entry {
   health: Health;
 }
 
+const healKey = (provider: string, model: string) => `${provider}\n${model}`;
+
+/** The provider rejected the model id itself (unknown, ambiguous, not served), not the request or the account. */
+export const isModelError = (e: ProviderError): boolean => e.kind === 'bad_request' && /\b(model|alias)\b|no such/i.test(e.message);
+
+/** The catalog id that means the same model as `want`: same id ignoring case, then `vendor/want`, `want:free`, `want-…`. */
+export function matchModel(want: string, ids: string[]): string | undefined {
+  const w = want.toLowerCase();
+  const bare = (s: string) => s.toLowerCase().replace(/:free$/, '');
+  const tail = (s: string) => bare(s).split('/').pop()!;
+  const shortest = (xs: string[]) => [...xs].sort((a, b) => a.length - b.length)[0];
+  const chatty = ids.filter((id) => !/embed|rerank|whisper|tts|image|moderation/i.test(id));
+  return (
+    chatty.find((id) => id.toLowerCase() === w) ??
+    shortest(chatty.filter((id) => bare(id) === w)) ??
+    shortest(chatty.filter((id) => tail(id) === w)) ??
+    shortest(chatty.filter((id) => tail(id).startsWith(w + '-')))
+  );
+}
+
 const valid = (p: unknown): p is ProviderPlugin => {
   const x = p as ProviderPlugin;
   return !!x && typeof x.id === 'string' && /^[a-z0-9_-]+$/.test(x.id) && typeof x.name === 'string' && typeof x.baseUrl === 'string' && typeof x.model === 'string' && Array.isArray(x.vars);
@@ -384,6 +404,23 @@ export class Registry {
     return [...this.lanes].map(([id, l]) => ({ id, inFlight: l.inFlight, waiting: l.waiters.length, limit: l.limit, max: l.max }));
   }
 
+  /** Requested model -> the id this provider actually serves it as, learned from a rejection. In memory only. */
+  private healed = new Map<string, string>();
+  /** Each provider's model list, kept for an hour (five minutes when it could not be read). */
+  private catalogs = new Map<string, { ids: string[]; at: number }>();
+  private async catalog(p: Resolved, signal: AbortSignal): Promise<string[]> {
+    const hit = this.catalogs.get(p.id);
+    if (hit && Date.now() - hit.at < (hit.ids.length ? 3_600_000 : 300_000)) return hit.ids;
+    let ids: string[] = [];
+    try {
+      ids = await listModels(p, AbortSignal.any([signal, AbortSignal.timeout(8_000)]));
+    } catch {
+      // no catalog (endpoint missing or down): the provider's own models are tried instead
+    }
+    this.catalogs.set(p.id, { ids, at: Date.now() });
+    return ids;
+  }
+
   /** One completion with failover down the priority list. Only throws ProviderError('unknown'|last error) when all fail. */
   async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}, prefer?: number, only?: string, model?: string, hooks?: { onDelta?: (s: string) => void; onReset?: () => void; onAttempt?: (ev: AttemptEvent) => void }): Promise<{ message: ChatMessage; provider: string; use?: { model: string; in: number; out: number } }> {
     let order = only ? this.usable().filter((p) => p.id === only) : this.usable();
@@ -432,18 +469,36 @@ export class Registry {
       try {
         const usage: { tokensIn?: number; tokensOut?: number; quota?: QuotaWindow[] } = {};
         let message: ChatMessage | undefined;
-        const models = model ? [model] : [p.model, ...(p.fallbackModels ?? [])];
+        // A requested model goes first (a remembered fix for it, if any), then the provider's own models: a caller's
+        // model id that this provider does not know must not make the whole provider fail.
+        const own = [p.model, ...(p.fallbackModels ?? [])];
+        const models = model ? [...new Set([this.healed.get(healKey(p.id, model)) ?? model, ...own])] : own;
         let answeredBy = p.model;
+        let looked = false;
         for (let i = 0; i < models.length; i++) {
           try {
             message = await chat(i || model ? { ...p, model: models[i]! } : p, messages, tools, signal, usage, onDelta);
             answeredBy = models[i]!;
             if (i) onNote(`${p.id}: ${models[0]} unavailable; answered by ${models[i]}`);
+            if (model && models[i] !== model && own.indexOf(models[i]!) < 0) this.healed.set(healKey(p.id, model), models[i]!);
             break;
           } catch (me) {
             // Overloaded / rate limited / slow on this model: try the provider's next model before leaving the provider.
             const k = me instanceof ProviderError ? me.kind : '';
             restart();
+            if (me instanceof ProviderError && isModelError(me)) {
+              // The id is wrong for this provider: forget a remembered fix, then look for the id in the provider's own catalog.
+              if (model && models[i] !== model && this.healed.get(healKey(p.id, model)) === models[i]) this.healed.delete(healKey(p.id, model));
+              if (model && !looked && i === 0) {
+                looked = true;
+                const hit = matchModel(model, await this.catalog(p, signal));
+                if (hit && !models.includes(hit)) models.splice(1, 0, hit);
+              }
+              if (i < models.length - 1) {
+                onNote(`${p.id}: ${models[i]} not available here; trying ${models[i + 1]}`);
+                continue;
+              }
+            }
             if (i < models.length - 1 && (k === 'server' || k === 'rate_limit' || k === 'timeout')) {
               onNote(`${p.id}: ${models[i]} ${k}; switching to ${models[i + 1]}`);
               continue;
@@ -482,7 +537,8 @@ export class Registry {
           onNote(`${p.id}: conversation too big for it (~${estimateCallTokens(messages, tools, { role: 'assistant' }).tokensIn} tokens sent); trying next`);
           continue;
         }
-        this.fail(p.id, err);
+        // A model id the provider does not know (after every model was tried) is not the provider's fault: no hold.
+        if (!isModelError(err)) this.fail(p.id, err);
         onNote(`${p.id}: ${err.kind} — ${oneLine(err.message, 100)}; trying next`);
         last = err;
       } finally {
