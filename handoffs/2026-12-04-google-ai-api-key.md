@@ -8,7 +8,8 @@ Thread "Add Google AI API key support" (Alex, project Autobots). Requested: supp
 - Done: `GOOGLE_API_KEY` accepted as an alias for the gemini provider; tests, docs.
 - Done: `npm test` 715/716 pass (1 todo pre-existing), typecheck and lint clean.
 - Done: draft PR #75 https://github.com/AldeRoberge/autobots/pull/75, assigned to AldeRoberge. Review request refused by GitHub (author cannot request own review); best-effort, not retried.
-- Remaining: Alex to review and mark ready.
+- Done: marked ready and squash-merged to main as 41000c1 ("Accept GOOGLE_API_KEY for the Gemini provider (#75)") on Alex's "commit to main" request.
+- Known: macOS CI job `test/orchestrator.test.ts:84` fails on main too (pre-existing, not this change).
 
 ## Key decisions
 - Keep `GEMINI_API_KEY` as the primary var so the Providers UI, keys.json slot and existing docs stay the same.
