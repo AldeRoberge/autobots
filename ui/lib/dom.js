@@ -47,7 +47,7 @@ export function h(tag, a, ...kids) {
 const BTN_ICONS = [
   [/^fetch\b/i, 'fetch'], [/^pull\b/i, 'pull'], [/^push\b/i, 'push'], [/^commit\b/i, 'commit'],
   [/^(refresh|reload)\b/i, 'refresh'], [/^(new|add)\b/i, 'plus'], [/^copied/i, 'check'], [/^copy/i, 'copy'],
-  [/^(remove|delete|clear)\b/i, 'trash'], [/^(resume|continue|test now)\b/i, 'play'], [/^(pause|keep open)\b/i, 'pause'],
+  [/^(remove|delete|clear)\b/i, 'trash'], [/^(resume|continue|test now|start)\b/i, 'play'], [/^(pause|keep open)\b/i, 'pause'],
   [/^stop\b/i, 'stop'], [/^cancel\b/i, 'cancelled'], [/^save\b/i, 'save'], [/^(send|plan it)\b/i, 'send'],
   [/^merge\b/i, 'merge'], [/^deploy/i, 'deploy'], [/^(retry|reset)/i, 'undo'], [/^(approve|queue)\b/i, 'check'],
   [/^(show more|history)\b/i, 'history'], [/^open\b/i, 'external'], [/^sign in/i, 'login'], [/^(edit caps|set a cap)\b/i, 'edit'],

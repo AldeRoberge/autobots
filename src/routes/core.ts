@@ -67,6 +67,19 @@ export function coreRoutes(s: ServerCtx): Route[] {
         json(res, 200, { paused: store.state.paused });
       },
     },
+    // Start one of this computer's self-hosted GitHub runner services. Answers at once; the progress and the outcome
+    // show on that runner in the machine reading, so linked computers (whose forwarded calls time out) see it too.
+    {
+      method: 'POST',
+      path: '/api/machine/runners/start',
+      handle: ({ res, body: b }) => {
+        try {
+          json(res, 202, r.machine.startRunner(String(b.name ?? ''), s.push));
+        } catch (e) {
+          throw new HttpError(400, 'bad_runner', oneLine(String((e as Error).message), 200));
+        }
+      },
+    },
     {
       method: 'POST',
       path: '/api/scout',
