@@ -5,8 +5,10 @@ Thread "Add Google AI API key support" (Alex, project Autobots). Requested: supp
 
 ## Status
 - Done: found that Google AI Studio (Gemini) keys already work via the `gemini` built-in provider (`GEMINI_API_KEY`) and the `/gemini` passthrough (`src/passthrough.ts`).
-- In progress: add `GOOGLE_API_KEY` as an accepted alias (Google's own SDKs use that name too).
-- Remaining: tests, docs, PR.
+- Done: `GOOGLE_API_KEY` accepted as an alias for the gemini provider; tests, docs.
+- Done: `npm test` 715/716 pass (1 todo pre-existing), typecheck and lint clean.
+- Done: draft PR #75 https://github.com/AldeRoberge/autobots/pull/75, assigned to AldeRoberge. Review request refused by GitHub (author cannot request own review); best-effort, not retried.
+- Remaining: Alex to review and mark ready.
 
 ## Key decisions
 - Keep `GEMINI_API_KEY` as the primary var so the Providers UI, keys.json slot and existing docs stay the same.
@@ -22,8 +24,7 @@ Thread "Add Google AI API key support" (Alex, project Autobots). Requested: supp
 - docs/engines-and-providers.md, docs/reference.md (mention GOOGLE_API_KEY)
 
 ## Next steps
-1. Run `npm test` (or the relevant test files) and fix failures.
-2. Commit, push `claude/project-thread-m4752g`, open a draft PR with the project's attribution lines.
+1. Review PR #75 and mark it ready for review, then merge if it looks right.
 
 ## Open questions / blockers
 - The request is ambiguous; if Alex wanted something beyond the alias (e.g. a separate Google provider or Vertex AI), that is not covered here.
