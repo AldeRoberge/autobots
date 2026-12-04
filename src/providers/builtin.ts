@@ -65,6 +65,8 @@ export const builtin: ProviderPlugin[] = [
     id: 'gemini',
     name: 'Google Gemini',
     vars: ['GEMINI_API_KEY'],
+    // Google AI Studio keys; Google's own SDKs read GOOGLE_API_KEY, so that name works too.
+    keyAliases: ['GOOGLE_API_KEY'],
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     model: 'gemini-3.8-flash',
     fallbackModels: ['gemini-2.5-flash', 'gemini-2.5-flash-lite'],

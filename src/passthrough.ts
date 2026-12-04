@@ -138,7 +138,7 @@ export async function geminiPassthrough(req: IncomingMessage, res: ServerRespons
   // The caller's own key (header or ?key=) wins, as in vvd-ai-proxy; otherwise the registry's key is added.
   const clientKey = req.headers['x-goog-api-key'] || url.searchParams.has('key');
   const key = clientKey ? '' : keyOf(registry, 'gemini');
-  if (!clientKey && !key) return missingKey(res, 'GEMINI_API_KEY', 'Gemini');
+  if (!clientKey && !key) return missingKey(res, 'GEMINI_API_KEY (or GOOGLE_API_KEY)', 'Gemini');
   await passthrough(req, res, {
     upstream: `${GEMINI_BASE}/${rest}`,
     ...(key ? { headers: { 'x-goog-api-key': key } } : {}),

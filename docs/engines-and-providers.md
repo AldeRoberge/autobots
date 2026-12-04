@@ -75,7 +75,7 @@ Providers are OpenAI-compatible chat endpoints. They are tried in priority order
 | `cerebras` | [Cerebras](https://cloud.cerebras.ai) | `CEREBRAS_API_KEY` | free tier |
 | `sambanova` | [SambaNova](https://cloud.sambanova.ai/apis) | `SAMBANOVA_API_KEY` | free tier |
 | `nvidia` | [NVIDIA NIM](https://build.nvidia.com/settings/api-keys) | `NVIDIA_API_KEY` | free with the Developer Program |
-| `gemini` | [Google Gemini](https://aistudio.google.com/apikey) | `GEMINI_API_KEY` | free tier on some models |
+| `gemini` | [Google Gemini](https://aistudio.google.com/apikey) (Google AI Studio key) | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) | free tier on some models |
 | `mistral` | [Mistral](https://console.mistral.ai/api-keys) | `MISTRAL_API_KEY` | free experiment tier |
 | `zai` | [Z.ai](https://z.ai/manage-apikey/apikey-list) | `ZAI_API_KEY` | free flash model |
 | `openrouter` | [OpenRouter](https://openrouter.ai/keys) | `OPENROUTER_API_KEY` | `:free` models |
