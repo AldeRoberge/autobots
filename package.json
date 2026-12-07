@@ -1,6 +1,6 @@
 {
   "name": "autobots",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "A 24/7 runner that turns tasks into verified, delivered code changes across all your repos.",
