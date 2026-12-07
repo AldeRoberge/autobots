@@ -39,6 +39,27 @@ export const builtin: ProviderPlugin[] = [
     quota: { requestsPerMinute: 30, requestsPerDay: 1000, tokensPerMinute: 8000, tokensPerDay: 200_000 },
     signup: 'https://console.groq.com/keys',
   },
+  // Paid, no free tier: last in the chain, so the free providers always go first (as vvd-ai-proxy's urgency rule intends).
+  {
+    id: 'openai',
+    name: 'OpenAI',
+    vars: ['OPENAI_API_KEY'],
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-5-mini',
+    priority: 85,
+    limits: 'paid, no free tier',
+    signup: 'https://platform.openai.com/api-keys',
+  },
+  {
+    id: 'xai',
+    name: 'xAI (Grok)',
+    vars: ['XAI_API_KEY'],
+    baseUrl: 'https://api.x.ai/v1',
+    model: 'grok-3-mini',
+    priority: 86,
+    limits: 'paid, no free tier',
+    signup: 'https://console.x.ai',
+  },
   {
     id: 'cerebras',
     name: 'Cerebras',

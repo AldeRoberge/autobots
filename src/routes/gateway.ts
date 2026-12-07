@@ -6,7 +6,7 @@ import { appName, dayOf, preview } from '../requests.ts';
 import { buildGraph } from '../graph.ts';
 import { join } from 'node:path';
 import { CREDIT_PROVIDERS } from '../credits.ts';
-import { anthropicPassthrough, geminiPassthrough, imageRoute } from '../passthrough.ts';
+import { anthropicPassthrough, geminiPassthrough, imageRoute, openaiPassthrough } from '../passthrough.ts';
 import { appUsageReport, auditReport, costsReport, readJournalEntries, summaryReport } from '../reports.ts';
 import type { ServerCtx } from './context.ts';
 
@@ -205,6 +205,17 @@ export function gatewayRoutes(s: ServerCtx): Route[] {
     // Images and the provider passthroughs of vvd-ai-proxy: the raw body goes to the provider unchanged.
     { method: 'POST', path: '/ai/v1/images/generations', handle: ({ req, res, raw }) => imageRoute(req, res, r.registry, 'generations', raw) },
     { method: 'POST', path: '/ai/v1/images/edits', handle: ({ req, res, raw }) => imageRoute(req, res, r.registry, 'edits', raw) },
+    // The health check the VVD launcher and tools call on vvd-ai-proxy: which providers have a key. Never a secret.
+    {
+      method: 'GET',
+      path: '/health',
+      handle: ({ res }) => {
+        const checks = Object.fromEntries(r.registry.list().map((p) => [`${p.id}_key`, p.health.status !== 'no-key']));
+        json(res, 200, { ok: true, status: 'ok', service: 'autobots', checks });
+      },
+    },
+    { method: 'GET', path: /^\/openai\//, handle: ({ req, res, raw }) => openaiPassthrough(req, res, r.registry, raw) },
+    { method: 'POST', path: /^\/openai\//, handle: ({ req, res, raw }) => openaiPassthrough(req, res, r.registry, raw) },
     { method: 'GET', path: /^\/anthropic\//, handle: ({ req, res, raw }) => anthropicPassthrough(req, res, r.registry, raw) },
     { method: 'POST', path: /^\/anthropic\//, handle: ({ req, res, raw }) => anthropicPassthrough(req, res, r.registry, raw) },
     { method: 'GET', path: /^\/gemini\//, handle: ({ req, res, raw }) => geminiPassthrough(req, res, r.registry, raw) },

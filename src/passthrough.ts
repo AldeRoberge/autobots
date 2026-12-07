@@ -19,7 +19,11 @@ const RESPONSE_DROP = new Set(HOP_BY_HOP);
 
 const ANTHROPIC_BASE = 'https://api.anthropic.com';
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com';
+const OPENAI_BASE = 'https://api.openai.com';
 const ANTHROPIC_VERSION = '2023-06-01';
+/** Statuses that mean "try another provider": the caller's request is fine, this provider is not. As in vvd-ai-proxy. */
+const RETRY_STATUS = new Set([401, 402, 403, 404, 408, 409, 425, 429]);
+export const retryableStatus = (status: number): boolean => RETRY_STATUS.has(status) || status >= 500;
 
 /**
  * A request body the server has already read. The server reads every POST body before routing (src/server.ts), so the
@@ -34,10 +38,15 @@ export interface PassthroughOpts {
   headers?: Record<string, string>;
   /** The body, if the server already read it. Without it, the request stream is piped upstream. */
   body?: RequestBody;
+  /**
+   * When this says yes for the upstream status (or the upstream cannot be reached), nothing is written to the caller and
+   * 'retry' is returned, so the caller can try another provider. Needs `body`: a streamed request cannot be sent twice.
+   */
+  retryOn?: (status: number) => boolean;
 }
 
 /** Relays one request to `opts.upstream` and pipes the upstream status, headers and body (SSE included) back. */
-export async function passthrough(req: IncomingMessage, res: ServerResponse, opts: PassthroughOpts): Promise<void> {
+export async function passthrough(req: IncomingMessage, res: ServerResponse, opts: PassthroughOpts): Promise<'retry' | void> {
   const search = req.url?.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
   const headers = new Headers();
   for (const [name, value] of Object.entries(req.headers)) {
@@ -78,11 +87,16 @@ export async function passthrough(req: IncomingMessage, res: ServerResponse, opt
     } as RequestInit);
   } catch (e) {
     if (ac.signal.aborted) return void res.end();
+    if (opts.retryOn) return 'retry';
     const message = `upstream unreachable: ${(e as Error).message}`;
     if (res.headersSent) return void res.end();
     return json(res, 502, { error: { message } });
   }
 
+  if (opts.retryOn?.(upstream.status)) {
+    await upstream.body?.cancel().catch(() => {});
+    return 'retry';
+  }
   const out: Record<string, string | string[]> = {};
   upstream.headers.forEach((value, name) => {
     if (name !== 'set-cookie' && !RESPONSE_DROP.has(name)) out[name] = value;
@@ -146,6 +160,19 @@ export async function geminiPassthrough(req: IncomingMessage, res: ServerRespons
   });
 }
 
+/** `/openai/...` -> https://api.openai.com/... (the path keeps its `v1/`, as in vvd-ai-proxy). The registry's key is added. */
+export async function openaiPassthrough(req: IncomingMessage, res: ServerResponse, registry?: Registry, body?: RequestBody): Promise<void> {
+  const url = new URL(req.url ?? '/', 'http://localhost');
+  const rest = url.pathname.replace(/^\/openai\//, '');
+  const key = keyOf(registry, 'openai');
+  if (!key) return missingKey(res, 'OPENAI_API_KEY', 'OpenAI');
+  await passthrough(req, res, {
+    upstream: `${OPENAI_BASE}/${rest}`,
+    headers: { authorization: `Bearer ${key}` },
+    ...(body !== undefined ? { body } : {}),
+  });
+}
+
 /**
  * `/ai/v1/images/generations` or `/ai/v1/images/edits`: relayed to the first provider (OpenAI first, then priority order)
  * that has an OpenAI-style base URL and a key. Answers 503 when no provider can make images.
@@ -155,13 +182,20 @@ export async function imageRoute(req: IncomingMessage, res: ServerResponse, regi
   const candidates = (registry?.usable() ?? [])
     .filter((p) => p.key && /^https?:\/\//.test(p.baseUrl))
     .sort((a, b) => Number(b.id === 'openai') - Number(a.id === 'openai'));
-  const p = candidates[0];
-  if (!p) {
+  if (!candidates.length) {
     return json(res, 503, { error: { message: 'no provider can make images: add an OpenAI-style key (e.g. OPENAI_API_KEY)', type: 'autobots_error', code: 'no_image_provider' } });
   }
-  await passthrough(req, res, {
-    upstream: `${p.baseUrl.replace(/\/+$/, '')}/images/${kind}`,
-    headers: { authorization: `Bearer ${p.key}` },
-    ...(body !== undefined ? { body } : {}),
-  });
+  // Each provider in turn: a limit, a bad key or an outage moves on to the next one. The last one's answer is final.
+  // Without a buffered body the request cannot be sent twice, so only the first provider is tried.
+  const chain = body === undefined ? candidates.slice(0, 1) : candidates;
+  for (const [i, p] of chain.entries()) {
+    const last = i === chain.length - 1;
+    const result = await passthrough(req, res, {
+      upstream: `${p.baseUrl.replace(/\/+$/, '')}/images/${kind}`,
+      headers: { authorization: `Bearer ${p.key}` },
+      ...(body !== undefined ? { body } : {}),
+      ...(last ? {} : { retryOn: retryableStatus }),
+    });
+    if (result !== 'retry') return;
+  }
 }
