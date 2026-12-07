@@ -21,7 +21,7 @@ export type Status = (typeof STATUSES)[number];
 /** Minutes without a keepalive after which a working claim may be taken over. */
 export const STALE_MINUTES = 30;
 const NAME = /^\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*\.md$/;
-const NOT_HANDOFFS = new Set(['README.md']);
+const NOT_HANDOFFS = new Set(['README.md', 'LOG.md', 'MEMORY.md', 'OPEN.md', 'TEMPLATE.md']);
 
 export interface Handoff {
   status: Status;

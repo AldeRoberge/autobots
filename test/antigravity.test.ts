@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { after, describe, test } from 'node:test';
-import { LOGIN_NEEDED, antigravityArgs, signedOutRun } from '../src/engines.ts';
+import { LOGIN_NEEDED, NOT_SIGNED_IN, antigravityArgs, signedOutRun } from '../src/engines.ts';
 import { classify } from '../src/providers/client.ts';
 import { cleanup, DEMO_FILES, harness, makeRepo, sandbox } from './kit.ts';
 
@@ -111,4 +111,11 @@ writeFileSync(${JSON.stringify(marker)}, 'x'); console.log('done');`);
     process.env.PATH = oldPath;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('claude and codex sign-in checks are recognised', () => {
+  assert.match('{ "loggedIn": false }', NOT_SIGNED_IN);
+  assert.match('Not logged in', NOT_SIGNED_IN);
+  assert.doesNotMatch('{ "loggedIn": true }', NOT_SIGNED_IN);
+  assert.doesNotMatch('Logged in using ChatGPT', NOT_SIGNED_IN);
 });

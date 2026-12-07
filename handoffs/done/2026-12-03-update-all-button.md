@@ -1,10 +1,14 @@
+---
+status: done
+---
+
 # Update all button (fetch, pull, fix conflicts, commit, push)
 
 ## Task
 One "Update all" button in the Projects table that, for every project shown, does: commit local work, fetch, pull (rebase onto upstream), fix conflicts, push.
 
 ## Status
-- In progress: new git op `all` (`updateAll` in `src/projectsync.ts`), wired through `src/projectstatus.ts`, then the UI button in `ui/views/projects/table.js` and `bulk.js`.
+- Done: git op `all` (`updateAll`) and the button; typecheck and tests pass.
 
 ## Key decisions
 - Local work is committed first (secret scan, same as the merge flow) so the rebase has a clean tree; the user's order was fetch/pull/fix/commit/push but a dirty tree blocks a rebase.

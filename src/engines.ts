@@ -70,7 +70,7 @@ export const LOGIN_NEEDED = /^authentication required\b[^\n]*\b(log|sign) ?in\b|
  */
 export const LOGIN_HOLD_MS = 20 * 60_000;
 /** What a CLI's quiet "am I signed in?" command prints when you are not. */
-export const NOT_SIGNED_IN = /\b(please )?sign ?in\b|\blog ?in (required|first)\b|not (signed|logged) in|authentication required/i;
+export const NOT_SIGNED_IN = /\b(please )?sign ?in\b|\blog ?in (required|first)\b|not (signed|logged) in|authentication required|"loggedIn":\s*false/i;
 const SIGNED_IN_TTL = 10 * 60_000;
 
 // ───────────────────────── local MCP tools ─────────────────────────
@@ -195,7 +195,7 @@ export function signedOutRun(ok: boolean, out: string): boolean {
 function cliEngine(name: string, command: string, argv: string[] | ((ctx: RunCtx) => string[]), stdin = true, extraDirs: string[] = [], authProbe?: string[]): Engine {
   // `extraDirs` are where the tool's own installer puts it, so a runner started before it was added to PATH still finds it.
   const find = () => which(command) ?? (extraDirs.length ? which(command, { ...process.env, PATH: [process.env.PATH, ...extraDirs].filter(Boolean).join(delimiter) }) : null);
-  // `authProbe` is a quiet command that fails with "please sign in" when the CLI is signed out (agy: `models`). Asking it first means
+  // `authProbe` is a quiet command that fails with "please sign in" when the CLI is signed out (agy: `models`, claude: `auth status`, codex: `login status`). Asking it first means
   // a signed-out CLI is never started for real, so it never gets the chance to open the browser's sign-in page.
   let signedInAt = 0;
   const signedOut = async (exe: string, cwd: string, signal: AbortSignal): Promise<boolean> => {
@@ -236,6 +236,7 @@ function cliEngine(name: string, command: string, argv: string[] | ((ctx: RunCtx
       const r = await run(exe, args, { cwd: ctx.cwd, input: stdin ? ctx.prompt : '', timeoutMs: ctx.timeoutMs, signal: AbortSignal.any([ctx.signal, stop.signal]), onData });
       if (login && !ctx.signal.aborted) return { ok: false, out: r.out, loginNeeded: true, limitUntil: Date.now() + LOGIN_HOLD_MS };
       const ok = r.code === 0 && !r.timedOut && !r.aborted;
+      if (!ok) signedInAt = 0; // a failure may mean the login just expired: ask again before the next run
       // The probe passed (or could not tell) yet the run failed saying it is signed out: pause the engine like any other signed-out CLI.
       if (authProbe && !r.timedOut && !r.aborted && signedOutRun(ok, r.out)) {
         signedInAt = 0;
@@ -489,8 +490,8 @@ function apiEngine(reg: Registry, getIndex: () => CodeIndex | null, repos: () =>
 
 export function buildEngines(cfg: Config, reg: Registry, getIndex: () => CodeIndex | null = () => null, repos: () => { name: string; path: string }[] = () => []): Map<string, Engine> {
   const m = new Map<string, Engine>();
-  m.set('claude', cliEngine('claude', 'claude', (ctx) => claudeArgs(cfg, ctx.model)));
-  m.set('codex', cliEngine('codex', 'codex', (ctx) => ['exec', '--sandbox', 'workspace-write', ...codexArgs(cfg, ctx.model), '-']));
+  m.set('claude', cliEngine('claude', 'claude', (ctx) => claudeArgs(cfg, ctx.model), true, [], ['auth', 'status']));
+  m.set('codex', cliEngine('codex', 'codex', (ctx) => ['exec', '--sandbox', 'workspace-write', ...codexArgs(cfg, ctx.model), '-'], true, [], ['login', 'status']));
   m.set('antigravity', cliEngine('antigravity', 'agy', (ctx) => antigravityArgs(ctx.prompt, ctx.timeoutMs), false, process.env.LOCALAPPDATA ? [join(process.env.LOCALAPPDATA, 'agy', 'bin')] : [], ['models']));
   m.set('bionic', apiEngine(reg, getIndex, repos, 'bionic', 'bionic'));
   m.set('api', apiEngine(reg, getIndex, repos));
