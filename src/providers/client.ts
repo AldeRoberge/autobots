@@ -1,6 +1,7 @@
 import { oneLine, replyText } from '../util.ts';
 import { networkReason } from './explain.ts';
 import { ProviderError, type ChatMessage, type ErrorKind, type Resolved } from './types.ts';
+import { fromAnthropic, toAnthropic } from './wire.ts';
 
 // How providers say "this conversation does not fit": llama.cpp/LM Studio ("Context size has been exceeded"), OpenAI
 // (context_length_exceeded), Anthropic-style ("prompt is too long"), Groq (413 "Request too large for model").
@@ -32,7 +33,7 @@ function retryAfter(h: Headers): number | undefined {
 const root = (p: Resolved) => p.baseUrl.replace(/\/$/, '');
 const headers = (p: Resolved) => ({
   'content-type': 'application/json',
-  ...(p.key ? { authorization: `Bearer ${p.key}` } : {}),
+  ...(p.wire === 'anthropic' ? { 'x-api-key': p.key, 'anthropic-version': '2023-06-01' } : p.key ? { authorization: `Bearer ${p.key}` } : {}),
   ...p.headers,
 });
 
@@ -195,6 +196,7 @@ async function readStream(p: Resolved, r: Response, usage: { tokensIn?: number; 
 
 /** One chat completion. Throws ProviderError only. With `onDelta` and no tools it streams, and calls it with each piece of text. */
 export async function chat(p: Resolved, messages: ChatMessage[], tools: unknown[], signal: AbortSignal, usage?: { tokensIn?: number; tokensOut?: number; quota?: QuotaWindow[] }, onDelta?: (s: string) => void): Promise<ChatMessage> {
+  if (p.wire === 'anthropic') return anthropicChat(p, messages, signal, usage);
   if (p.autoModel) p = { ...p, model: await detectModel(p, signal) };
   // Text-only calls with a listener ask for a stream, so the answer can be shown as it is written.
   const wantStream = !!onDelta && !tools.length;
@@ -226,6 +228,24 @@ export async function chat(p: Resolved, messages: ChatMessage[], tools: unknown[
     if (typeof j.usage?.completion_tokens === 'number') usage.tokensOut = j.usage.completion_tokens;
   }
   return m;
+}
+
+/** Anthropic's Messages API: the conversation is translated out, the answer back. Text and images; no tool calls (see gating.ts). */
+async function anthropicChat(p: Resolved, messages: ChatMessage[], signal: AbortSignal, usage?: { tokensIn?: number; tokensOut?: number; quota?: QuotaWindow[] }): Promise<ChatMessage> {
+  const r = await call(p, root(p) + '/messages', { method: 'POST', headers: headers(p), body: JSON.stringify(toAnthropic(messages, p.model)) }, signal, 120_000);
+  if (!r.ok) await fail(p, r);
+  let j: Parameters<typeof fromAnthropic>[0];
+  try {
+    j = (await r.json()) as Parameters<typeof fromAnthropic>[0];
+  } catch {
+    throw new ProviderError('server', p.id, 'response was not JSON');
+  }
+  const t = fromAnthropic(j);
+  if (usage) {
+    if (t.tokensIn !== undefined) usage.tokensIn = t.tokensIn;
+    if (t.tokensOut !== undefined) usage.tokensOut = t.tokensOut;
+  }
+  return t.message;
 }
 
 /** Liveness: GET /models. Free of cost on every provider that has the endpoint. */

@@ -9,6 +9,10 @@ import { CREDIT_PROVIDERS } from '../credits.ts';
 import { anthropicPassthrough, geminiPassthrough, imageRoute, openaiPassthrough } from '../passthrough.ts';
 import { appUsageReport, auditReport, costsReport, readJournalEntries, summaryReport } from '../reports.ts';
 import type { ServerCtx } from './context.ts';
+import { gateFrom } from '../gating.ts';
+import { openapiDocument, SCALAR_HTML } from '../openapi.ts';
+import { estimateMinutes, readSavings, summarizeSavings } from '../savings.ts';
+import { appendLog, DAY } from '../util.ts';
 
 // The OpenAI-compatible endpoint (what vvd-ai-proxy offered on /v1): any OpenAI SDK or curl can point at
 // http://127.0.0.1:4790/v1 and every call goes through autobots' provider registry, with failover, and shows up on the
@@ -87,6 +91,7 @@ function openAiError(res: Call['res'], status: number, message: string, type: st
 const newId = () => `chatcmpl-${randomBytes(9).toString('base64url')}`;
 
 export function gatewayRoutes(s: ServerCtx): Route[] {
+  const savingsFile = join(s.cfg.home, 'savings.jsonl');
   const { r, cfg, requests } = s;
   const overrides = readOverrides(cfg.home);
   // Previews of prompts and answers can be switched off for privacy: AUTOBOTS_LOG_PROMPTS=0.
@@ -137,6 +142,7 @@ export function gatewayRoutes(s: ServerCtx): Route[] {
     const includeUsage = !!(body.stream_options as { include_usage?: unknown } | undefined)?.include_usage;
     const tools = Array.isArray(body.tools) ? body.tools : [];
     const want = routeModel(model, r.registry.list().map((p) => p.id));
+    const gate = gateFrom(req.headers, body);
     const entry = requests.begin({
       app: appName(req.headers),
       model,
@@ -150,7 +156,7 @@ export function gatewayRoutes(s: ServerCtx): Route[] {
       if (!res.writableFinished) ac.abort();
     });
     try {
-      const out = await r.registry.chat(messages as ChatMessage[], tools, ac.signal, (text) => requests.note(entry.id, text), undefined, want.only, want.model, { onAttempt: (ev) => requests.attempt(entry.id, ev) });
+      const out = await r.registry.chat(messages as ChatMessage[], tools, ac.signal, (text) => requests.note(entry.id, text), undefined, want.only, want.model, { onAttempt: (ev) => requests.attempt(entry.id, ev) }, gate);
       const usedModel = out.use?.model ?? want.model ?? model;
       const tokensIn = out.use?.in;
       const tokensOut = out.use?.out;
@@ -161,6 +167,15 @@ export function gatewayRoutes(s: ServerCtx): Route[] {
         status: 'ok', provider: out.provider, usedModel, tokensIn, tokensOut, costUsd: cost,
         ...(previews && (text || calls) ? { reply: preview(text ?? `[tool call: ${calls}]`) } : {}),
       });
+      // Time saved is estimated in the background by a fast model: it never delays the answer or fails it.
+      if (text && process.env.AUTOBOTS_ESTIMATE !== '0') {
+        const app = appName(req.headers);
+        void estimateMinutes((m) => r.registry.chat(m as ChatMessage[], [], AbortSignal.timeout(60_000)), lastUserText(messages) ?? '', text)
+          .then((minutes) => {
+            if (minutes !== null) appendLog(savingsFile, JSON.stringify({ atMs: Date.now(), app, minutes }) + '\n');
+          })
+          .catch(() => {});
+      }
       const payload = { id: newId(), created: Math.floor(Date.now() / 1000), model: usedModel, message: out.message, ...(tokensIn !== undefined ? { tokensIn } : {}), ...(tokensOut !== undefined ? { tokensOut } : {}) };
       const headers = { 'x-autobots-provider': out.provider, 'x-autobots-request-id': entry.id };
       if (!stream) return json(res, 200, completionBody(payload), headers);
@@ -180,7 +195,9 @@ export function gatewayRoutes(s: ServerCtx): Route[] {
       const noProvider = err.provider === 'none';
       const status = noProvider ? 503 : err.kind === 'context' ? 400 : err.kind === 'rate_limit' || err.kind === 'quota' ? 429 : 502;
       const code = noProvider ? 'no_provider' : err.kind;
-      return openAiError(res, status, noProvider ? 'no AI provider is ready: add a key in Settings' : err.message, 'autobots_error', code);
+      // A refused escalation says why (urgency); a plain "nothing is ready" gets the key hint.
+      const text = noProvider && !/urgency/.test(err.message) ? 'no AI provider is ready: add a key in Settings' : err.message;
+      return openAiError(res, status, text, 'autobots_error', code);
     }
   }
 
@@ -188,6 +205,15 @@ export function gatewayRoutes(s: ServerCtx): Route[] {
     { method: 'POST', path: '/v1/chat/completions', handle: chat },
     // The path vvd-ai-proxy used, so tools pointed at the proxy keep working when pointed here.
     { method: 'POST', path: '/ai/v1/chat/completions', handle: chat },
+    { method: 'GET', path: '/api/savings', handle: ({ res, url }) => {
+      const days = clampDays(url.searchParams.get('days'), 30);
+      json(res, 200, summarizeSavings(readSavings(savingsFile), Date.now() - days * DAY, Number(process.env.AUTOBOTS_HUMAN_RATE_USD ?? 40)));
+    } },
+    { method: 'GET', path: '/openapi.json', handle: ({ res }) => json(res, 200, openapiDocument(process.env.npm_package_version ?? 'dev')) },
+    { method: 'GET', path: '/docs', handle: ({ res }) => {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(SCALAR_HTML);
+    } },
     {
       method: 'GET',
       path: '/v1/models',

@@ -9,6 +9,8 @@ import type { ProviderStat } from '../types.ts';
 import { estimateCallTokens, type QuotaHint } from '../usage.ts';
 import { priceFor, readOverrides } from '../pricing.ts';
 import { ProviderError, type ChatMessage, type ErrorKind, type ProviderPlugin, type Resolved } from './types.ts';
+import { allowed, type Gate } from '../gating.ts';
+import type { LmStudioGate } from '../lmstudio-gate.ts';
 
 /** What a caller learns about each attempt of one chat call, as it happens: a start, then an end. */
 export type AttemptEvent =
@@ -21,7 +23,8 @@ interface Lane {
   max: number;
   /** Successful calls since the limit last changed. */
   ok: number;
-  waiters: (() => void)[];
+  /** Calls waiting for a slot, lowest X-VVD-Priority first. */
+  waiters: { priority: number; resolve: () => void }[];
 }
 
 export interface Health {
@@ -98,6 +101,8 @@ export class Registry {
   /** Plugins that failed to load, shown in the UI instead of crashing the app. */
   readonly loadErrors: { file: string; message: string }[] = [];
   private keys: Record<string, { vars?: Record<string, string>; model?: string }> = {};
+  /** LM Studio's model manager, when its `lms` CLI is installed (set at boot; see lmstudio-gate.ts). */
+  lmGate: LmStudioGate | null = null;
 
   /** Sink for per-request stats (wired to Store.recordStat at boot). Never throws into the call path. */
   onStat?: (id: string, stat: ProviderStat) => void;
@@ -258,6 +263,8 @@ export class Registry {
       ...(p.pingPath ? { pingPath: p.pingPath } : {}),
       ...(p.extraBody ? { extraBody: p.extraBody } : {}),
       ...(p.headers ? { headers: p.headers } : {}),
+      ...(p.local ? { local: true } : {}),
+      ...(p.wire ? { wire: p.wire } : {}),
     };
     return { r, missing: [] };
   }
@@ -366,14 +373,21 @@ export class Registry {
   private pump(l: Lane) {
     while (l.waiters.length && l.inFlight < l.limit) {
       l.inFlight++;
-      l.waiters.shift()!();
+      l.waiters.shift()!.resolve();
     }
   }
   /** Takes a slot on a provider, waiting for one if it is full. Call the returned function to give it back. */
-  private async acquire(p: Resolved): Promise<() => void> {
+  private async acquire(p: Resolved, priority = 50): Promise<() => void> {
     const l = this.lane(p);
     if (!l.waiters.length && l.inFlight < l.limit) l.inFlight++;
-    else await new Promise<void>((resolve) => l.waiters.push(resolve));
+    else
+      await new Promise<void>((resolve) => {
+        // Equal priorities keep their arrival order: the new call goes after the last one that is not lower.
+        const at = l.waiters.findIndex((w) => w.priority > priority);
+        const waiter = { priority, resolve };
+        if (at < 0) l.waiters.push(waiter);
+        else l.waiters.splice(at, 0, waiter);
+      });
     let given = false;
     return () => {
       if (given) return;
@@ -422,8 +436,9 @@ export class Registry {
   }
 
   /** One completion with failover down the priority list. Only throws ProviderError('unknown'|last error) when all fail. */
-  async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}, prefer?: number, only?: string, model?: string, hooks?: { onDelta?: (s: string) => void; onReset?: () => void; onAttempt?: (ev: AttemptEvent) => void }): Promise<{ message: ChatMessage; provider: string; use?: { model: string; in: number; out: number } }> {
-    let order = only ? this.usable().filter((p) => p.id === only) : this.usable();
+  async chat(messages: ChatMessage[], tools: unknown[], signal: AbortSignal, onNote: (s: string) => void = () => {}, prefer?: number, only?: string, model?: string, hooks?: { onDelta?: (s: string) => void; onReset?: () => void; onAttempt?: (ev: AttemptEvent) => void }, gate?: Gate): Promise<{ message: ChatMessage; provider: string; use?: { model: string; in: number; out: number } }> {
+    // A gateway request under its urgency threshold only reaches local models (see gating.ts); a named provider is a choice, not an escalation.
+    let order = allowed(only ? this.usable().filter((p) => p.id === only) : this.usable(), messages, tools, only ? undefined : gate);
     // `prefer` rotates the start so different agents are served by different models when several are available.
     if (prefer !== undefined && order.length > 1) {
       const k = prefer % order.length;
@@ -437,7 +452,7 @@ export class Registry {
     const first = order[0];
     const op = this.ops?.start({ kind: 'provider', title: 'Ask a model', step: first ? `waiting for ${first.name} (${model ?? first.model})` : 'no provider available', ...(order.length > 1 ? { detail: `${order.length} providers to try in turn` } : {}) });
     try {
-      const res = await this.chatIn(order, messages, tools, signal, onNote, (s) => op?.step(s), model, hooks);
+      const res = await this.chatIn(order, messages, tools, signal, onNote, (s) => op?.step(s), model, hooks, gate);
       op?.end('ok', `answered by ${res.provider}`);
       return res;
     } catch (e) {
@@ -446,7 +461,7 @@ export class Registry {
     }
   }
 
-  private async chatIn(order: Resolved[], messages: ChatMessage[], tools: unknown[], signal: AbortSignal, note: (s: string) => void, step: (s: string) => void, model?: string, hooks?: { onDelta?: (s: string) => void; onReset?: () => void; onAttempt?: (ev: AttemptEvent) => void }): Promise<{ message: ChatMessage; provider: string; use?: { model: string; in: number; out: number } }> {
+  private async chatIn(order: Resolved[], messages: ChatMessage[], tools: unknown[], signal: AbortSignal, note: (s: string) => void, step: (s: string) => void, model?: string, hooks?: { onDelta?: (s: string) => void; onReset?: () => void; onAttempt?: (ev: AttemptEvent) => void }, gate?: Gate): Promise<{ message: ChatMessage; provider: string; use?: { model: string; in: number; out: number } }> {
     // Failover notes go to the caller's log and also become the live step.
     const onNote = (s: string) => {
       note(s);
@@ -463,10 +478,12 @@ export class Registry {
     for (const p of order) {
       const t0 = Date.now();
       step(`waiting for ${p.name} (${model ?? p.model})`);
-      const release = await this.acquire(p);
+      const release = await this.acquire(p, gate?.priority);
       hooks?.onAttempt?.({ type: 'start', provider: p.id, model: model ?? p.model });
       this.record(p.id, (h) => h.calls++);
       try {
+        // LM Studio: the requested model is loaded first (one switch at a time; the lane already runs one call).
+        if (p.id === 'lmstudio' && this.lmGate && model) await this.lmGate.prepare(model);
         const usage: { tokensIn?: number; tokensOut?: number; quota?: QuotaWindow[] } = {};
         let message: ChatMessage | undefined;
         // A requested model goes first (a remembered fix for it, if any), then the provider's own models: a caller's
@@ -542,6 +559,7 @@ export class Registry {
         onNote(`${p.id}: ${err.kind} — ${oneLine(err.message, 100)}; trying next`);
         last = err;
       } finally {
+        if (p.id === 'lmstudio') this.lmGate?.touch();
         release();
       }
     }

@@ -15,7 +15,18 @@ Every request is recorded in a live journal, so you can see what is running, wha
 | `GET /api/graph` | The map behind the Carte tab: callers, providers, and the traffic between them today. |
 | `POST /ai/v1/chat/completions` | Same as `/v1/chat/completions`: the path vvd-ai-proxy used. |
 | `POST /ai/v1/images/generations`, `/ai/v1/images/edits` | Image generation and edits, sent to the first provider that can do images (OpenAI first). |
-| `/anthropic/*`, `/gemini/*` | Passthrough to the Anthropic and Gemini APIs, with the key held by autobots. |
+| `/anthropic/*`, `/gemini/*`, `/openai/*` | Passthrough to the Anthropic, Gemini and OpenAI APIs, with the key held by autobots. |
+| `GET /health` | Which providers have a key. No secrets. |
+| `GET /api/savings?days=30` | Human time saved, estimated by a fast model per answered request (`AUTOBOTS_ESTIMATE=0` turns it off). `AUTOBOTS_HUMAN_RATE_USD` sets the hourly rate (40). |
+| `GET /openapi.json`, `GET /docs` | The OpenAPI document and its viewer. |
+
+**Urgency gate.** A gateway call with urgency below `AUTOBOTS_UPGRADE_URGENCY` (100) reaches only local providers (Ollama, bionic, LM Studio). Send `X-VVD-Urgency: 100` (or `"urgency": 100` in the body) to allow cloud providers. `X-VVD-Priority` (lower goes first, default 50) orders calls queued on the same provider. A request that names a provider (`groq`, `groq/<model>`) is a choice, not an escalation, and skips the gate.
+
+**LM Studio.** When the `lms` CLI is installed (default path, or `AUTOBOTS_LMS`), autobots loads the requested model, unloads the other, waits for `AUTOBOTS_MEMORY_MIN_FREE_MB` (4000) of RAM and `AUTOBOTS_VRAM_MIN_FREE_MB` (1500) of VRAM, and unloads after `AUTOBOTS_LMSTUDIO_IDLE_S` (300) seconds. `AUTOBOTS_LMSTUDIO_CONTROL=0` turns it off.
+
+**Anthropic** is a provider of its own (`ANTHROPIC_API_KEY`): its chat is translated, with text and images. Tool calls are not translated, so such a call skips Anthropic.
+
+**Gemini images** go through Imagen (`imagen-4.0-generate-001`), generations only.
 | `GET /api/budgets`, `POST /api/budgets/<app>` | Spend limits per app, warn only. Body `{"monthly_usd", "daily_usd"}`; null removes one. |
 | `GET /api/credits`, `POST /api/credits/<provider>` | Estimated credit left per provider. Body `{"balance_usd", "warn_usd"}` after a top-up. |
 | `GET /api/costs?days=30`, `GET /api/summary?days=1`, `GET /api/apps/<app>/usage?days=7`, `GET /api/audit` | Reports read from the request journal. |

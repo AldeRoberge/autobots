@@ -165,7 +165,8 @@ describe('OpenAI-compatible endpoint', () => {
     fetch(gwBase + path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(payload) });
 
   it('answers a chat call, failing over from a broken provider, and logs the call with its app', async () => {
-    const res = await post('/v1/chat/completions', { model: 'auto', messages: [{ role: 'user', content: 'say hi' }] }, { 'x-vvd-app': 'revue-de-presse' });
+    // Cloud providers only answer at urgency 100 (the escalation rule): these fakes are not local.
+    const res = await post('/v1/chat/completions', { model: 'auto', messages: [{ role: 'user', content: 'say hi' }] }, { 'x-vvd-app': 'revue-de-presse', 'x-vvd-urgency': '100' });
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('x-autobots-provider'), 'good');
     const body = (await res.json()) as { choices: { message: { content: string } }[]; usage: { prompt_tokens: number } };
@@ -181,8 +182,15 @@ describe('OpenAI-compatible endpoint', () => {
     assert.deepEqual(last.attempts.map((x) => [x.provider, x.outcome]), [['bad', 'error'], ['good', 'ok']]);
   });
 
+  it('a cloud provider is not used below the urgency threshold, and the refusal says why', async () => {
+    const res = await post('/v1/chat/completions', { model: 'auto', messages: [{ role: 'user', content: 'say hi' }] });
+    assert.equal(res.status, 503);
+    const body = (await res.json()) as { error: { message: string } };
+    assert.match(body.error.message, /urgency 100 \(this request: 0\)/);
+  });
+
   it('answers a streamed call as SSE chunks ending in [DONE]', async () => {
-    const res = await post('/v1/chat/completions', { model: 'auto', stream: true, messages: [{ role: 'user', content: 'x' }] });
+    const res = await post('/v1/chat/completions', { model: 'auto', stream: true, messages: [{ role: 'user', content: 'x' }] }, { 'x-vvd-urgency': '100' });
     assert.equal(res.status, 200);
     assert.match(res.headers.get('content-type') ?? '', /text\/event-stream/);
     const text = await res.text();

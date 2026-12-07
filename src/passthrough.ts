@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { json } from './http.ts';
 import type { Registry } from './providers/registry.ts';
+import { fromImagen, toImagen } from './providers/wire.ts';
 
 // Passthrough routes ported from vvd-ai-proxy (app/main.py: _forward, _with_key, the /openai, /gemini and /anthropic
 // routes, and /ai/v1/images): the request goes to the provider's own API unchanged (path, query, body), the response
@@ -160,6 +161,48 @@ export async function geminiPassthrough(req: IncomingMessage, res: ServerRespons
   });
 }
 
+const IMAGEN_URL = 'https://generativelanguage.googleapis.com/v1beta/models/imagen-4.0-generate-001:predict';
+
+/**
+ * Gemini's Imagen: an OpenAI images request in, the OpenAI images answer out. A limit or an outage returns 'retry' while
+ * another provider is left to try (the same rule as passthrough's retryOn).
+ */
+async function imagenRelay(res: ServerResponse, key: string, body: RequestBody | undefined, last: boolean): Promise<'retry' | void> {
+  const text = typeof body === 'string' ? body : body instanceof Uint8Array ? new TextDecoder().decode(body) : JSON.stringify(body ?? {});
+  let input: { prompt?: unknown; n?: unknown; size?: unknown };
+  try {
+    input = JSON.parse(text) as typeof input;
+  } catch {
+    return void json(res, 400, { error: { message: 'invalid JSON' } });
+  }
+  if (typeof input.prompt !== 'string' || !input.prompt) return void json(res, 400, { error: { message: 'prompt is required' } });
+  let upstream: Response;
+  try {
+    upstream = await fetch(IMAGEN_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify(toImagen(input.prompt, Number(input.n) || 1, typeof input.size === 'string' ? input.size : undefined)),
+    });
+  } catch (e) {
+    if (!last) return 'retry';
+    return void json(res, 502, { error: { message: `upstream unreachable: ${(e as Error).message}` } });
+  }
+  if (!upstream.ok) {
+    if (!last && retryableStatus(upstream.status)) {
+      await upstream.body?.cancel().catch(() => {});
+      return 'retry';
+    }
+    res.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'application/json' });
+    return void res.end(await upstream.text());
+  }
+  try {
+    return void json(res, 200, fromImagen((await upstream.json()) as Parameters<typeof fromImagen>[0]));
+  } catch (e) {
+    if (!last) return 'retry';
+    return void json(res, 502, { error: { message: (e as Error).message } });
+  }
+}
+
 /** `/openai/...` -> https://api.openai.com/... (the path keeps its `v1/`, as in vvd-ai-proxy). The registry's key is added. */
 export async function openaiPassthrough(req: IncomingMessage, res: ServerResponse, registry?: Registry, body?: RequestBody): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://localhost');
@@ -181,6 +224,7 @@ export async function imageRoute(req: IncomingMessage, res: ServerResponse, regi
   // `usable()` is sorted by priority; a stable sort then moves OpenAI to the front.
   const candidates = (registry?.usable() ?? [])
     .filter((p) => p.key && /^https?:\/\//.test(p.baseUrl))
+    .filter((p) => kind === 'generations' || p.id !== 'gemini') // Imagen does generations only; edits are multipart
     .sort((a, b) => Number(b.id === 'openai') - Number(a.id === 'openai'));
   if (!candidates.length) {
     return json(res, 503, { error: { message: 'no provider can make images: add an OpenAI-style key (e.g. OPENAI_API_KEY)', type: 'autobots_error', code: 'no_image_provider' } });
@@ -190,7 +234,7 @@ export async function imageRoute(req: IncomingMessage, res: ServerResponse, regi
   const chain = body === undefined ? candidates.slice(0, 1) : candidates;
   for (const [i, p] of chain.entries()) {
     const last = i === chain.length - 1;
-    const result = await passthrough(req, res, {
+    const result = p.id === 'gemini' ? await imagenRelay(res, p.key, body, last) : await passthrough(req, res, {
       upstream: `${p.baseUrl.replace(/\/+$/, '')}/images/${kind}`,
       headers: { authorization: `Bearer ${p.key}` },
       ...(body !== undefined ? { body } : {}),

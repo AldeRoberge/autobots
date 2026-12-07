@@ -15,6 +15,7 @@ import { discoverRepos } from './discover.ts';
 import { onboard } from './onboard-cli.ts';
 import { serveMcp } from './mcp.ts';
 import { Registry } from './providers/registry.ts';
+import { lmStudioGateFromEnv } from './lmstudio-gate.ts';
 import { Runner } from './runner.ts';
 import { startServer } from './server.ts';
 import { Log, Store } from './store.ts';
@@ -108,6 +109,7 @@ async function boot() {
   const store = new Store(cfg.home);
   const log = new Log(cfg.home);
   const registry = new Registry(cfg.home, cfg.disabledProviders);
+  registry.lmGate = lmStudioGateFromEnv(); // LM Studio's model switching, when its `lms` CLI is installed
   registry.onStat = (id, stat) => store.recordStat(id, stat);
   const runner = new Runner(cfg, store, log, registry);
   runner.accounts = new Accounts({ home: cfg.home, onChange: () => (store.emit('change'), void runner.usageMail?.check()), onAlert: toast, openUrl: openBrowser });
