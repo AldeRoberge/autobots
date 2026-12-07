@@ -235,8 +235,8 @@ export class Registry {
     const p = e.plugin;
     const vals: Record<string, string> = {};
     const missing: string[] = [];
-    for (const v of p.vars) {
-      const x = this.varOf(p.id, v);
+    for (const [i, v] of p.vars.entries()) {
+      const x = this.varOf(p.id, v) ?? (i === 0 ? (p.keyAliases ?? []).map((a) => this.varOf(p.id, a)).find(Boolean) : undefined);
       if (x) vals[v] = x;
       else missing.push(v);
     }

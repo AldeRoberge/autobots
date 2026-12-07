@@ -10,6 +10,8 @@ export interface ProviderPlugin {
   name: string;
   /** Env vars / keys.json vars that hold credentials. All must be present unless `keyless`. */
   vars: string[];
+  /** Other env var names accepted in place of `vars[0]` (e.g. GOOGLE_API_KEY for Gemini). The first one set is used as the key. */
+  keyAliases?: string[];
   keyless?: boolean;
   /** OpenAI-compatible base URL. `{VAR}` placeholders are filled from vars. */
   baseUrl: string;

@@ -326,6 +326,22 @@ describe('credentials', () => {
     assert.equal(cf?.key, 't');
   });
 
+  test('gemini also takes GOOGLE_API_KEY, the name Google SDKs use', async () => {
+    const home = makeHome({}, { gemini: { vars: { GOOGLE_API_KEY: 'g-key' } } });
+    const reg = new Registry(home);
+    await reg.load();
+    const gem = reg.list().find((p) => p.id === 'gemini')!;
+    assert.deepEqual(gem.missing, []);
+    assert.equal(reg.usable().find((r) => r.id === 'gemini')?.key, 'g-key');
+  });
+
+  test('gemini with no key still names GEMINI_API_KEY as missing', async () => {
+    const home = makeHome({});
+    const reg = new Registry(home);
+    await reg.load();
+    assert.deepEqual(reg.list().find((p) => p.id === 'gemini')!.missing, ['GEMINI_API_KEY']);
+  });
+
   test('disabled providers report disabled and are not usable', async () => {
     const home = makeHome({}, { groq: { vars: { GROQ_API_KEY: 'x' } } });
     const reg = new Registry(home, ['groq']);
