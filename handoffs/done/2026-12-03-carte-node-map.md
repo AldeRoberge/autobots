@@ -1,3 +1,7 @@
+---
+status: done
+---
+
 # Carte: node map of projects and providers
 
 ## Task

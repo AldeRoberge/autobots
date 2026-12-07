@@ -1,3 +1,7 @@
+---
+status: done
+---
+
 # Reset a rejected provider key and set a new one
 
 ## Task

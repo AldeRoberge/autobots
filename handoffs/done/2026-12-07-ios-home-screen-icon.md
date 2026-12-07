@@ -1,3 +1,7 @@
+---
+status: done
+---
+
 # Handoff: iOS home screen name and icon
 
 - **Task**: Alex reported that adding the web app to the iOS home screen shows the name "Autobots" and a letter tile instead of a real icon, and asked for the name "Chess" with an appropriate icon.

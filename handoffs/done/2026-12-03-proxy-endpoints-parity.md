@@ -1,3 +1,7 @@
+---
+status: done
+---
+
 # Proxy parity: budgets, credits, reports, passthroughs, images
 
 ## Task
