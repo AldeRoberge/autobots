@@ -252,3 +252,66 @@ export async function syncBranch(repo: Repo, o: OpOptions): Promise<OpResult> {
   if (p.code !== 0) return res(false, `${was}push failed: ${tail(p.out.trim(), 240)}`);
   return res(true, `${was}pushed ${ahead} commit${ahead === 1 ? '' : 's'}`);
 }
+
+/**
+ * The whole cycle for one project, on the branch it is on: commit uncommitted work, fetch, bring the branch level with
+ * its remote copy (rebase when both moved), push. Local commits that conflict are saved on a branch and the branch is
+ * made to match the remote, so a task can reapply them. Nothing is forced and nothing is thrown away.
+ */
+export async function updateAll(repo: Repo, o: OpOptions): Promise<OpResult> {
+  const res = mk(repo.name);
+  const cwd = repo.path;
+  o.step?.('Checking the clone is safe to change');
+  const bad = await notReady(repo);
+  if (bad) return res(false, bad);
+  const cur = (await gitRaw(cwd, ['branch', '--show-current'], 15_000)).stdout.trim();
+  if (!cur) return res(false, 'detached HEAD');
+  const notes: string[] = [];
+
+  o.step?.('Looking for changes to commit');
+  if ((await gitRaw(cwd, ['status', '--porcelain'], 30_000)).stdout.trim()) {
+    await gitRaw(cwd, ['add', '-A'], 60_000);
+    const names = (await gitRaw(cwd, ['diff', '--cached', '--name-only'], 30_000)).stdout.split('\n').filter(Boolean);
+    if (names.length) {
+      const risky = names.find(isSecretPath);
+      const why = risky ? `${risky} looks like a secrets file` : scanDiff((await gitRaw(cwd, ['diff', '--cached', '-U0'], 60_000)).stdout);
+      if (why) {
+        await gitRaw(cwd, ['reset', '-q'], 30_000);
+        return res(false, `not committing: ${why}. Nothing was changed`);
+      }
+      o.step?.(`Committing ${names.length} file${names.length === 1 ? '' : 's'}`);
+      const shown = names.slice(0, 3).map((n) => n.split('/').pop()).join(', ') + (names.length > 3 ? ` and ${names.length - 3} more` : '');
+      const c = await gitRaw(cwd, ['commit', '-m', `Update ${shown} (autobots)`], 60_000);
+      if (c.code !== 0) return res(false, `could not commit: ${tail(c.out.trim(), 200)}`);
+      notes.push(`committed ${names.length} file${names.length === 1 ? '' : 's'}`);
+    }
+  }
+
+  o.step?.('Fetching from origin');
+  const f = await gitRaw(cwd, ['fetch', '--all', '--prune'], 120_000);
+  if (f.code !== 0) return res(false, `${notes.join('; ')}${notes.length ? '; ' : ''}fetch failed: ${tail(f.out.trim(), 240)}`);
+
+  const up = await gitRaw(cwd, ['rev-parse', '--abbrev-ref', '@{u}'], 15_000);
+  let was = '';
+  if (up.code === 0) {
+    const base = up.stdout.trim();
+    o.step?.('Pulling: bringing the branch level with its remote');
+    const it = await integrate(cwd, base);
+    if (!it.ok) {
+      const out = await saveLocal(repo, cur, base, it.conflicts, it.out, true);
+      return { ...out, detail: [...notes, out.detail].join('; ') };
+    }
+    if (it.how !== 'current') was = it.how === 'rebased' ? 'rebased on the remote' : 'pulled';
+    if (was) notes.push(was);
+    if (!(await count(cwd, `${base}..HEAD`))) return res(true, notes.length ? notes.join('; ') + '; nothing to push' : 'already up to date');
+    o.step?.('Pushing');
+    const p = await gitRaw(cwd, ['push'], 180_000);
+    if (p.code !== 0) return res(false, `${notes.join('; ')}${notes.length ? '; ' : ''}push failed: ${tail(p.out.trim(), 240)}`);
+    return res(true, [...notes, 'pushed'].join('; '));
+  }
+  // A branch with no remote copy yet: publish it.
+  o.step?.(`Pushing ${cur} for the first time`);
+  const p = await gitRaw(cwd, ['push', '-u', 'origin', cur], 180_000);
+  if (p.code !== 0) return res(false, `${notes.join('; ')}${notes.length ? '; ' : ''}could not push ${cur}: ${tail(p.out.trim(), 240)}`);
+  return res(true, [...notes, `pushed ${cur} as a new branch`].join('; '));
+}

@@ -263,3 +263,36 @@ describe('update with merge: land the branch, then end on main', () => {
     assert.match(git(mine, 'branch', '-r'), /origin\/feature/);
   });
 });
+
+describe('update all: commit, fetch, pull, fix conflicts, push', () => {
+  it('commits local work, rebases on what the remote gained, and pushes', async () => {
+    const { repo, mine, pushFromOther } = fixture();
+    pushFromOther('b.txt', 'two\n', 'add b');
+    writeFileSync(join(mine, 'c.txt'), 'mine\n');
+    const r = await projectOp(repo, 'all', {});
+    assert.equal(r.ok, true, r.detail);
+    assert.match(r.detail, /committed 1 file.*rebased.*pushed/);
+    assert.equal(git(mine, 'status', '--porcelain'), '');
+    assert.equal(git(mine, 'rev-parse', 'HEAD'), git(mine, 'rev-parse', 'origin/main'));
+    assert.equal(txt(join(mine, 'b.txt')), 'two\n');
+  });
+
+  it('is a no-op when everything is already level', async () => {
+    const { repo } = fixture();
+    const r = await projectOp(repo, 'all', {});
+    assert.equal(r.ok, true, r.detail);
+    assert.match(r.detail, /already up to date/);
+  });
+
+  it('on a conflict saves the local commit on a branch, matches the remote, and reports it for a task', async () => {
+    const { repo, mine, pushFromOther } = fixture();
+    writeFileSync(join(mine, 'a.txt'), 'mine\n');
+    pushFromOther('a.txt', 'theirs\n', 'edit a on remote');
+    const r = await projectOp(repo, 'all', {});
+    assert.equal(r.ok, true, r.detail);
+    assert.deepEqual(r.conflicts, ['a.txt']);
+    assert.match(r.saved?.branch ?? '', /^autobots\/saved-main-/);
+    assert.equal(git(mine, 'rev-parse', 'HEAD'), git(mine, 'rev-parse', 'origin/main'));
+    assert.equal(txt(join(mine, 'a.txt')), 'theirs\n');
+  });
+});

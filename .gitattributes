@@ -7,3 +7,9 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 Dockerfile text eol=lf
+
+# agent-standard: append-only files never conflict; scripts keep the line endings their shell needs
+CHANGELOG.md merge=union
+handoffs/LOG.md merge=union
+handoffs/OPEN.md merge=union
+handoffs/MEMORY.md merge=union

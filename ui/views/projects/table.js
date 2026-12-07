@@ -371,7 +371,7 @@ function buildStatus() {
       return [tr, det, under('p-prog', progBody(jr), x.name)];
     }
     if (!note && !x.error) return det ? [tr, det] : tr;
-    return [tr, det, under('p-note', x.error ? h('span', { class: 'bad' }, x.error) : h('span', { class: note.ok ? 'ok' : 'bad' }, `${{ fetch: 'Fetch', pull: 'Pull', push: 'Push', commit: 'Commit', sync: 'Sync', update: 'Update' }[note.op]}: ${note.text}`))];
+    return [tr, det, under('p-note', x.error ? h('span', { class: 'bad' }, x.error) : h('span', { class: note.ok ? 'ok' : 'bad' }, `${{ fetch: 'Fetch', pull: 'Pull', push: 'Push', commit: 'Commit', sync: 'Sync', update: 'Update', all: 'Update all' }[note.op]}: ${note.text}`))];
   });
   tbody = h('tbody', null, body);
   statusBox.replaceChildren(...[
@@ -385,7 +385,7 @@ function buildStatus() {
       opBtn('commit', 'Commit', 'Stage and commit every change in each selected project, each with its own message that AI drafts and you can edit.'),
       opBtn('push', 'Push', 'Push each selected project’s unpushed commits. Never forces.'),
       opBtn('update', 'Update to main', 'Switch each selected project to its default branch and bring it level with the remote. Uncommitted changes go into a stash.'),
-      h('button', { type: 'button', class: 'btn sm primary', disabled: !PS.data || !!PS.busy || !rows.length, title: 'Switch every project shown to its default branch and bring it level with its remote', onclick: () => bulkOp('update', rows.map((x) => x.name)) }, 'Update all'),
+      h('button', { type: 'button', class: 'btn sm primary', disabled: !PS.data || !!PS.busy || !rows.length, title: 'For every project shown: commit local changes, fetch, pull, fix conflicts (conflicting commits are saved on a branch and a task is queued to reapply them), then push. Never forces.', onclick: () => bulkOp('all', rows.map((x) => x.name)) }, PS.busy === 'all' ? (PS.job ? jobBtnLabel(PS.job) : 'Working…') : 'Update all'),
       h('label', { class: 'sm muted', style: 'display:inline-flex;gap:4px;align-items:center', title: 'Update, for a project on another branch: commit its work, push the branch, merge it into the default branch, push that, then stay on the default branch. Off: just stash the changes and switch.' }, h('input', { type: 'checkbox', checked: PS.merge, onchange: (e) => { PS.merge = e.target.checked; paintStatus(); } }), 'merge branches'),
       h('label', { class: 'sm muted', style: 'display:inline-flex;gap:4px;align-items:center', title: 'Update and Sync: when local commits conflict with the remote, save them on a branch and queue a task to reapply them' }, h('input', { type: 'checkbox', checked: PS.fix, onchange: (e) => { PS.fix = e.target.checked; paintStatus(); } }), 'fix conflicts'),
       columnMenu(),

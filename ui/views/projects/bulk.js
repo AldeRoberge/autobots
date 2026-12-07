@@ -212,13 +212,14 @@ export async function bulkOp(op, list) {
       pull: { title: `Pull ${many}?`, message: 'Each project is brought up to date with its remote, fast-forward only.', note: 'A project that would need a merge is left as it is and reported in its row.', confirmLabel: 'Pull' },
       push: { title: `Push ${many}?`, message: 'Each project’s unpushed commits are sent to its remote.', note: 'Never forces. A project the remote has moved ahead of is refused and reported in its row.', confirmLabel: 'Push' },
       sync: { title: `Sync ${many}?`, message: 'Each project is fetched, its local commits are put on top of the remote’s when both moved, and what is ahead is pushed.', note: `Never forces.${PS.fix ? ' Local commits that conflict are saved on a branch and a task is queued to reapply them.' : ' A conflict leaves the project as it was.'}`, confirmLabel: 'Sync' },
+      all: { title: `Update all ${many}?`, message: 'Each project: uncommitted changes are committed (nothing that looks like a secret), the remote is fetched, the branch is pulled level with it (your commits go on top), conflicts are fixed, and the result is pushed.', note: 'Never forces. If local commits conflict with the remote, they are saved on a branch, the project matches the remote, and a task is queued to reapply them.', confirmLabel: 'Update all' },
       update: { title: `Update ${many} to the default branch?`,
         message: PS.merge
           ? 'A project on another branch has its uncommitted work committed on that branch, the branch pushed, merged into its default branch and pushed, and then stays on the default branch. Nothing that looks like a secret is committed. Every project is then brought level with its remote.'
           : 'Each project is switched to its default branch and brought level with its remote. Uncommitted changes are saved in a git stash first (never discarded).',
         note: PS.fix ? 'When something conflicts, the local commits are kept on a branch and a task is queued to do the merge.' : 'A conflict leaves the project untouched.', confirmLabel: 'Update' },
     }[op];
-    const icon = { pull: 'pull', push: 'push', sync: 'refresh', update: 'merge' }[op];
+    const icon = { pull: 'pull', push: 'push', sync: 'refresh', update: 'merge', all: 'refresh' }[op];
     if (!(await askDialog({ ...text, icon, items: names, itemsLabel: `${OP_ING[op]} ${many}` }))) return;
   }
   PS.busy = op;
@@ -238,7 +239,7 @@ export async function bulkOp(op, list) {
 }
 
 // ───────── bulk job progress ─────────
-const OP_ING = { fetch: 'Fetching', pull: 'Pulling', push: 'Pushing', commit: 'Committing', sync: 'Syncing', update: 'Updating' };
+const OP_ING = { fetch: 'Fetching', pull: 'Pulling', push: 'Pushing', commit: 'Committing', sync: 'Syncing', update: 'Updating', all: 'Updating all' };
 const jobDone = (r) => r.state === 'done' || r.state === 'failed';
 /** Poll the runner's bulk job: repaint the rows when one changes state, otherwise only the numbers. */
 export async function pollJob() {
@@ -266,7 +267,7 @@ function finishJob(job) {
   PS.sig = '';
   loadStatus(true);
 }
-const OP_LABEL = { fetch: 'Fetch', pull: 'Pull', push: 'Push', commit: 'Commit', sync: 'Sync', update: 'Update' };
+const OP_LABEL = { fetch: 'Fetch', pull: 'Pull', push: 'Push', commit: 'Commit', sync: 'Sync', update: 'Update', all: 'Update all' };
 const leftText = (ms) => (ms == null ? 'estimating…' : ms < 1000 ? 'almost done' : `about ${fmtDur(ms)} left`);
 /** One project's line while a job runs: what it is doing, how far along, time spent and time left. */
 export function progBody(r) {

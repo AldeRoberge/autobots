@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitRaw } from './git.ts';
 import { remoteSlug } from './discover.ts';
-import { midway, syncBranch, updateToDefault } from './projectsync.ts';
+import { midway, syncBranch, updateAll, updateToDefault } from './projectsync.ts';
 import { run, tail, which } from './util.ts';
 import type { Repo } from './types.ts';
 
@@ -166,8 +166,8 @@ export async function projectStatus(repo: Repo): Promise<ProjectStatus> {
   return s;
 }
 
-export type GitOp = 'fetch' | 'pull' | 'push' | 'commit' | 'sync' | 'update';
-export const GIT_OPS: GitOp[] = ['fetch', 'pull', 'push', 'commit', 'sync', 'update'];
+export type GitOp = 'fetch' | 'pull' | 'push' | 'commit' | 'sync' | 'update' | 'all';
+export const GIT_OPS: GitOp[] = ['fetch', 'pull', 'push', 'commit', 'sync', 'update', 'all'];
 export interface OpResult {
   name: string;
   ok: boolean;
@@ -239,6 +239,7 @@ export async function projectOp(repo: Repo, op: GitOp, opts: OpOptions | string 
   }
   if (op === 'update') return updateToDefault(repo, o);
   if (op === 'sync') return syncBranch(repo, o);
+  if (op === 'all') return updateAll(repo, o);
   report('Checking the branch');
   const cur = (await gitRaw(repo.path, ['branch', '--show-current'], 15_000)).stdout.trim();
   if (!cur) return res(false, 'detached HEAD');
