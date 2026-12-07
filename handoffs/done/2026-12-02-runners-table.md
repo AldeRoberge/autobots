@@ -1,3 +1,7 @@
+---
+status: done
+---
+
 # Handoff: GitHub runners as a table with Start buttons
 
 - **Task**: On the Computers tab, the "GitHub runners" line was a run-on, comma-separated list colored red/green. Replace it with a clean table (one row per runner, status dot, Start button on every runner that is not running), working for this computer and linked computers, EN/FR/ES, dark/light, phone width.

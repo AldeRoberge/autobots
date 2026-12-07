@@ -1,5 +1,5 @@
 ---
-status: working
+status: done
 owner: claude/project-thread-p8c1sy
 claimed: 2026-12-03T04:12:45Z
 keepalive: 2026-12-03T04:14:27Z
@@ -16,7 +16,7 @@ Alexandre asked for handoffs in pending/, working/ and done/ folders: pending = 
 - [x] Move every handoff with `git mv`: 3 backlogs to pending/, the rest to done/; front matter added
 - [x] `handoffs/README.md`, CLAUDE.md rules
 - [x] Tests (`test/handoffs.test.ts`) and a repo check that fails when a handoff is outside the folders
-- [ ] `npm run check`, PR, merge to main
+- [x] `npm run check`, PR, merge to main
 
 ## Key decisions
 - Folder names: `pending/`, `working/`, `done/` ("done" rather than "completed", to match the short folder names).

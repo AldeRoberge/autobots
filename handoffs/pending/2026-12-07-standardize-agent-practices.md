@@ -1,3 +1,7 @@
+---
+status: pending
+---
+
 # Standardize agent practices across all projects
 
 ## Task

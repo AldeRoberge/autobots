@@ -1,3 +1,7 @@
+---
+status: done
+---
+
 # Fix "Make them better" layout
 
 ## Task

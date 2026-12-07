@@ -1,3 +1,7 @@
+---
+status: pending
+---
+
 # Study recurring patterns across GitHub projects
 
 ## Task

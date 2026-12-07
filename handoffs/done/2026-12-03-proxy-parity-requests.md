@@ -1,3 +1,7 @@
+---
+status: done
+---
+
 # Proxy parity: OpenAI-compatible endpoint and live request stream
 
 ## Task

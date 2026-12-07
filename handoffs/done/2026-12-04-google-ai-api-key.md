@@ -1,3 +1,7 @@
+---
+status: done
+---
+
 # Add Google AI API key support
 
 ## Task

@@ -1,3 +1,7 @@
+---
+status: done
+---
+
 # Subscriptions: Antigravity read live, and clean French/Spanish
 
 - **Task**: Alexandre asked for Antigravity, Cursor and the rest in the Subscriptions tab, not only Claude, and the "Your Claude subscriptions" dialog showed mixed French/English ("instead sur quietly", "sur pace"). While this thread worked, PR #70 (another thread) merged the multi-provider tab itself; this branch was rebuilt on top of it and adds what #70 left out.

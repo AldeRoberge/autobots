@@ -1,3 +1,7 @@
+---
+status: done
+---
+
 # Run autobots
 
 ## Task

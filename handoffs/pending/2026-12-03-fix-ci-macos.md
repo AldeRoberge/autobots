@@ -1,3 +1,7 @@
+---
+status: pending
+---
+
 # Fix the failing CI on main (macOS job)
 
 ## Task

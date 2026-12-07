@@ -1,3 +1,7 @@
+---
+status: done
+---
+
 # Handoff: set up provider keys inline in "Configuration requise"
 
 ## Task

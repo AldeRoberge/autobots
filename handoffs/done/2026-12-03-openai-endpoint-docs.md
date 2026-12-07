@@ -1,3 +1,7 @@
+---
+status: done
+---
+
 # Handoff: document the OpenAI-compatible endpoint and request journal
 
 ## Task
