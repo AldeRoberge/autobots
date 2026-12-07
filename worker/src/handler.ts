@@ -35,6 +35,7 @@ export const BASE = "/autobots";
 const STATE_PREFIX = "state:";
 const COMPUTERS_KEY = "computers";
 const MAX_COMPUTERS = 20;
+const PUBLIC_ICONS = new Set(["/favicon.svg", "/icon.svg", "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png"]);
 /** A computer that has not pushed for this long is shown offline (it pushes at least every 5 minutes). */
 export const ONLINE_MS = 15 * 60_000;
 /** KV allows 25 MiB per value; the runner's state is far smaller. */
@@ -130,6 +131,8 @@ export function renderLockedPage(reason: string, signInHref: string | null, base
 <meta name="color-scheme" content="dark light">
 <title>Autobots: sign in</title>
 <link rel="icon" href="${esc(base)}/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="${esc(base)}/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="Autobots">
 <link rel="stylesheet" href="${esc(base)}/locked.css">
 <main class="card">
 <div class="badge">${logo}</div>
@@ -334,9 +337,10 @@ async function route(req: Request, env: Env, f: Fetch): Promise<Response> {
   }
 
   // Public: browsers ask for these before any session exists.
-  if (req.method === "GET" && (path === "/favicon.svg" || path === "/locked.css")) {
-    if (path === "/locked.css") return new Response(LOCKED_CSS, { headers: { "Content-Type": "text/css; charset=utf-8", "Cache-Control": "public, max-age=3600" } });
-    return env.ASSETS.fetch(new Request(new URL("/favicon.svg", url.origin)));
+  // The home-screen icons are public too: iOS fetches the touch icon without the session, and the sign-in page links it.
+  if (req.method === "GET" && PUBLIC_ICONS.has(path)) return env.ASSETS.fetch(new Request(new URL(path, url.origin)));
+  if (req.method === "GET" && path === "/locked.css") {
+    return new Response(LOCKED_CSS, { headers: { "Content-Type": "text/css; charset=utf-8", "Cache-Control": "public, max-age=3600" } });
   }
 
   const email = await readSession(env, cookie(req, SESSION_COOKIE));

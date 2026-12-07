@@ -10,7 +10,9 @@
   <title>Autobots</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
-  <link rel="apple-touch-icon" href="icon.svg">
+  <!-- iOS "Add to Home Screen" ignores SVG icons and draws a letter tile instead; it needs this opaque 180x180 PNG. -->
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-title" content="Autobots">
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
