@@ -108,6 +108,8 @@ test('worker: UI files are served from assets after sign-in, with a CSP on the p
   assert.equal(await (await handle(get('/autobots/app.js', { cookie }), e)).text(), 'asset /app.js');
   // The favicon is public, so the sign-in page can show it.
   assert.equal((await handle(get('/autobots/favicon.svg'), e)).status, 200);
+  // So are the home-screen icons: iOS fetches the touch icon without the session.
+  for (const icon of ['apple-touch-icon.png', 'icon-192.png', 'icon-512.png']) assert.equal(await (await handle(get(`/autobots/${icon}`), e)).text(), `asset /${icon}`);
 });
 
 test('worker: the bare workers.dev host redirects page reads to /autobots', async () => {

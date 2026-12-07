@@ -20,6 +20,14 @@ export interface RunnerService {
   /** owner/repo, or null for an organization runner. */
   repo: string | null;
   running: boolean;
+  /** The last Start pressed on the dashboard for this runner, while it runs and for a while after. */
+  start?: RunnerStart;
+}
+/** One Start of a runner service: in progress, done, or failed with the reason in plain words. */
+export interface RunnerStart {
+  state: 'starting' | 'started' | 'failed';
+  at: number;
+  message?: string;
 }
 export interface MachineStats {
   os: string;
@@ -34,11 +42,12 @@ export interface MachineStats {
   fetchedAt: number;
 }
 
-export type Exec = (file: string, args: string[]) => Promise<{ ok: boolean; out: string }>;
-const exec: Exec = async (file, args) => {
+/** Runs a command; `out` is its standard output, `all` adds its error output (for the reason a start failed). */
+export type Exec = (file: string, args: string[], timeoutMs?: number) => Promise<{ ok: boolean; out: string; all?: string }>;
+const exec: Exec = async (file, args, timeoutMs = 8000) => {
   try {
-    const r = await run(file, args, { timeoutMs: 8000 });
-    return { ok: r.code === 0, out: r.stdout };
+    const r = await run(file, args, { timeoutMs });
+    return { ok: r.code === 0, out: r.stdout, all: r.out };
   } catch {
     return { ok: false, out: '' };
   }
@@ -101,6 +110,31 @@ export function parseLaunchctl(out: string): RunnerService[] {
   });
 }
 
+/** A runner service name safe to put in a command line: `actions.runner.` then letters, digits, `_`, `.` and `-`. */
+export const RUNNER_NAME = /^actions\.runner\.[\w.-]{1,200}$/i;
+
+/** The command that starts a runner service on this OS. `elevated` asks for administrator rights (a UAC prompt on Windows). */
+export function startCommand(platform: NodeJS.Platform, name: string, elevated = false): [string, string[]] | null {
+  if (!RUNNER_NAME.test(name)) return null;
+  if (platform === 'win32') {
+    return elevated
+      ? ['powershell', ['-NoProfile', '-NonInteractive', '-Command', `$p = Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile -NonInteractive -Command Start-Service -Name ${name} -ErrorAction Stop'; exit $p.ExitCode`]]
+      : ['powershell', ['-NoProfile', '-NonInteractive', '-Command', `Start-Service -Name '${name}' -ErrorAction Stop`]];
+  }
+  if (platform === 'linux') return elevated ? ['sudo', ['-n', 'systemctl', 'start', `${name}.service`]] : ['systemctl', ['start', `${name}.service`]];
+  if (platform === 'darwin') return elevated ? null : ['launchctl', ['start', name]];
+  return null;
+}
+
+/** A refusal for lack of rights, as Windows, systemd and sudo word it. */
+export const DENIED = /access is denied|cannot open .* service|permissiondenied|interactive authentication required|access denied|not permitted|a password is required/i;
+
+/** The last line of a command's output that says something, without PowerShell's location noise. */
+export function reason(out: string | undefined): string {
+  const lines = (out ?? '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^(at line:|\+ |categoryinfo|fullyqualifiederrorid|~+$)/i.test(l));
+  return (lines.find((l) => /error|denied|cannot|failed|not /i.test(l)) ?? lines.at(-1) ?? '').replace(/^start-service\s*:\s*/i, '').slice(0, 240);
+}
+
 /** Collects one reading. Keeps the CPU times of the last call so usage is measured over the time between calls. */
 export class Machine {
   private last?: { idle: number; total: number };
@@ -109,15 +143,93 @@ export class Machine {
   private slow?: { at: number; gpus: GpuReading[]; runners: RunnerService[] };
   private readonly exec: Exec;
   private readonly diskPath: string;
-  constructor(diskPath: string, e: Exec = exec) {
+  private readonly platform: NodeJS.Platform;
+  /** The last Start of each runner, by service name. Kept 10 minutes after it ends. */
+  private readonly starts = new Map<string, RunnerStart>();
+  constructor(diskPath: string, e: Exec = exec, platform: NodeJS.Platform = process.platform) {
     this.diskPath = diskPath;
     this.exec = e;
+    this.platform = platform;
   }
 
   /** The latest reading; starts a new one when it is older than `maxAgeMs`. Never throws. */
   get(maxAgeMs = 15_000): MachineStats | null {
     if ((!this.cache || Date.now() - this.cache.fetchedAt > maxAgeMs) && !this.busy) void this.collect();
-    return this.cache ?? null;
+    return this.cache ? this.withStarts(this.cache) : null;
+  }
+
+  private withStarts(m: MachineStats): MachineStats {
+    for (const [k, v] of this.starts) if (v.state !== 'starting' && Date.now() - v.at > 600_000) this.starts.delete(k);
+    if (!this.starts.size) return m;
+    return { ...m, runners: m.runners.map((r) => (this.starts.has(r.name) ? { ...r, start: this.starts.get(r.name)! } : r)) };
+  }
+
+  /**
+   * Start one of this computer's runner services, in the background: `onChange` fires as it moves on, and the
+   * outcome shows on the runner in the next readings. Throws (before starting) for an unknown runner or one
+   * already starting. On Windows a start refused for lack of rights is tried again elevated, which shows a UAC
+   * prompt on this computer for up to 2 minutes.
+   */
+  startRunner(name: string, onChange: () => void = () => {}): RunnerStart {
+    const known = this.slow?.runners.find((r) => r.name === name);
+    if (!known || !startCommand(this.platform, name)) throw new Error(`no runner service called "${name}" on this computer`);
+    if (this.starts.get(name)?.state === 'starting') throw new Error('that runner is already starting');
+    const s: RunnerStart = { state: 'starting', at: Date.now() };
+    this.starts.set(name, s);
+    const done = (state: 'started' | 'failed', message?: string) => {
+      this.starts.set(name, { state, at: Date.now(), ...(message ? { message } : {}) });
+      onChange();
+    };
+    void (async () => {
+      const [file, args] = startCommand(this.platform, name)!;
+      let r = await this.exec(file, args, 60_000);
+      let elevated = false;
+      if (!r.ok && DENIED.test(r.all ?? r.out)) {
+        const up = startCommand(this.platform, name, true);
+        if (up) {
+          this.starts.set(name, { state: 'starting', at: s.at, message: this.platform === 'win32' ? 'Waiting for the administrator prompt on this computer' : 'Trying with administrator rights' });
+          onChange();
+          elevated = true;
+          r = await this.exec(up[0], up[1], 120_000);
+        }
+      }
+      if (!r.ok) {
+        const why = reason(r.all ?? r.out);
+        const denied = DENIED.test(r.all ?? r.out) || /canceled by the user|cancelled by the user/i.test(r.all ?? '');
+        return done('failed', denied
+          ? elevated && this.platform === 'win32' ? 'The administrator prompt was declined or timed out on this computer.' : `This needs administrator rights on this computer.${why ? ` ${why}` : ''}`
+          : why || 'The service did not start.');
+      }
+      // A runner whose registration was removed starts, then stops within seconds: look again before saying it runs.
+      for (let i = 0; i < 4; i++) {
+        await new Promise((ok) => setTimeout(ok, i ? 1500 : 500));
+        const now = (await this.readRunners()).find((x) => x.name === name);
+        if (now?.running) return done('started');
+      }
+      done('failed', 'It started, then stopped again. The runner may need to be registered again on this computer.');
+    })().catch((e) => done('failed', String((e as Error).message ?? e).slice(0, 240)));
+    onChange();
+    return s;
+  }
+
+  /** Read the runner services now, and keep them as the latest reading. */
+  private async readRunners(): Promise<RunnerService[]> {
+    const runners = await this.listRunners();
+    if (this.slow) this.slow = { ...this.slow, runners };
+    if (this.cache) this.cache = { ...this.cache, runners };
+    return runners;
+  }
+
+  private async listRunners(): Promise<RunnerService[]> {
+    const p = this.platform;
+    const services = await (p === 'win32'
+      ? this.exec('powershell', ['-NoProfile', '-Command', "@(Get-Service -Name 'actions.runner.*' -ErrorAction SilentlyContinue | Select-Object Name,@{n='Status';e={[string]$_.Status}}) | ConvertTo-Json -Compress"])
+      : p === 'linux'
+        ? this.exec('systemctl', ['list-units', '--type=service', '--all', '--no-legend', '--plain', 'actions.runner.*'])
+        : p === 'darwin'
+          ? this.exec('launchctl', ['list'])
+          : Promise.resolve({ ok: false, out: '' }));
+    return (p === 'win32' ? parseWindowsServices(services.out) : p === 'darwin' ? parseLaunchctl(services.out) : parseSystemctl(services.out)).slice(0, 20);
   }
 
   collect(): Promise<MachineStats> {
@@ -164,19 +276,10 @@ export class Machine {
   }
 
   private async readSlow(): Promise<{ gpus: GpuReading[]; runners: RunnerService[] }> {
-    const [gpu, services] = await Promise.all([
+    const [gpu, runners] = await Promise.all([
       this.exec('nvidia-smi', ['--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total', '--format=csv,noheader,nounits']),
-      process.platform === 'win32'
-        ? this.exec('powershell', ['-NoProfile', '-Command', "@(Get-Service -Name 'actions.runner.*' -ErrorAction SilentlyContinue | Select-Object Name,@{n='Status';e={[string]$_.Status}}) | ConvertTo-Json -Compress"])
-        : process.platform === 'linux'
-          ? this.exec('systemctl', ['list-units', '--type=service', '--all', '--no-legend', '--plain', 'actions.runner.*'])
-          : process.platform === 'darwin'
-            ? this.exec('launchctl', ['list'])
-            : Promise.resolve({ ok: false, out: '' }),
+      this.listRunners(),
     ]);
-    return {
-      gpus: gpu.ok ? parseNvidiaSmi(gpu.out).slice(0, 8) : [],
-      runners: (process.platform === 'win32' ? parseWindowsServices(services.out) : process.platform === 'darwin' ? parseLaunchctl(services.out) : parseSystemctl(services.out)).slice(0, 20),
-    };
+    return { gpus: gpu.ok ? parseNvidiaSmi(gpu.out).slice(0, 8) : [], runners };
   }
 }

@@ -18,12 +18,15 @@ const LEVELS = {
   'slow-down': { label: 'Slow down', cls: 'slow', icon: 'attention' },
   out: { label: 'Used up', cls: 'out', icon: 'blocked' },
 };
-const SOURCE = { cli: 'CLI', api: 'signed in here', scraped: 'from CURSOR_COOKIE', manual: 'entered by hand' };
+const SOURCE = { cli: 'CLI', api: 'signed in here', scraped: 'from CURSOR_COOKIE', local: 'read from the app', manual: 'entered by hand' };
 const PROVIDERS = ['claude', 'codex', 'cursor', 'antigravity'];
 const NAME = { claude: 'Claude', codex: 'Codex', cursor: 'Cursor', antigravity: 'Antigravity' };
 /** A view from an older runner has no provider on its rows: those were all Claude. */
 const prov = (s) => s.provider || 'claude';
 const periodOf = (s) => s.period || 'week';
+/** Whole phrases per period, so each reads naturally once translated. */
+const LEFT = { week: 'left this week', month: 'left this month', day: 'left today', session: 'left in this 5-hour window', cycle: 'left this cycle' };
+const AVERAGE = { week: 'week average, est.', month: 'month average, est.', day: 'day average, est.', session: 'window average, est.', cycle: 'cycle average, est.' };
 
 // ───────── formatting ─────────
 /** "3:12 PM" today, "Thu 3:12 PM" this week, "Dec 9, 3:12 PM" further out. */
@@ -83,7 +86,7 @@ function hero(v) {
     h('div', { class: 'sub-hero-b' },
       h('div', { class: 'sub-hero-top' },
         h('span', { class: `sub-level ${lv.cls}` }, ico(lv.icon, '', 14), lv.label),
-        h('span', { class: 'muted sm' }, n ? `${n} of ${Math.max(n, f.expected || n)} subscription${Math.max(n, f.expected) === 1 ? '' : 's'} counted · this cycle` : 'this cycle')),
+        h('span', { class: 'muted sm' }, n ? (Math.max(n, f.expected || n) === 1 ? '1 subscription counted · this cycle' : `${n} of ${Math.max(n, f.expected || n)} subscriptions counted · this cycle`) : 'this cycle')),
       h('p', { class: 'sub-headline' }, f.headline),
       providerChips(v),
       h('div', { class: 'sub-stats' },
@@ -101,7 +104,7 @@ function gaps(v) {
   if (!list.length && !info) return null;
   const fix = (g) => {
     if (S.hosted) return null;
-    if (g.kind === 'not-linked' || g.kind === 'needs-signin') return h('button', { class: 'btn sm', type: 'button', onclick: () => signInFor(g.provider || 'claude', g.email) }, g.kind === 'needs-signin' ? 'Sign in again' : g.provider === 'antigravity' ? 'How to add' : 'Sign in');
+    if (g.kind === 'not-linked' || g.kind === 'needs-signin') return h('button', { class: 'btn sm', type: 'button', onclick: () => signInFor(g.provider || 'claude', g.email) }, g.kind === 'needs-signin' ? 'Sign in again' : g.provider === 'antigravity' ? 'How to connect' : g.provider === 'cursor' ? 'Add' : 'Sign in');
     if (g.kind === 'no-expected') return h('button', { class: 'btn sm', type: 'button', onclick: editList }, 'Edit list');
     if (g.kind === 'no-email-to' || g.kind === 'no-smtp') return h('button', { class: 'btn sm', type: 'button', onclick: editEmail }, 'Set up email');
     return null;
@@ -111,7 +114,7 @@ function gaps(v) {
   const rows = list.filter((g) => !mail.includes(g));
   if (mail.length) rows.push({ kind: 'no-smtp', text: mail.length === 2 ? 'Usage emails are not set up: no address to send to and no mail server.' : mail[0].text });
   return h('section', { class: 'box sub-gaps', 'aria-label': 'What is missing' },
-    h('div', { class: 'box-h' }, ico('info', '', 14), rows.length ? `${rows.length} thing${rows.length === 1 ? '' : 's'} to finish` : 'Good to know'),
+    h('div', { class: 'box-h' }, ico('info', '', 14), rows.length ? (rows.length === 1 ? '1 thing to finish' : `${rows.length} things to finish`) : 'Good to know'),
     rows.map((g) => h('div', { class: 'sub-gap' }, h('span', { class: `dot ${g.kind === 'error' ? 'error' : 'unchecked'}`, style: 'margin:0' }), h('span', { class: 'grow' }, g.text), fix(g))),
     info ? h('div', { class: 'sub-gap muted' }, h('span', { class: 'dot', style: 'margin:0' }), h('span', { class: 'grow' }, info.text)) : null);
 }
@@ -211,11 +214,11 @@ function card(s) {
   if (s.state === 'not-linked') {
     return h('article', { class: 'box sub-card missing' }, head,
       h('div', { class: 'sub-missing' },
-        h('div', { class: 'sub-big muted' }, h('b', null, '?'), h('span', null, p === 'antigravity' ? 'no entry' : 'not signed in')),
+        h('div', { class: 'sub-big muted' }, h('b', null, '?'), h('span', null, p === 'antigravity' ? 'not seen yet' : 'not connected')),
         h('p', { class: 'muted sm' }, p === 'antigravity'
-          ? 'Antigravity has no usage API: add this account to data/manual.json with its email as the label, and update its numbers by hand. Until then it is left out of the totals.'
+          ? 'Antigravity has no public usage API. Autobots reads the quota from the Antigravity app while it is open on this computer and signed in as this account. Until then it is left out of the totals.'
           : 'Autobots has no sign-in for this account, so its usage is unknown and left out of the totals.'),
-        S.hosted ? null : h('button', { class: 'btn sm primary', type: 'button', onclick: () => signInFor(p, s.email) }, p === 'antigravity' ? 'How to add it' : 'Sign in as this account')));
+        S.hosted ? null : h('button', { class: 'btn sm primary', type: 'button', onclick: () => signInFor(p, s.email) }, p === 'antigravity' ? 'How to connect' : p === 'cursor' ? 'Add this account' : 'Sign in as this account')));
   }
   const left = w ? w.leftPercent : null;
   const out = w && w.usedPercent >= 100;
@@ -227,13 +230,13 @@ function card(s) {
     s.state !== 'live' ? h('div', { class: `sub-warn ${s.state === 'error' ? 'err' : ''}` }, ico(s.state === 'error' ? 'error' : 'login', '', 14),
       h('span', { class: 'grow' }, s.state === 'needs-signin' ? 'Signed out: these are the last numbers read.' : `Could not read: ${s.error || 'unknown error'}. Last numbers shown.`),
       s.state === 'needs-signin' && !S.hosted ? h('button', { class: 'btn sm', type: 'button', onclick: () => signInFor(p, s.email) }, 'Sign in again') : null) : null,
-    h('div', { class: 'sub-big' }, h('b', { class: out ? 's-failed' : '' }, lead ? '–' : pct(left)), h('span', null, lead ? lead : `left this ${per}`),
+    h('div', { class: 'sub-big' }, h('b', { class: out ? 's-failed' : '' }, lead ? '–' : pct(left)), h('span', null, lead ? lead : LEFT[per] || LEFT.cycle),
       w && w.pacePercent != null ? h('span', { class: `sub-vs ${w.usedPercent - w.pacePercent >= 10 ? 's-failed' : w.usedPercent <= w.pacePercent ? 's-ok' : 'muted'}` },
-        Math.abs(w.usedPercent - w.pacePercent) < 1 ? 'on pace' : w.usedPercent > w.pacePercent ? `${Math.round(w.usedPercent - w.pacePercent)} pts ahead of pace` : `${Math.round(w.pacePercent - w.usedPercent)} pts under pace`) : null),
+        Math.abs(w.usedPercent - w.pacePercent) < 1 ? 'on an even pace' : w.usedPercent > w.pacePercent ? `${Math.round(w.usedPercent - w.pacePercent)} pts ahead of an even pace` : `${Math.round(w.pacePercent - w.usedPercent)} pts behind an even pace`) : null),
     w ? bar(w, capital(per)) : null,
     weekChart(s),
     h('div', { class: 'sub-facts' },
-      stat('Using', w?.ratePerHour == null ? '–' : `${perDay(w.ratePerHour)}/day`, w?.rateBasis === 'recent' ? 'last 24 h, est.' : w?.rateBasis === 'cycle' ? `${per} average, est.` : 'not enough readings'),
+      stat('Using', w?.ratePerHour == null ? '–' : `${perDay(w.ratePerHour)}/day`, w?.rateBasis === 'recent' ? 'last 24 h, est.' : w?.rateBasis === 'cycle' ? AVERAGE[per] || AVERAGE.cycle : 'not enough readings'),
       runs,
       stat('Resets', w?.resetsAt ? when(w.resetsAt, 'in') : '–', w?.resetsAt ? at(w.resetsAt) : null)),
     s.session ? bar(s.session, '5-hour') : null,
@@ -283,16 +286,16 @@ function dlg(id, label) {
   return d;
 }
 function signInFor(provider, email) {
-  if (provider === 'antigravity') {
-    toast(`Antigravity has no usage API: add ${email || 'the account'} to data/manual.json, with its email as the label and its weekly numbers. docs/reference.md (AI accounts) shows the format.`);
+  if (provider === 'antigravity' || provider === 'cursor') {
+    addAccount(provider);
     return;
   }
-  addAccount(provider === 'codex' || provider === 'cursor' ? provider : 'claude');
+  addAccount(provider === 'codex' ? provider : 'claude');
   if (email) toast(`Sign in as ${email} in the page that opens. Use a private window if another ${NAME[provider] || 'Claude'} account is already signed in.`);
 }
 function editList() {
   const v = S.subscriptions;
-  const d = dlg('subslistdlg', 'Your subscriptions');
+  const d = dlg('subslistdlg', 'Your AI subscriptions');
   const boxes = Object.fromEntries(PROVIDERS.map((p) => {
     const mine = v.subscriptions.filter((s) => prov(s) === p);
     const cur = [...mine.filter((s) => s.expected).map((s) => s.email), ...mine.filter((s) => !s.expected && s.email.includes('@')).map((s) => s.email)];
@@ -309,10 +312,11 @@ function editList() {
       toast('Subscription list saved');
     } catch (x) { err.textContent = x.message; }
   } },
-  h('b', { style: 'font-size:16px' }, 'Your subscriptions'),
-  h('div', { class: 'meta' }, 'One email address per line, under the service it pays for. A listed account that is not signed in shows as a gap instead of quietly not counting. Signed-in accounts you leave out still show.'),
+  h('b', { style: 'font-size:16px' }, 'Your AI subscriptions'),
+  h('div', { class: 'meta' }, 'List every account you pay for, one email address per line, under its service.'),
+  h('div', { class: 'meta' }, 'An account you list but have not connected shows as missing, so it never silently drops out of the totals. Connected accounts you leave out are still shown.'),
   PROVIDERS.map((p) => h('label', null, h('span', null, ACCOUNT_ICONS[p] ? `${ACCOUNT_ICONS[p]} ` : '', NAME[p],
-    h('span', { class: 'muted sm' }, p === 'codex' ? ' · the ChatGPT account Codex uses' : p === 'antigravity' ? ' · matched to the label of its data/manual.json entry' : '')), boxes[p])),
+    h('span', { class: 'muted sm' }, p === 'codex' ? ' · the ChatGPT account Codex uses' : p === 'antigravity' ? ' · the Google account signed in to the Antigravity app' : '')), boxes[p])),
   err,
   h('div', { class: 'sub-dlg-a' }, h('button', { type: 'button', class: 'btn', onclick: () => d.close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit' }, 'Save'))));
   d.showModal();
@@ -395,5 +399,5 @@ export function usageView() {
     gaps(v),
     groups.length ? groups.map(([p, l]) => providerGroup(v, p, l, groups.length > 1)) : h('div', { class: 'box meta', style: 'padding:16px;display:block' }, 'No subscription yet. Use Edit list to name the Claude, Codex, Cursor and Antigravity accounts you pay for, then sign in to each with Add account.'),
     mailBox(v),
-    h('p', { class: 'muted sm sub-foot' }, 'Numbers come from each provider for every signed-in account, read every 5 minutes: Claude and Codex by their week, Cursor by its billing month, Antigravity from data/manual.json. "Using" and "Runs out" are projections from those readings (est.): the last 24 hours once there are enough, otherwise the average since the cycle started.'));
+    h('p', { class: 'muted sm sub-foot' }, 'Numbers are read every 5 minutes for every connected account. Claude and Codex are measured by their week, Cursor by its billing month, and Antigravity by its weekly quota, read from the app while it is open. "Using" and "Runs out" are projections from those readings (est.): the last 24 hours once there are enough, otherwise the average since the cycle started.'));
 }

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Accounts, signIn } from './accounts.ts';
 import { readSubscriptions } from './subscriptions.ts';
+import { readAntigravity } from './antigravity.ts';
 import { subscriptionsView, UsageMail } from './usagemail.ts';
 import { CodeIndex } from './codeindex.ts';
 import { loadConfig, loadEnv } from './config.ts';
@@ -110,7 +111,7 @@ async function boot() {
   const registry = new Registry(cfg.home, cfg.disabledProviders);
   registry.onStat = (id, stat) => store.recordStat(id, stat);
   const runner = new Runner(cfg, store, log, registry);
-  runner.accounts = new Accounts({ home: cfg.home, onChange: () => (store.emit('change'), void runner.usageMail?.check()), onAlert: toast, openUrl: openBrowser });
+  runner.accounts = new Accounts({ home: cfg.home, antigravity: () => readAntigravity(), onChange: () => (store.emit('change'), void runner.usageMail?.check()), onAlert: toast, openUrl: openBrowser });
   // Usage emails for the Subscriptions tab: only to the one address set there, and only once a mail server is set.
   const host = cfg.host === '0.0.0.0' ? '127.0.0.1' : cfg.host;
   runner.usageMail = new UsageMail({
