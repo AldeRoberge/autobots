@@ -2,7 +2,7 @@
 
 ## Task
 Alex asked to study the structure and meta work (CLAUDE.md, AGENTS.md, skills, settings, model choice, handoffs,
-scripts, CI) of every project in `C:\Users\demersa\Documents\GitHub`, find recurring habits, suggest automation,
+scripts, CI) of every project in the Documents\GitHub folder, find recurring habits, suggest automation,
 and draft one unified prompt for every project. Read-only on the device folder.
 
 ## Status
@@ -21,7 +21,7 @@ and draft one unified prompt for every project. Read-only on the device folder.
 - `handoffs/2026-12-07-study-project-patterns.md` (this file)
 
 ## Next steps
-1. Save the draft as `C:\Users\demersa\.claude\CLAUDE.md` once Alex approves it.
+1. Save the draft as the user-level `~/.claude/CLAUDE.md` once Alex approves it.
 2. Trim each repo's CLAUDE.md / AGENTS.md to project-only facts.
 3. Build the suggested skills (handoff, ship, new-project) and the weekly learning scheduled task.
 
