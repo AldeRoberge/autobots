@@ -249,6 +249,11 @@ function buildStatus() {
     statusBox.replaceChildren(...[computerTabs(), PS.err ? h('p', { class: 'bad sm' }, `Could not read the projects on ${PS.computer}: ${PS.err}`) : null, h('div', { class: 'box' }, h('div', { class: 'empty' }, PS.data ? `No projects on ${PS.computer}.` : `Reading the projects on ${PS.computer}…`))].filter(Boolean));
     return;
   }
+  // The runner starts with no projects until its first scan of the folders ends, so an empty list before then means "not read yet".
+  if (!everyone.length && !ro && !S.computer?.scanAt) {
+    statusBox.replaceChildren(h('div', { class: 'box' }, h('div', { class: 'empty' }, ico('running', 'spin', 14), ' Looking for projects…')));
+    return;
+  }
   if (!everyone.length) {
     statusBox.replaceChildren(h('div', { class: 'box' }, h('div', { class: 'empty' },
       h('div', { class: 'empty-t' }, 'No projects yet'),
