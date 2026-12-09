@@ -244,7 +244,13 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
     // Everything else is the dashboard itself.
     const rel = path === '/' ? 'index.html' : path.slice(1);
     const f = normalize(join(UI, rel));
-    if (!f.startsWith(UI + sep) || !existsSync(f) || !statSync(f).isFile()) throw new HttpError(404, 'not_found', `no route for GET ${path}`);
+    if (!f.startsWith(UI + sep) || !existsSync(f)) throw new HttpError(404, 'not_found', `no route for GET ${path}`);
+    // A folder page (/brand/) is its index.html; /brand goes to /brand/ so the page's relative links resolve.
+    if (statSync(f).isDirectory()) {
+      if (!path.endsWith('/')) return void res.writeHead(308, { Location: `${path}/${url.search}` }).end();
+      return sendFile(res, join(f, 'index.html'));
+    }
+    if (!statSync(f).isFile()) throw new HttpError(404, 'not_found', `no route for GET ${path}`);
     sendFile(res, f);
   }
 

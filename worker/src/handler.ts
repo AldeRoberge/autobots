@@ -272,6 +272,10 @@ async function route(req: Request, env: Env, f: Fetch): Promise<Response> {
   if (base && url.pathname === BASE && req.method === "GET") {
     return new Response(null, { status: 308, headers: { Location: `${BASE}/${url.search}`, "Cache-Control": "no-store" } });
   }
+  // The brand page is a folder page: /brand goes to /brand/ so its relative links resolve.
+  if (base && path === "/brand" && req.method === "GET") {
+    return new Response(null, { status: 308, headers: { Location: `${BASE}/brand/${url.search}`, "Cache-Control": "no-store" } });
+  }
 
   if (path.startsWith("/auth/") && overRateLimit(req, "auth")) return new Response("too many requests", { status: 429, headers: { "Retry-After": "60" } });
   if (path === "/ingest" && overRateLimit(req, "ingest")) return new Response("too many requests", { status: 429, headers: { "Retry-After": "60" } });
@@ -373,7 +377,7 @@ async function route(req: Request, env: Env, f: Fetch): Promise<Response> {
   if (path.startsWith("/api/") || path.startsWith("/evidence/")) return apiError(404, "not_hosted", "Not available on the hosted copy. Open the dashboard on your computer for logs and live details.");
 
   // The UI files (../ui), served from Worker assets.
-  const file = path === "/" ? "/index.html" : path;
+  const file = path === "/" ? "/index.html" : path.endsWith("/") ? `${path}index.html` : path;
   const res = await env.ASSETS.fetch(new Request(new URL(file, url.origin), { method: req.method }));
   const headers = new Headers(res.headers);
   headers.set("Cache-Control", "no-cache");
