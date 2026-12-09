@@ -4,6 +4,7 @@ import { ask, codeHitsFor, codeTools, type AskEvent, type AskTurn } from '../ask
 import { HttpError, json, sendFile, type Route } from '../http.ts';
 import { routeRequest } from '../brain.ts';
 import { routeText } from '../route.ts';
+import { healthInfo } from '../health.ts';
 import { exportSettings, importSettings } from '../settingsfile.ts';
 import { oneLine } from '../util.ts';
 import type { ServerCtx } from './context.ts';
@@ -13,6 +14,8 @@ export function coreRoutes(s: ServerCtx): Route[] {
   const { r, cfg, store } = s;
   return [
     { method: 'GET', path: '/api/state', handle: ({ res }) => json(res, 200, s.view()) },
+    // Version and uptime for dashboards and keepalives (src/health.ts).
+    { method: 'GET', path: '/api/health', handle: ({ res }) => json(res, 200, healthInfo(s.r.startedAt)) },
     // The non-secret, non-executable part of config.json (src/settingsfile.ts), to carry to another computer.
     { method: 'GET', path: '/api/settings/export', handle: ({ res }) => json(res, 200, exportSettings(cfg.home)) },
     {
