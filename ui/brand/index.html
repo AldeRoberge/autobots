@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Autobots brand</title>
+  <meta name="description" content="The autobots identity: the robot mark, the logotype, the colours and the typeface.">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../app.css">
+  <style>
+    .brand-page { max-width: 1040px; margin: 0 auto; padding: 32px 20px 56px; }
+    .brand-page h1 { margin: 0 0 6px; font-size: var(--fs-2xl); font-weight: 600; }
+    .brand-page .sub { margin: 0 0 8px; color: var(--muted); }
+    .brand-page section { margin: 36px 0; }
+    .brand-page h2 { margin: 0 0 14px; font-size: var(--fs-sm); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 500; }
+    .bgrid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+    .tile { border: 1px solid var(--border); border-radius: var(--r-xl); overflow: hidden; display: flex; flex-direction: column; min-height: 180px; background: var(--subtle); }
+    .tile.wide { grid-column: 1 / -1; }
+    .stage { flex: 1; display: grid; place-items: center; padding: 28px 20px; min-height: 120px; }
+    .cap { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 12px; padding: 10px 14px; font-size: var(--fs-sm); color: var(--muted); border-top: 1px solid var(--border); }
+    .dls { display: flex; flex-wrap: wrap; gap: 6px; }
+    .dl { display: inline-flex; align-items: center; padding: 4px 11px; border: 1px solid var(--border); border-radius: var(--r-pill); color: var(--fg); font-size: var(--fs-xs); text-decoration: none; }
+    .dl:hover, .dl:focus-visible { border-color: var(--fg); text-decoration: none; }
+    .night { background: #0d1117; color: #e6edf3; }
+    .paper { background: #ffffff; color: #1f2328; }
+    .word { display: inline-flex; align-items: center; gap: 10px; font: 600 clamp(22px, 4vw, 34px)/1 var(--sans); letter-spacing: -.01em; }
+    .word svg { width: .9em; height: .9em; flex: none; }
+    .mark { width: 96px; height: 96px; }
+    .mark svg { width: 100%; height: 100%; }
+    .icon-shot { width: 128px; height: 128px; border-radius: 28px; display: block; }
+    .swatch { height: 120px; display: flex; flex-direction: column; justify-content: flex-end; padding: 12px 14px; font: 500 var(--fs-md) var(--sans); }
+    .swatch small { display: block; font-weight: 400; opacity: .85; font-family: var(--mono); font-size: var(--fs-xs); }
+    .swatch.blue { background: #2f81f7; color: #0d1117; }
+    .swatch.paper { border-bottom: 1px solid var(--border); }
+    .sample { font-size: clamp(40px, 8vw, 80px); font-weight: 600; line-height: 1; }
+    .face { padding: 20px; }
+    .face p { margin: 8px 0 0; color: var(--muted); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  </style>
+</head>
+<body>
+  <main class="brand-page" id="main">
+    <h1>Brand</h1>
+    <p class="sub">The autobots identity is a small robot with two eyes, drawn in the dashboard's own colours.</p>
+
+    <section aria-labelledby="h-logo">
+      <h2 id="h-logo">Logo</h2>
+      <div class="bgrid">
+        <div class="tile wide">
+          <div class="stage night"><span class="word"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="10" height="8" rx="2"/><path d="M8 2v3"/><circle cx="6" cy="9" r=".7" fill="currentColor"/><circle cx="10" cy="9" r=".7" fill="currentColor"/></svg><span>autobots</span></span></div>
+          <div class="cap"><span>Logotype on night</span></div>
+        </div>
+        <div class="tile">
+          <div class="stage paper"><span class="word"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="10" height="8" rx="2"/><path d="M8 2v3"/><circle cx="6" cy="9" r=".7" fill="currentColor"/><circle cx="10" cy="9" r=".7" fill="currentColor"/></svg><span>autobots</span></span></div>
+          <div class="cap"><span>Logotype on white</span></div>
+        </div>
+        <div class="tile">
+          <div class="stage night"><div class="mark" role="img" aria-label="autobots mark"><svg viewBox="0 0 16 16" fill="none" stroke="#2f81f7" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="10" height="8" rx="2"/><path d="M8 2v3"/><circle cx="6" cy="9" r=".7" fill="#2f81f7"/><circle cx="10" cy="9" r=".7" fill="#2f81f7"/></svg></div></div>
+          <div class="cap"><span>Mark on night</span></div>
+        </div>
+        <div class="tile">
+          <div class="stage paper"><div class="mark" role="img" aria-label="autobots mark"><svg viewBox="0 0 16 16" fill="none" stroke="#0969da" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="10" height="8" rx="2"/><path d="M8 2v3"/><circle cx="6" cy="9" r=".7" fill="#0969da"/><circle cx="10" cy="9" r=".7" fill="#0969da"/></svg></div></div>
+          <div class="cap"><span>Mark on white</span></div>
+        </div>
+        <div class="tile">
+          <div class="stage"><img class="icon-shot" src="../icon-512.png" width="128" height="128" alt="autobots app icon: a robot with two eyes on a dark square"></div>
+          <div class="cap"><span>App icon, as shipped</span>
+            <div class="dls">
+              <a class="dl" href="../icon.svg" download>SVG</a>
+              <a class="dl" href="../icon-512.png" download>PNG 512</a>
+              <a class="dl" href="../icon-192.png" download>PNG 192</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-colour">
+      <h2 id="h-colour">Colours</h2>
+      <div class="bgrid">
+        <div class="tile"><div class="swatch night">Night<small>#0D1117 · rgb(13, 17, 23)</small></div></div>
+        <div class="tile"><div class="swatch" style="background:#e6edf3;color:#0d1117">Fog<small>#E6EDF3 · rgb(230, 237, 243)</small></div></div>
+        <div class="tile"><div class="swatch blue">Signal blue<small>#2F81F7 · rgb(47, 129, 247)</small></div></div>
+        <div class="tile"><div class="swatch paper">Paper<small>#FFFFFF · rgb(255, 255, 255)</small></div></div>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-type">
+      <h2 id="h-type">Typeface</h2>
+      <div class="bgrid">
+        <div class="tile wide face">
+          <div class="sample" style="font-family:var(--sans)">Aa Bb Cc 0123456789</div>
+          <p>The system interface font, with no web font to download.</p>
+          <p style="font-family:var(--sans)">-apple-system, "Segoe UI", system-ui, "Noto Sans", Helvetica, Arial, sans-serif</p>
+        </div>
+        <div class="tile wide face">
+          <div style="font-family:var(--mono);font-size:var(--fs-lg)">~/projects/autobots/ui/brand</div>
+          <p>Code and paths use the system monospace font.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script type="module">
+    import { initI18n } from '../lib/i18n.js';
+    await initI18n();
+  </script>
+</body>
+</html>

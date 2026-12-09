@@ -446,6 +446,14 @@ describe('autobots server', () => {
       assert.match(String(r.headers['content-type']), /^text\/html/);
       assert.ok(r.body.includes('<title>Autobots'));
     });
+    it('serves the brand page at /brand/, and sends /brand to it', async () => {
+      const page = await raw(h.port, '/brand/');
+      assert.equal(page.status, 200);
+      assert.ok(page.body.includes('aria-label="autobots mark"'));
+      const bare = await raw(h.port, '/brand');
+      assert.equal(bare.status, 308);
+      assert.equal(bare.headers.location, '/brand/');
+    });
   });
 
   describe('SSE /api/events', () => {
