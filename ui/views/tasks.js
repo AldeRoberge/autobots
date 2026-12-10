@@ -18,12 +18,13 @@ const EMPTY_HINT = {
   done: 'No finished tasks yet. Delivered and cancelled tasks show up here.',
 };
 export function tasksView() {
-  const f = view.filter || 'open';
+  // With nothing open but tasks waiting on you, open on those instead of an empty list.
+  const f = view.filter || (!S.tasks.some(isOpen) && S.tasks.some((t) => t.status === 'blocked') ? 'blocked' : 'open');
   const q = (view.q || '').toLowerCase();
   const sets = { open: (t) => isOpen(t), running: (t) => t.status === 'running', queued: (t) => t.status === 'queued' || t.status === 'inbox', blocked: (t) => t.status === 'blocked', done: (t) => t.status === 'delivered' || t.status === 'cancelled', all: () => true };
   const list = S.tasks.filter(sets[f]).filter((t) => !view.repo || t.repo === view.repo).filter((t) => !q || `${t.title} ${t.repo} ${t.id} ${t.source}`.toLowerCase().includes(q)).sort(sortFn('tasks'));
   const inRepo = (t) => !view.repo || t.repo === view.repo;
-  const seg = (k, label) => h('button', { class: `btn sm${f === k ? ' primary' : ''}`, onclick: () => ((view.filter = k), render(true)) }, label, ' ', h('span', { class: 'cnt' }, S.tasks.filter(inRepo).filter(sets[k]).length));
+  const seg = (k, label) => h('button', { class: `btn${f === k ? ' primary' : ''}`, onclick: () => ((view.filter = k), render(true)) }, label, ' ', h('span', { class: 'cnt' }, S.tasks.filter(inRepo).filter(sets[k]).length));
   return h(
     'div',
     null,

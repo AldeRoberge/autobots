@@ -30,7 +30,7 @@ export function setUrl(name, id) {
 export function parseUrl() {
   const [n, ...rest] = location.hash.slice(1).split('/');
   if (n === 'project') return rest[0] ? { name: n, project: decodeURIComponent(rest[0]), id: rest[1] ? decodeURIComponent(rest.slice(1).join('/')) : null } : { name: 'projects', id: null };
-  return { name: VIEWS[n === 'stats' ? 'activity' : n] ? (n === 'stats' ? 'activity' : n) : 'home', id: rest.length ? decodeURIComponent(rest.join('/')) : null };
+  return { name: VIEWS[n === 'stats' ? 'activity' : n] ? (n === 'stats' ? 'activity' : n) : n ? 'notfound' : 'home', id: rest.length ? decodeURIComponent(rest.join('/')) : null };
 }
 /** The breadcrumb trail in the header, like GitHub's "owner / repo": autobots / Projects / <project> / <task>. The last crumb is the page you are on. */
 export function paintCrumbs() {

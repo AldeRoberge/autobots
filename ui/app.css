@@ -194,7 +194,7 @@ body.side-off .side { display: none; }
 .nav a[aria-current="page"]::before { content: ""; position: absolute; left: -12px; top: 6px; bottom: 6px; width: 4px; border-radius: 0 4px 4px 0; background: var(--accent); }
 .nav a .cnt { margin-left: auto; }
 .nav-sep { height: 1px; background: var(--border-m); margin: 8px 4px; }
-.cnt { background: color-mix(in srgb, var(--muted) 20%, transparent); border-radius: var(--r-xl); padding: 0 6px; font-size: var(--fs-xs); font-weight: var(--fw-med); line-height: 18px; min-width: 20px; text-align: center; color: var(--fg); }
+.cnt { background: color-mix(in srgb, var(--muted) 20%, transparent); border-radius: var(--r-xl); padding: 0 7px; font-size: var(--fs-sm); font-weight: var(--fw-med); line-height: 18px; min-width: 20px; text-align: center; color: var(--fg); }
 .cnt.attn { background: var(--danger-bg); color: var(--danger); }
 .hdr-r { display: flex; gap: 8px; align-items: center; margin-left: auto; }
 .pill { border: 1px solid var(--border); border-radius: var(--r-pill); padding: 2px 10px; font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; display: inline-flex; gap: 6px; align-items: center; }
@@ -300,7 +300,7 @@ h2 { font-size: var(--fs-xl); font-weight: var(--fw-semi); line-height: 1.25; ma
 /* KPIs */
 .kpis { display: grid; grid-template-columns: repeat(4, 1fr) 1.6fr; gap: 12px; margin: 16px 0; }
 .kpi { border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px 14px; background: var(--subtle); }
-.kpi b { font-size: var(--fs-2xl); display: block; line-height: 1.2; } .kpi span { color: var(--muted); font-size: var(--fs-xs); }
+.kpi b { font-size: var(--fs-2xl); display: block; line-height: 1.2; } .kpi span { color: var(--muted); font-size: var(--fs-sm); }
 .kpi.click, #live { cursor: pointer; }
 .kpi.click:hover, .kpi.click:focus-visible { border-color: var(--muted); }
 #live:hover { color: var(--text, inherit); border-color: var(--muted); }
@@ -1608,3 +1608,7 @@ a.orch:hover, a.orch-h:hover { text-decoration: none; background: var(--subtle);
 .carte-chip .free { color: var(--success, #3fb950); }
 .carte-chip.blink, .nd.prov.blink { animation: carte-blink 1.4s ease-out 1; }
 @keyframes carte-blink { 0%, 100% { box-shadow: var(--shadow); } 25%, 60% { box-shadow: 0 0 0 3px var(--c, #60a5fa); } }
+/* Blocked tasks grouped by what they need from you. */
+.blk-group > summary { cursor: pointer; list-style: none; border-top: 1px solid var(--border-m); }
+.blk-group > summary::-webkit-details-marker { display: none; }
+.blk-group[open] > summary .chev { transform: rotate(90deg); }
