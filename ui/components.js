@@ -5,6 +5,7 @@ import { openTaskDetail } from './dialogs/task-detail.js';
 import { act, toast } from './lib/dialog.js';
 import { h, ico } from './lib/dom.js';
 import { when } from './lib/format.js';
+import { tr } from './lib/i18n.js';
 import { menuButton } from './lib/popmenu.js';
 import { closeDrawer, drawerId, openTask } from './panels/drawer.js';
 import { view } from './shell/nav.js';
@@ -76,9 +77,9 @@ export function taskRow(t, onClick = true, pick = null, calm = false) {
     h(
       'div',
       { class: 'grow' },
-      h('div', { class: 'title' }, repoTag(t.repo), ' ', t.title, ' ', t.status === 'blocked' && !calm ? taskBadge(t) : null, ' ', t.priority === 1 ? h('span', { class: 'label p1' }, 'p1') : null, ' ', t.source !== 'manual' ? h('span', { class: 'label' }, t.source) : null),
+      h('div', { class: 'title' }, repoTag(t.repo), ' ', h('span', { 'data-notr': '' }, t.title), ' ', t.status === 'blocked' && !calm ? taskBadge(t) : null, ' ', t.priority === 1 ? h('span', { class: 'label p1' }, 'p1') : null, ' ', t.source !== 'manual' ? h('span', { class: 'label' }, t.source) : null),
       h('div', { class: 'meta' }, ...meta),
-      line ? h('div', { class: `meta row-note ${t.status === 'blocked' ? 's-blocked' : ''}`, title: [line].flat().join('') }, line) : null,
+      line ? h('div', { class: `meta row-note ${t.status === 'blocked' ? 's-blocked' : ''}`, title: [line].flat().map((x) => tr(String(x))).join('') }, line) : null,
       t.status === 'running' ? h('div', { class: 'shimmer' }) : null,
     ),
     h('div', { class: 'row-acts' }, rowActions(t), t.status === 'blocked' ? null : taskBadge(t)),

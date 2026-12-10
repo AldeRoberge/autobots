@@ -68,7 +68,7 @@ function reportRow(x, c) {
   return h('div', { class: `report${local ? ' click' : ''}`, onclick: local ? () => openTask(x.id) : null },
     h('span', { class: cls }, ico(icon, '', 14)),
     h('div', { class: 'grow' },
-      h('div', { class: 'title sm' }, repoTag(x.repo), ' ', x.title),
+      h('div', { class: 'title sm' }, repoTag(x.repo), ' ', h('span', { 'data-notr': '' }, x.title)),
       h('div', { class: 'meta' }, h('span', { class: cls }, how), ' · ', when(x.at), x.branch && x.status !== 'merged' ? [' · ', branchChip(x.branch)] : null, x.prUrl ? [' · ', h('a', { href: x.prUrl, target: '_blank', rel: 'noreferrer', onclick: (e) => e.stopPropagation() }, 'pull request')] : null),
       x.status === 'blocked' && askWhy(x) ? h('div', { class: 'meta row-note' }, askWhy(x)) : null));
 }
