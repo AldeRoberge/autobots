@@ -1,10 +1,11 @@
 // @ts-check
 // Building blocks shared by several views: task rows, goal cards, KPI tiles, project tags and pickers, sorting.
-import { copyBtn } from './lib/clipboard.js';
+import { copyBtn, copyText } from './lib/clipboard.js';
 import { openTaskDetail } from './dialogs/task-detail.js';
-import { act } from './lib/dialog.js';
+import { act, toast } from './lib/dialog.js';
 import { h, ico } from './lib/dom.js';
 import { when } from './lib/format.js';
+import { menuButton } from './lib/popmenu.js';
 import { closeDrawer, drawerId, openTask } from './panels/drawer.js';
 import { view } from './shell/nav.js';
 import { render } from './shell/render.js';
@@ -47,7 +48,7 @@ export function sigOf(s, view) {
  * `toggle` gets the click (so it can read shiftKey for a range). Ticking never opens the task.
  * @param {any} t @param {boolean} [onClick] @param {{ on: boolean, toggle: (e: MouseEvent) => void } | null} [pick]
  */
-export function taskRow(t, onClick = true, pick = null) {
+export function taskRow(t, onClick = true, pick = null, calm = false) {
   const a = t.attempts.at(-1);
   const meta = [h('span', { class: 'mono' }, t.id), h('span', null, 'opened ', when(t.created))];
   // The hosted copy merges every computer that publishes, so say where each task lives and on which branch.
@@ -75,12 +76,12 @@ export function taskRow(t, onClick = true, pick = null) {
     h(
       'div',
       { class: 'grow' },
-      h('div', { class: 'title' }, repoTag(t.repo), ' ', t.title, ' ', t.priority === 1 ? h('span', { class: 'label p1' }, 'p1') : null, ' ', t.source !== 'manual' ? h('span', { class: 'label' }, t.source) : null),
+      h('div', { class: 'title' }, repoTag(t.repo), ' ', t.title, ' ', t.status === 'blocked' && !calm ? taskBadge(t) : null, ' ', t.priority === 1 ? h('span', { class: 'label p1' }, 'p1') : null, ' ', t.source !== 'manual' ? h('span', { class: 'label' }, t.source) : null),
       h('div', { class: 'meta' }, ...meta),
       line ? h('div', { class: `meta row-note ${t.status === 'blocked' ? 's-blocked' : ''}`, title: [line].flat().join('') }, line) : null,
       t.status === 'running' ? h('div', { class: 'shimmer' }) : null,
     ),
-    h('div', { class: 'row-acts' }, rowActions(t), taskBadge(t)),
+    h('div', { class: 'row-acts' }, rowActions(t), t.status === 'blocked' ? null : taskBadge(t)),
   );
 }
 
@@ -97,6 +98,14 @@ function rowActions(t) {
   const out = [];
   if (S?.hosted) return [copyBtn(() => t.id)]; // the read-only copy refuses every change
   if (t.status === 'inbox') out.push(btn('Approve', 'primary', 'approve', 'Approved'));
+  // A blocked task has one main action. The rest sit in a menu, and the state is a chip beside the title, never among the buttons.
+  if (t.status === 'blocked') {
+    return [btn('Retry', 'primary', 'retry', 'Queued again'), menuButton({ icon: 'more', title: 'More actions', caret: false, cls: 'btn sm icon', items: [
+      { label: 'Cancel the task', icon: 'cancelled', danger: true, run: () => act(`/api/tasks/${t.id}/cancel`, {}, 'Cancelled') },
+      { label: 'Copy the ID', icon: 'copy', run: async () => { await copyText(t.id); toast('Copied', false); } },
+      { label: 'Open the log', icon: 'external', run: () => openTaskDetail(t) },
+    ] })];
+  }
   if (t.status === 'blocked' || t.status === 'cancelled') out.push(btn('Retry', 'primary', 'retry', 'Queued again'));
   if (['inbox', 'queued', 'running', 'blocked'].includes(t.status)) out.push(btn('Cancel', 'danger', 'cancel', 'Cancelled'));
   out.push(copyBtn(() => t.id));

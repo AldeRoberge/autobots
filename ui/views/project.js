@@ -40,7 +40,7 @@ export function projectView() {
     S.hosted ? null : h('button', { class: 'btn primary wide', type: 'button', onclick: () => newTask(name) }, 'New task for ', name),
     h('h2', { id: 'pp-agents' }, ico('running', ag.length ? 'spin s-running' : ''), 'Agents working', h('span', { class: 'cnt' }, ag.length)),
     ag.length ? h('div', { class: 'box agents' }, ag.map((a) => agentRow(a, { showComputer: true, showRepo: false }))) : h('div', { class: 'box' }, h('div', { class: 'empty' }, 'No agent is working here right now.')),
-    blocked.length ? [h('h2', { class: 's-blocked' }, ico('blocked'), 'Needs you'), h('div', { class: 'box' }, blocked.map((t) => taskRow(t)))] : null,
+    blocked.length ? [h('h2', { class: 's-blocked' }, ico('blocked'), 'Needs you'), h('div', { class: 'box' }, blocked.map((t) => taskRow(t, true, null, true)))] : null,
     open.length ? [h('h2', null, 'Up next', h('span', { class: 'cnt' }, open.length)), h('div', { class: 'box' }, open.slice(0, 8).map((t) => taskRow(t)))] : null,
     done.length ? [h('h2', null, ico('delivered', 's-delivered'), 'Recently delivered'), h('div', { class: 'box' }, done.slice(0, 6).map((t) => taskRow(t)))] : null);
 }

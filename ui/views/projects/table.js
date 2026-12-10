@@ -13,6 +13,7 @@ import { bulkOp, jobBanner, jobBtnLabel, pollJob, progBody } from './bulk.js';
 import { factCell, factsBar } from './facts.js';
 import { ARROW, GRIP, dragging, moveTo, saveOrder, startDrag, svg } from './order.js';
 import { switchCells } from './switches.js';
+import { menuButton } from '../../lib/popmenu.js';
 
 // ───────── projects: live status table ─────────
 // One row per project: branch, what is waiting to push or pull, local changes, pull requests, CI. Tick rows
@@ -118,7 +119,7 @@ const colsHidden = (() => { try { const s = localStorage.getItem('projcols'); re
 const colOn = (k) => !colsHidden.has(k);
 const saveCols = () => { try { localStorage.setItem('projcols', JSON.stringify([...colsHidden])); } catch { /* private mode: the choice lasts until reload */ } };
 let colMenuOpen = false;
-/** Read from GitHub by the runner every 5 minutes (src/projects.ts), so they also show in the read-only copy, which has no local clones. */
+/** Read from GitHub by the runner every 30 minutes (src/projects.ts), so they also show in the read-only copy, which has no local clones. */
 const PS_FACTS = [
   ['status', 'Status', 'One word for the whole project: failing CI, a failed deploy or an offline site make it red. Hover a badge for every reason'],
   ['deploy', 'Last deployment', 'The newest deploy: a deploy, release, publish or Pages workflow run on the default branch, a GitHub deployment, or a deploy autobots ran'],
@@ -315,11 +316,13 @@ function buildStatus() {
       return [k, `Update ${plural(k, 'project')} to the default branch and bring each level with its remote.${off ? ` ${plural(off, 'project')} ${off === 1 ? 'is' : 'are'} on another branch${PS.merge ? ': its work is committed, pushed and merged into the default branch first' : ' and will be switched'}.` : ''} Uncommitted changes go into a git stash, never discarded.`];
     },
   };
-  const opBtn = (op, label, tip) => {
-    const [count, info] = n ? effect[op]() : [0, tip];
-    const text = n ? `${label} (${count})` : label;
-    return h('button', { type: 'button', class: `btn sm${n && !count && op !== 'fetch' ? ' idle' : ''}`, disabled: !n || !!PS.busy, title: n ? info : `${tip} Tick projects first.`, 'aria-label': n ? `${text}. ${info}` : undefined, 'data-opbtn': op, onclick: () => bulkOp(op) }, PS.busy === op ? (PS.job ? jobBtnLabel(PS.job) : 'Working…') : text);
-  };
+  // The single-project git steps share one menu; each entry says how many ticked projects it would touch.
+  const GIT_OPS = [['fetch', 'Fetch', 'fetch', 'Ask the remotes for news. Changes no file in your working folders.'], ['sync', 'Sync', 'refresh', 'Fetch, put local commits on top of the remote’s when both moved, then push. Never forces.'], ['pull', 'Pull', 'pull', 'Fast-forward each selected project to its remote. Refuses if it would need a merge.'], ['commit', 'Commit', 'commit', 'Stage and commit every change in each selected project, each with its own message that AI drafts and you can edit.'], ['push', 'Push', 'push', 'Push each selected project’s unpushed commits. Never forces.'], ['update', 'Update to main', 'merge', 'Switch each selected project to its default branch and bring it level with the remote. Uncommitted changes go into a stash.']];
+  const gitBusy = GIT_OPS.some(([op]) => op === PS.busy);
+  const gitMenu = menuButton({
+    label: gitBusy ? (PS.job ? jobBtnLabel(PS.job) : 'Working…') : n ? `Git (${n})` : 'Git', title: n ? 'Act on the ticked projects' : 'Fetch, sync, pull, commit or push: tick projects first.', disabled: !n || !!PS.busy, attrs: gitBusy ? { 'data-opbtn': PS.busy } : {},
+    items: () => GIT_OPS.map(([op, label, icon, tip]) => { const [count, info] = n ? effect[op]() : [0, tip]; return { label: `${label} (${count})`, icon, title: info, disabled: !count && op !== 'fetch', run: () => bulkOp(op) }; }),
+  });
   const jobRows = new Map((PS.job?.rows || []).map((r) => [r.name, r]));
   let tbody = null; // the drag handlers below need it, and it is created once the rows exist
   const under = (cls, content, name) => h('tr', { class: cls, 'data-name': name }, h('td', { colspan: lead }), h('td', { colspan: span - lead }, content)); // a line under a project's row
@@ -379,15 +382,12 @@ function buildStatus() {
     ro ? null : h('div', { class: 'ptools' },
       h('input', { type: 'search', class: 'ptq', placeholder: 'Filter: name, branch, or dirty / behind / ahead / failing', 'aria-label': 'Filter projects', value: PS.q, oninput: (e) => { PS.q = e.target.value; const pos = e.target.selectionStart; paintStatus(); const el = $('.ptq'); el?.focus(); el?.setSelectionRange(pos, pos); } }),
       h('span', { class: 'grow muted sm' }, n ? `${n} selected` : `${rows.length} of ${everyone.length} projects`),
-      opBtn('fetch', 'Fetch', 'Ask the remotes for news. Changes no file in your working folders.'),
-      opBtn('sync', 'Sync', 'Fetch, put local commits on top of the remote’s when both moved, then push. Never forces.'),
-      opBtn('pull', 'Pull', 'Fast-forward each selected project to its remote. Refuses if it would need a merge.'),
-      opBtn('commit', 'Commit', 'Stage and commit every change in each selected project, each with its own message that AI drafts and you can edit.'),
-      opBtn('push', 'Push', 'Push each selected project’s unpushed commits. Never forces.'),
-      opBtn('update', 'Update to main', 'Switch each selected project to its default branch and bring it level with the remote. Uncommitted changes go into a stash.'),
-      h('button', { type: 'button', class: 'btn sm primary', disabled: !PS.data || !!PS.busy || !rows.length, title: 'For every project shown: commit local changes, fetch, pull, fix conflicts (conflicting commits are saved on a branch and a task is queued to reapply them), then push. Never forces.', onclick: () => bulkOp('all', rows.map((x) => x.name)) }, PS.busy === 'all' ? (PS.job ? jobBtnLabel(PS.job) : 'Working…') : 'Update all'),
-      h('label', { class: 'sm muted', style: 'display:inline-flex;gap:4px;align-items:center', title: 'Update, for a project on another branch: commit its work, push the branch, merge it into the default branch, push that, then stay on the default branch. Off: just stash the changes and switch.' }, h('input', { type: 'checkbox', checked: PS.merge, onchange: (e) => { PS.merge = e.target.checked; paintStatus(); } }), 'merge branches'),
-      h('label', { class: 'sm muted', style: 'display:inline-flex;gap:4px;align-items:center', title: 'Update and Sync: when local commits conflict with the remote, save them on a branch and queue a task to reapply them' }, h('input', { type: 'checkbox', checked: PS.fix, onchange: (e) => { PS.fix = e.target.checked; paintStatus(); } }), 'fix conflicts'),
+      h('button', { type: 'button', class: 'btn sm primary', 'data-opbtn': 'all', disabled: !PS.data || !!PS.busy || !rows.length, title: 'For every project shown: commit local changes, fetch, pull, fix conflicts (conflicting commits are saved on a branch and a task is queued to reapply them), then push. Never forces.', onclick: () => bulkOp('all', rows.map((x) => x.name)) }, PS.busy === 'all' ? (PS.job ? jobBtnLabel(PS.job) : 'Working…') : 'Update all'),
+      menuButton({ title: 'Options for Update all', caret: true, disabled: !PS.data || !!PS.busy, items: [
+        { label: 'Merge other branches into main', checked: PS.merge, title: 'Update, for a project on another branch: commit its work, push the branch, merge it into the default branch, push that, then stay on the default branch. Off: just stash the changes and switch.', run: () => { PS.merge = !PS.merge; paintStatus(); } },
+        { label: 'Fix conflicts with a task', checked: PS.fix, title: 'Update and Sync: when local commits conflict with the remote, save them on a branch and queue a task to reapply them', run: () => { PS.fix = !PS.fix; paintStatus(); } },
+      ] }),
+      gitMenu,
       columnMenu(),
       h('button', { type: 'button', class: 'btn sm', disabled: PS.loading, title: 'Read git and GitHub again', onclick: () => loadStatus(true) }, PS.loading ? 'Refreshing…' : 'Refresh')),
     ro ? null : computerTabs(),

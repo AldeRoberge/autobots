@@ -47,7 +47,7 @@ export interface ProjectStatus {
   error?: string;
 }
 
-const GH_TTL = 90_000;
+const GH_TTL = 15 * 60_000; // 3 gh calls per project: keep well inside the 5,000/hour API limit
 const ghCache = new Map<string, NonNullable<ProjectStatus['github']>>();
 
 const BAD = new Set(['failure', 'timed_out', 'startup_failure', 'action_required']);

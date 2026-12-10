@@ -140,7 +140,7 @@ Tick projects (or use **Update all** for every project shown) and use:
 
 The **Projects** tab is a table with one row per project: its status, last deployment, CI with the latest error, open pull requests, version and last push, next to its switches and its place in the priority order. On narrow screens and phones each row becomes a card with a label on every value.
 
-The runner reads these with `gh api` every 5 minutes (`src/projects.ts`), a few projects at a time. "Check now" reads them again (`POST /api/repos/facts`, at most every 20 seconds).
+The runner reads these with `gh api` every 30 minutes (`src/projects.ts`), a few projects at a time. "Check now" reads them again (`POST /api/repos/facts`, at most every 20 seconds).
 
 | Column | Where it comes from |
 | --- | --- |

@@ -693,9 +693,9 @@ export class Runner {
           .catch((e) => this.log.add('warn', `repo scan failed: ${oneLine(String((e as Error)?.message ?? e), 120)}`))
           .finally(() => (this.refreshing = undefined));
       }
-      // Project facts for the Projects table, every 5 minutes (after the first repo scan found the repos).
-      if (this.repos.length && now() - this.facts.lastPassAt > 5 * MIN && !this.facts.busy) void this.ops.run({ kind: 'facts', title: 'Read project facts', step: 'reading CI, deployments, pull requests and versions', detail: `${this.repos.length} projects`, root: true }, () => this.facts.refresh(this.repos)).catch((e) => this.log.add('warn', `reading project facts failed: ${oneLine(String((e as Error)?.message ?? e))}`));
-      if (this.cfg.ci && now() - this.lastCiAt > 5 * MIN) {
+      // Project facts for the Projects table, every 30 minutes (after the first repo scan found the repos).
+      if (this.repos.length && now() - this.facts.lastPassAt > 30 * MIN && !this.facts.busy) void this.ops.run({ kind: 'facts', title: 'Read project facts', step: 'reading CI, deployments, pull requests and versions', detail: `${this.repos.length} projects`, root: true }, () => this.facts.refresh(this.repos)).catch((e) => this.log.add('warn', `reading project facts failed: ${oneLine(String((e as Error)?.message ?? e))}`));
+      if (this.cfg.ci && now() - this.lastCiAt > 20 * MIN) {
         this.lastCiAt = now();
         const repos = this.repos.filter((r) => r.ci && r.github && this.projectOn(r.name, 'ci'));
         void scanCi(this.host, repos, (gh) => (this.ciGh = gh)).catch((e) => this.log.add('warn', `CI scan failed: ${oneLine(String(e.message))}`));
@@ -708,7 +708,7 @@ export class Runner {
       }
       this.deployTick();
       this.loopStep();
-      if (this.cfg.outsideFixes && now() - this.lastOutsideAt > 5 * MIN) {
+      if (this.cfg.outsideFixes && now() - this.lastOutsideAt > 30 * MIN) {
         this.lastOutsideAt = now();
         void this.ops.run({ kind: 'outside', title: 'Look for fixes made outside autobots', step: 'reading recent commits on the default branches', root: true }, () => this.scanOutside()).catch(() => {});
       }

@@ -9,7 +9,7 @@ import { render } from '../../shell/render.js';
 import { S } from '../../state.js';
 
 // What each project looks like from outside: its status, last deployment, CI with the latest error, and
-// open pull requests. The runner reads them from GitHub with gh every 5 minutes and maps them to cells
+// open pull requests. The runner reads them from GitHub with gh every 30 minutes and maps them to cells
 // (src/projects.ts), so the page only draws: a badge, one detail line, a link and a tooltip per cell.
 const FACTS = [
   ['status', 'Status', 'One word for the whole project: failing CI, a failed deploy or an offline site make it red. Hover a badge for every reason'],
@@ -42,7 +42,7 @@ export function factsBar(ro) {
     bad ? h('span', { class: 'tb t-bad' }, ico('blocked', '', 12), `${bad} failing`) : repos.some((r) => r.view?.status?.tone === 'ok') ? h('span', { class: 'tb t-ok' }, ico('check', '', 12), 'nothing failing') : null,
     prs ? h('span', { class: 'muted' }, `${prs} open PR${prs === 1 ? '' : 's'}`) : null);
   const checked = f.busy ? h('span', { class: 'muted facts-at' }, spinner(12, 'Checking projects'), ' checking GitHub…') : f.at ? h('span', { class: 'muted facts-at' }, 'checked ', when(f.at)) : h('span', { class: 'muted facts-at' }, 'not checked yet');
-  const btn = ro ? null : h('button', { type: 'button', class: 'btn sm', disabled: f.busy || null, title: 'Read CI, deployments and pull requests from GitHub again now (it also happens every 5 minutes)',
+  const btn = ro ? null : h('button', { type: 'button', class: 'btn sm', disabled: f.busy || null, title: 'Read CI, deployments and pull requests from GitHub again now (it also happens every 30 minutes)',
     onclick: (e) => busy(e.currentTarget, async () => {
       try {
         await api('/api/repos/facts', {});

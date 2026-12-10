@@ -37,7 +37,7 @@ On Windows, write paths with doubled backslashes or forward slashes: `"C:\\Users
 | `autoqueue` | `true` | Queue tasks from task files right away. `false` leaves them in the inbox for approval. |
 | `ci` | `true` | Turn failing GitHub Actions runs on the default branch into fix tasks. Needs `gh`. |
 | `orchestrator` | `true` | Every 30 minutes, cancel vague, duplicate and stale tasks autobots found itself, and suggest tasks from `TODO`/`FIXME` notes. |
-| `outsideFixes` | `true` | Every 5 minutes, look for commits and pull requests carrying `Autobots-Task: <id>` and close their tasks once checked. |
+| `outsideFixes` | `true` | Every 30 minutes, look for commits and pull requests carrying `Autobots-Task: <id>` and close their tasks once checked. |
 | `codeIndex` | `true` | Index every project for local code search, and give every engine the search tools. |
 | `onboarding` | `{ "done": false, "at": "" }` | Set by the **Setup** tab when you finish or skip it. Set `done` back to `false` to see Setup again. |
 

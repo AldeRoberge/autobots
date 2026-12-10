@@ -66,7 +66,7 @@ function attention(blocked) {
   const many = blocked.length > 1;
   const retryAll = many ? h('button', { class: 'btn sm primary', style: 'margin-left:auto', type: 'button', disabled: !!PICK.busy || null, onclick: () => run('retry', blocked) }, ico('undo', '', 14), 'Retry all') : null;
   const head = h('h2', { class: 's-blocked' }, ico('blocked'), 'Needs your attention', retryAll);
-  if (!many || S.hosted) return [head, h('div', { class: 'box' }, blocked.map((t) => taskRow(t)))]; // the hosted copy refuses every change
+  if (!many || S.hosted) return [head, h('div', { class: 'box' }, blocked.map((t) => taskRow(t, true, null, true)))]; // the hosted copy refuses every change
   const ids = blocked.map((t) => t.id);
   const picked = () => blocked.filter((t) => PICK.ids.has(t.id));
   const toggle = (id) => (/** @type {MouseEvent} */ e) => {
@@ -77,7 +77,7 @@ function attention(blocked) {
     PICK.last = id;
     paint();
   };
-  const rows = blocked.map((t) => taskRow(t, true, { on: PICK.ids.has(t.id), toggle: toggle(t.id) }));
+  const rows = blocked.map((t) => taskRow(t, true, { on: PICK.ids.has(t.id), toggle: toggle(t.id) }, true));
   const groups = groupByCause(blocked, rows);
   const all = h('input', { type: 'checkbox', 'aria-label': 'Select all tasks that need you', onclick: (e) => { e.stopPropagation(); setAll(e.target.checked); } });
   const allLabel = h('span', { class: 'pick-n' });
