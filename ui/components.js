@@ -56,7 +56,7 @@ export function taskRow(t, onClick = true, pick = null) {
   if (t.status === 'running' && a) meta.push(h('span', null, `attempt ${a.n} · `, when(a.startedAt, 'elapsed')));
   else if (t.attempts.length) meta.push(h('span', null, `${t.attempts.length} attempt${t.attempts.length > 1 ? 's' : ''}`));
   const gone = S?.repos && ['inbox', 'queued', 'blocked'].includes(t.status) && !S.repos.some((r) => r.name === t.repo);
-  const line = gone ? 'Project not found on disk or ignored. This task will be cancelled.' : t.status === 'running' ? t.phase : t.status === 'blocked' && t.ask ? `${askLine(t)}. ${t.ask.why}` : t.note || t.phase || a?.reason;
+  const line = gone ? 'Project not found on disk or ignored. This task will be cancelled.' : t.status === 'running' ? t.phase : t.status === 'blocked' && t.ask ? [askLine(t), '. ', t.ask.why] : t.note || t.phase || a?.reason;
   return h(
     'div',
     {
@@ -77,7 +77,7 @@ export function taskRow(t, onClick = true, pick = null) {
       { class: 'grow' },
       h('div', { class: 'title' }, repoTag(t.repo), ' ', t.title, ' ', t.priority === 1 ? h('span', { class: 'label p1' }, 'p1') : null, ' ', t.source !== 'manual' ? h('span', { class: 'label' }, t.source) : null),
       h('div', { class: 'meta' }, ...meta),
-      line ? h('div', { class: `meta row-note ${t.status === 'blocked' ? 's-blocked' : ''}`, title: String(line) }, line) : null,
+      line ? h('div', { class: `meta row-note ${t.status === 'blocked' ? 's-blocked' : ''}`, title: [line].flat().join('') }, line) : null,
       t.status === 'running' ? h('div', { class: 'shimmer' }) : null,
     ),
     h('div', { class: 'row-acts' }, rowActions(t), taskBadge(t)),

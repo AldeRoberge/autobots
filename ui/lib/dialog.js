@@ -25,6 +25,7 @@ import { $, h, ico } from './dom.js';
  * @property {string} [tone]
  * @property {string} [icon]
  * @property {string} [confirmLabel]
+ * @property {string} [confirmIcon] icon name shown before the confirm label
  * @property {string} [cancelLabel]
  * @property {string | null} [altLabel]
  */
@@ -39,7 +40,7 @@ import { $, h, ico } from './dom.js';
  * @param {AskOptions} opts
  * @returns {Promise<any>}
  */
-export function askDialog({ title, message, body, items, itemsLabel, note, field, tone = '', icon = 'attention', confirmLabel = 'OK', cancelLabel = 'Cancel', altLabel }) {
+export function askDialog({ title, message, body, items, itemsLabel, note, field, tone = '', icon = 'attention', confirmLabel = 'OK', cancelLabel = 'Cancel', altLabel, confirmIcon }) {
   return new Promise((resolve) => {
     const no = field ? null : false;
     const d = h('dialog', { class: `dlg ${tone}`, 'aria-labelledby': 'dlg-t' });
@@ -99,7 +100,7 @@ export function askDialog({ title, message, body, items, itemsLabel, note, field
     h('div', { class: 'dlg-acts' },
       h('button', { type: 'button', class: 'btn', onclick: () => finish(no) }, cancelLabel),
       altLabel ? h('button', { type: 'button', class: 'btn', onclick: () => finish('alt') }, altLabel) : null,
-      h('button', { type: 'submit', class: `btn ${tone === 'danger' ? 'danger-solid' : 'primary'}` }, confirmLabel))));
+      h('button', { type: 'submit', class: `btn ${tone === 'danger' ? 'danger-solid' : 'primary'}` }, confirmIcon ? ico(confirmIcon, '', 14) : null, confirmLabel))));
     d.addEventListener('cancel', (e) => (e.preventDefault(), finish(no)));
     d.addEventListener('mousedown', (e) => e.target === d && finish(no));
     document.body.append(d);

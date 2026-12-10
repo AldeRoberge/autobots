@@ -3,6 +3,7 @@
 import { api } from '../lib/api.js';
 import { toast } from '../lib/dialog.js';
 import { $, h, ico } from '../lib/dom.js';
+import { tr } from '../lib/i18n.js';
 import { forgetDraft } from '../lib/drafts.js';
 import { addTemplate, templates } from '../lib/templates.js';
 import { askSend, askToggle } from '../panels/ask.js';
@@ -28,7 +29,7 @@ export function buildCmd() {
   } catch { /* ignore */ }
   const scope = h('select', { id: 'cmd-scope', 'aria-label': 'Which project is this for?' });
   const scopeWrap = h('label', { class: 'cmd-scope', title: 'Which project this is for. Leave on Auto-detect and name the project in your text.' }, ico('repo'), scope, ico('chev', 'cmd-caret'));
-  const ta = h('textarea', { id: 'goal', rows: 2, 'aria-label': 'Describe what you want' });
+  const ta = h('textarea', { id: 'goal', rows: 2, 'aria-label': 'Describe what you want', placeholder: tr('Describe a change. Example: "Add a Share button to vvd"') }); // the translator skips text boxes, so translate it here
   const btn = h('button', { class: 'btn primary cmd-send', type: 'submit' });
   const label = (t) => btn.replaceChildren(ico('send'), h('span', null, t));
   const qbox = h('div', { class: 'cmd-q', hidden: true });

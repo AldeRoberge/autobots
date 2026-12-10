@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Autobots UX review: old vs new</title>
+<style>
+:root{--bg:#0d1117;--p:#161b22;--b:#30363d;--t:#e6edf3;--m:#8b949e;--g:#238636;--r:#f85149;--bl:#58a6ff;--pu:#a371f7;--am:#d29922}
+*{box-sizing:border-box}body{margin:0;background:#010409;color:var(--t);font:14px/1.45 system-ui,Segoe UI,sans-serif}
+header{padding:24px 32px;border-bottom:1px solid var(--b);position:sticky;top:0;background:#010409ee;z-index:5;display:flex;gap:24px;align-items:center;flex-wrap:wrap}
+header h1{margin:0;font-size:20px}header p{margin:0;color:var(--m)}
+#out{margin-left:auto;display:flex;gap:10px;align-items:center}
+button{background:var(--g);color:#fff;border:0;border-radius:6px;padding:7px 14px;font:inherit;cursor:pointer}
+main{max-width:1400px;margin:0 auto;padding:24px 32px 80px}
+.item{margin:0 0 36px;border:1px solid var(--b);border-radius:10px;overflow:hidden;background:var(--p)}
+.hd{padding:14px 18px;display:flex;gap:14px;align-items:flex-start}
+.hd label{display:flex;gap:10px;align-items:flex-start;cursor:pointer;flex:1}
+.hd input{width:18px;height:18px;margin-top:2px}
+.hd h2{margin:0;font-size:16px}.hd .why{color:var(--m);margin-top:2px}
+.tag{font-size:11px;border:1px solid var(--b);border-radius:20px;padding:1px 8px;color:var(--m);white-space:nowrap}
+.cols{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--b)}
+.col{padding:16px;min-width:0}.col+.col{border-left:1px solid var(--b)}
+.lab{font-size:11px;text-transform:uppercase;letter-spacing:.08em;margin-bottom:10px;font-weight:600}
+.old .lab{color:var(--r)}.new .lab{color:#3fb950}
+.mock{background:var(--bg);border:1px solid var(--b);border-radius:8px;padding:14px;font-size:15px;line-height:1.5}
+.row{border:1px solid var(--b);border-radius:6px;padding:8px 10px;margin-bottom:6px;display:flex;gap:8px;align-items:center;justify-content:space-between}
+.row small,.mock small{color:var(--m);font-size:13.5px}.built{color:#3fb950;border-color:#238636}.rev{color:var(--am);border-color:var(--am)}.menu{border:1px solid var(--b);border-radius:8px;background:#161b22;padding:6px;display:inline-block;min-width:200px;margin-top:6px}.menu div{padding:4px 10px}
+.chip{border:1px solid var(--b);border-radius:20px;padding:1px 10px;font-size:13.5px;color:var(--m);white-space:nowrap}
+.btn{border:1px solid var(--b);border-radius:6px;padding:3px 10px;font-size:14px;background:#21262d;white-space:nowrap}
+.btn.g{background:var(--g);border-color:var(--g)}.btn.r{color:var(--r);border-color:#f8514960}
+.red{color:var(--r)}.grn{color:#3fb950}.am{color:var(--am)}.bl{color:var(--bl)}
+.nav div{padding:3px 8px;display:flex;justify-content:space-between}.nav .on{background:#21262d;border-radius:6px}
+.badge{background:#21262d;border-radius:10px;padding:0 8px;font-size:13.5px}.badge.r{background:#da363340;color:var(--r)}
+.note{color:var(--m);font-size:12px;margin-top:8px}
+.bad{color:var(--r)}
+@media(max-width:900px){.cols{grid-template-columns:1fr}.col+.col{border-left:0;border-top:1px solid var(--b)}}
+</style></head><body>
+<header><div><h1>Autobots: what to make more intuitive</h1>
+<p>Built: 1, 3, 4, 5, 8, 9, 10. Revised for another look: 2, 6, 7. Correction: the Agents page exists at #team (I typed the wrong link), so item 5 is only about unknown links.</p></div>
+<div id="out"><span id="cnt" class="tag">0 picked</span><button onclick="plan()">Copy my picks as a plan</button></div></header>
+<main>
+
+<section class="item" data-t="1. Group the 153 blocked tasks by cause, one fix per group (Overview)">
+<div class="hd"><label><input type="checkbox"><div><h2>1. Overview: group the 153 blocked tasks by cause</h2><div class="why">Today a wall of identical cards, each with 3 buttons. Most share a few causes (bionic or codex not working on this computer). Fixing the cause once should clear many.</div></div></label><span class="tag built">Built</span></div>
+<div class="cols"><div class="col old"><div class="lab">Old</div><div class="mock">
+<div class="red"><b>Requiert votre attention</b></div><br>
+<div class="row"><span>vvd-photo-metadata · Filter images by date range<br><small>5 tentatives · A besoin que vous look at the error…</small></span><span><span class="btn g">Réessayer</span> <span class="btn r">Annuler</span> <span class="btn">Copier</span> <span class="btn r">Bloqué</span></span></div>
+<div class="row"><span>vvd-ai-proxy · Show error details inline…<br><small>5 tentatives · A besoin que vous look at the error…</small></span><span><span class="btn g">Réessayer</span> <span class="btn r">Annuler</span> <span class="btn">Copier</span> <span class="btn r">Bloqué</span></span></div>
+<div class="row"><span>… 151 more rows, same shape</span></div></div></div>
+<div class="col new"><div class="lab">New</div><div class="mock">
+<div class="red"><b>153 tâches ont besoin de vous</b> <small>regroupées par cause</small></div><br>
+<div class="row"><span><b>Bionic ne fonctionne pas sur cet ordinateur</b><br><small>N tâches · vérifier Bionic</small></span><span><span class="btn g">Tester Bionic</span> <span class="btn">Voir les tâches ▾</span></span></div>
+<div class="row"><span><b>Codex a fini sans rien changer</b><br><small>N tâches · peut-être déjà faites</small></span><span><span class="btn g">Reformuler et réessayer</span> <span class="btn">Voir ▾</span></span></div>
+<div class="row"><span><b>Erreur inattendue à la livraison</b><br><small>N tâches</small></span><span><span class="btn g">Tout réessayer</span> <span class="btn">Voir ▾</span></span></div>
+<div class="note">Counts N are placeholders in this mock.</div></div></div></div></section>
+
+<section class="item" data-t="2. A status must not look like an action, one primary action per row">
+<div class="hd"><label><input type="checkbox"><div><h2>2. One primary action per row; state stays out of the button row</h2><div class="why">Today a blocked row shows four buttons, and "Bloqué" among them looks like one. Every row in that list is blocked anyway, so the word adds nothing. Two options, pick A or B.</div></div></label><span class="tag rev">Revised v2</span></div>
+<div class="cols"><div class="col old"><div class="lab">Old</div><div class="mock"><div class="row"><span>Filter images by date range<br><small>5 tentatives · Regardez l'erreur…</small></span><span><span class="btn g">Réessayer</span> <span class="btn r">Annuler</span> <span class="btn">Copier</span> <span class="btn r">Bloqué</span></span></div></div></div><div class="col new"><div class="lab">New</div><div class="mock"><b>A. Inside the "needs you" list (state is already known)</b>
+<div class="row" style="margin-top:8px"><span><span class="red">⊗</span> Filter images by date range<br><small>5 tentatives · Regardez l'erreur dans le journal</small></span><span><span class="btn g">↩ Réessayer</span> <span class="btn">⋯</span></span></div>
+<div class="menu"><div>⊘ Annuler la tâche</div><div>⧉ Copier l'identifiant</div><div>↗ Ouvrir le journal</div></div>
+<br><br><b>B. In lists that mix states (Tasks, All)</b>
+<div class="row" style="margin-top:8px"><span>Filter images by date range <span class="chip red">● Bloquée</span><br><small>5 tentatives</small></span><span><span class="btn g">↩ Réessayer</span> <span class="btn">⋯</span></span></div>
+<div class="note">Status is text with a coloured dot, never inside the button group. Annuler and Copier live in the menu. My pick: A inside "needs you", B elsewhere.</div></div></div></div></section>
+
+<section class="item" data-t="3. One language per screen, fix mixed French/English strings">
+<div class="hd"><label><input type="checkbox"><div><h2>3. Finish the French (and Spanish): no mixed sentences</h2><div class="why">Seen in French mode: "A besoin que vous look at the error", "Ajouter a one-click Share button", "delivered in 24h", "opened il y a 16 h", "Orchestrateur · up", "Language", and the whole Providers page in English.</div></div></label><span class="tag built">Built (FR + ES)</span></div>
+<div class="cols"><div class="col old"><div class="lab">Old</div><div class="mock">
+<div class="red">A besoin que vous look at the error in the task log.</div><br>
+<span class="bl">25</span> <small>delivered in 24h</small> · <span class="bl">0</span> <small>exécution de maintenant</small><br>
+<small>opened il y a 16 h 29 min · Orchestrateur · up · vérifié en just now</small><br>
+<small>20 601 calls · 67% worked · 6.4 s typical reply · $127 money saved</small></div></div>
+<div class="col new"><div class="lab">New</div><div class="mock">
+<div class="red">Regardez l'erreur dans le journal de la tâche.</div><br>
+<span class="bl">25</span> <small>livrées en 24 h</small> · <span class="bl">0</span> <small>en cours d'exécution</small><br>
+<small>ouverte il y a 16 h 29 min · Orchestrateur · en marche · vérifié à l'instant</small><br>
+<small>20 601 appels · 67 % réussis · 6,4 s réponse typique · 127 $ économisés</small>
+<div class="note">Also: tasks titles written by AI stay in their own language, but the app's frame never mixes. A native speaker should check the new French.</div></div></div></div></section>
+
+<section class="item" data-t="4. Same number everywhere; Tasks opens on what needs me">
+<div class="hd"><label><input type="checkbox"><div><h2>4. Numbers that agree; Tasks opens on what needs me</h2><div class="why">Sidebar "Tâches 0" and Overview "153 besoin de vous" disagree. The Tasks page opens on "Ouvert 0" and an empty state, while 153 blocked tasks hide behind another chip.</div></div></label><span class="tag built">Built</span></div>
+<div class="cols"><div class="col old"><div class="lab">Old</div><div class="mock nav"><div class="on"><span>Tâches</span><span class="badge">0</span></div>
+<br><span class="chip">Ouvert 0</span> <span class="chip">En cours 0</span> <span class="chip red">Bloqué 153</span> <span class="chip">Terminé 207</span>
+<div class="row" style="margin-top:10px"><small>Rien d'ouvert pour le moment. Décrivez un changement ci-dessus…</small></div></div></div>
+<div class="col new"><div class="lab">New</div><div class="mock nav"><div class="on"><span>Tâches</span><span class="badge r">153</span></div>
+<br><span class="chip">Ouvert 0</span> <span class="chip">En cours 0</span> <span class="chip red" style="border-color:var(--r)">Bloqué 153</span> <span class="chip">Terminé 207</span>
+<div class="row" style="margin-top:10px"><small>Opens on Bloqué when Ouvert and En cours are both 0, with the grouped view from #1.</small></div></div></div></div></section>
+
+<section class="item" data-t="5. Remove or build the Agents page; unknown URLs say so">
+<div class="hd"><label><input type="checkbox"><div><h2>5. Unknown links show the Overview with no message</h2><div class="why">Correction: Agents works (#team). The real gap: a mistyped link such as #agents or #/projects silently shows the Overview.</div></div></label><span class="tag built">Built</span></div>
+<div class="cols"><div class="col old"><div class="lab">Old</div><div class="mock nav"><div class="on"><span>Vue d'ensemble</span><span class="badge r">153</span></div><div><span>Agents</span><span class="badge">0</span></div><div><small>Click Agents: the Overview shows again, nothing about agents.</small></div></div></div>
+<div class="col new"><div class="lab">New</div><div class="mock nav"><div><span>Vue d'ensemble</span><span class="badge r">153</span></div><div class="on"><span>Agents</span><span class="badge">EQ2950</span></div><div><small>Agents opens its own list (who is running what, per computer), or the item is removed. Unknown link: "Page introuvable" with a link home.</small></div></div></div></div></section>
+
+<section class="item" data-t="6. Projects toolbar: group by intent, one primary action">
+<div class="hd"><label><input type="checkbox"><div><h2>6. Projects toolbar: two clear groups, one primary action</h2><div class="why">Eight actions and two checkboxes with no order. Idea: sort them by what the person is trying to do. Updating everything is the common job; the git steps are for one project at a time.</div></div></label><span class="tag rev">Revised v2</span></div>
+<div class="cols"><div class="col old"><div class="lab">Old</div><div class="mock"><span class="btn">Récupérer</span> <span class="btn">Synchroniser</span> <span class="btn">Pull</span> <span class="btn">Commit</span> <span class="btn">Push</span> <span class="btn">Update to main</span> <span class="btn g">Update all</span> ☑ merge branches ☑ fix conflicts <span class="btn">Colonnes</span></div></div><div class="col new"><div class="lab">New</div><div class="mock"><div class="row"><span class="btn" style="flex:1;color:var(--m)">🔍 Filtrer : nom, branche, sale…</span><span><small>55 projets</small></span></div>
+<div class="row"><span><span class="btn g">⟳ Tout mettre à jour ▾</span></span><span><span class="btn">Git ▾</span> <span class="btn">Colonnes</span></span></div>
+<div class="menu"><div><b>Tout mettre à jour</b></div><div>☑ Fusionner les branches</div><div>☑ Corriger les conflits</div><div><small>Récupère, tire, fusionne vers main</small></div></div>
+<div class="menu" style="margin-left:12px"><div><b>Git</b></div><div>Récupérer</div><div>Pull</div><div>Commit</div><div>Push</div></div>
+<div class="note">When rows are ticked, the bar changes to "3 sélectionnés : Pull · Push · Mettre à jour" so the git steps act on the selection, not on all 55. Dropdowns shown open for the mock.</div></div></div></div></section>
+
+<section class="item" data-t="7. Ideas: lead with what is alive, bigger and clearer">
+<div class="hd"><label><input type="checkbox"><div><h2>7. Ideas: tabs by state, readable rows, a limit banner that tells you when it ends</h2><div class="why">First version was too small. Now the type matches the rest of the app (15 px rows), the state is a tab, and each dead idea says why.</div></div></label><span class="tag rev">Revised v2</span></div>
+<div class="cols"><div class="col old"><div class="lab">Old</div><div class="mock"><div class="row"><span><small>● Daily limit reached (30 scout tasks in 24 hours).</small></span></div><div class="row"><span>vvd-social-fetch · Add pagination</span><span><span class="chip">Choisie</span></span></div><div class="row"><span>vvd-social-fetch · Add request ID</span><span><span class="chip">Abandonné</span></span></div><div class="row"><span>vvd-social-fetch · Make port configurable</span><span><span class="chip">Abandonné</span></span></div></div></div><div class="col new"><div class="lab">New</div><div class="mock" style="font-size:16px"><div class="row" style="border-color:var(--am)"><span class="am">⏸ Limite quotidienne atteinte : 30 tâches en 24 h. Les éclaireurs reprennent à 14 h 12.</span></div>
+<span class="chip" style="color:#fff;background:#21262d;font-size:15px">Actives 12</span> <span class="chip" style="font-size:15px">Choisies 3</span> <span class="chip" style="font-size:15px">Abandonnées 25</span>
+<div class="row" style="margin-top:10px;padding:12px"><span><b>Add pagination to videos endpoint</b><br><small>vvd-social-fetch · score 2,8</small></span><span><span class="chip" style="color:var(--pu)">Choisie</span> <span class="btn">⊘ Veto</span></span></div>
+<div class="row" style="padding:12px"><span><b>Add request ID to all responses</b><br><small>vvd-social-fetch · score 2,7</small></span><span><span class="chip">Nouvelle</span> <span class="btn">⊘ Veto</span></span></div>
+<div class="note" style="font-size:13.5px">"Abandonnées" tab: each row shows the reason (doublon, score bas, veto) and no Veto button.</div></div></div></div></section>
+
+<section class="item" data-t="8. Providers: say where numbers come from, explain the amber 67%">
+<div class="hd"><label><input type="checkbox"><div><h2>8. Providers: numbers that explain themselves</h2><div class="why">"67% worked" is amber with no hint of what is bad or why; "$127 money saved" has no source; the 17/19 sidebar badge is unexplained.</div></div></label><span class="tag built">Built (labels only)</span></div>
+<div class="cols"><div class="col old"><div class="lab">Old</div><div class="mock"><b>67%</b> <small>worked</small> · <b>$127</b> <small>money saved</small> · <small>sidebar: 17/19</small></div></div>
+<div class="col new"><div class="lab">New</div><div class="mock"><b class="am">67 %</b> <small>des appels ont réussi (30 derniers jours). 33 % ont échoué, surtout Bionic.</small><br><b>127 $</b> <small>économisés vs tarif API, calcul : tokens × prix catalogue · mis à jour il y a 2 min</small><br><small>Sidebar: "17 sur 19 fournisseurs actifs" on hover.</small></div></div></div></section>
+
+<section class="item" data-t="9. Task box: placeholder text and a plain project label">
+<div class="hd"><label><input type="checkbox"><div><h2>9. The main input says what to type</h2><div class="why">The big box on Overview is blank. "Détecter le projet automatiquement" is a dropdown that does not look like one, and it is unclear what Envoyer does.</div></div></label><span class="tag built">Built</span></div>
+<div class="cols"><div class="col old"><div class="lab">Old</div><div class="mock"><div style="height:46px"></div><small>📁 Détecter le projet automatiquement ⌄</small> <span class="btn g" style="float:right">Envoyer</span></div></div>
+<div class="col new"><div class="lab">New</div><div class="mock"><div style="height:46px;color:var(--m)">Décrivez un changement. Exemple : « Ajouter un bouton Partager à vvd »</div><small>Projet : <b>choisi automatiquement</b> ⌄ (changer)</small> <span class="btn g" style="float:right">Créer la tâche</span></div></div></div></section>
+
+<section class="item" data-t="10. Confirm bulk actions with the count">
+<div class="hd"><label><input type="checkbox"><div><h2>10. "Tout réessayer" confirms what it will do</h2><div class="why">One green click next to a list of 153 failing tasks. Many of them already failed 5 to 13 times.</div></div></label><span class="tag built">Built</span></div>
+<div class="cols"><div class="col old"><div class="lab">Old</div><div class="mock"><span class="btn g">Tout réessayer</span></div></div>
+<div class="col new"><div class="lab">New</div><div class="mock"><b>Réessayer 153 tâches ?</b><br><small>41 ont déjà échoué 5 fois ou plus. Les réessayer maintenant donnera sans doute le même résultat.</small><br><br><span class="btn g">Réessayer les 112 récentes</span> <span class="btn">Tout réessayer</span> <span class="btn">Annuler</span><div class="note">Numbers are illustrative.</div></div></div></div></section>
+
+</main>
+<script>
+const boxes=[...document.querySelectorAll('.item input')],K='ux-picks';
+const saved=JSON.parse(localStorage.getItem(K)||'[]');
+boxes.forEach((b,i)=>{b.checked=saved.includes(i);b.onchange=upd});
+function upd(){localStorage.setItem(K,JSON.stringify(boxes.flatMap((b,i)=>b.checked?[i]:[])));
+document.getElementById('cnt').textContent=boxes.filter(b=>b.checked).length+' picked'}
+function plan(){const t=boxes.flatMap((b,i)=>b.checked?[b.closest('.item').dataset.t]:[]).join('\n');
+navigator.clipboard.writeText('Build these autobots UX changes:\n'+t).then(()=>alert('Copied. Paste it in the chat.'))}
+upd();
+</script></body></html>
