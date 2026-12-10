@@ -271,7 +271,7 @@ export function autoOrder(h: ChatHost): string[] {
   return [...engines, ...h.providers.filter((p) => p.ready).slice(0, AUTO_PROVIDERS).map((p) => `provider:${p.id}`)];
 }
 
-const ENGINE_MODELS: Record<string, string[]> = { claude: ['sonnet', 'opus', 'haiku'], codex: [] };
+const ENGINE_MODELS: Record<string, string[]> = { claude: ['sonnet', 'opus', 'haiku'], codex: ['gpt-6.2'] };
 
 export function listBackends(h: ChatHost): BackendInfo[] {
   const engines = h.engines.map((e): BackendInfo => ({ id: `engine:${e.name}`, kind: 'engine', name: e.name, ready: e.ready, reason: e.reason ?? null, canEdit: true, models: ENGINE_MODELS[e.name] ?? [] }));
