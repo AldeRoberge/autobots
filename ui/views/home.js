@@ -64,7 +64,8 @@ function attention(blocked) {
   for (const id of PICK.ids) if (!blocked.some((t) => t.id === id)) PICK.ids.delete(id); // retried, cancelled or unblocked since
   if (!blocked.some((t) => t.id === PICK.last)) PICK.last = '';
   const many = blocked.length > 1;
-  const retryAll = many ? h('button', { class: 'btn sm primary', style: 'margin-left:auto', type: 'button', disabled: !!PICK.busy || null, onclick: () => run('retry', blocked) }, ico('undo', '', 14), 'Retry all') : null;
+  const allGone = !!S.repos && blocked.every((t) => !S.repos.some((r) => r.name === t.repo)); // nothing to retry: the projects are gone
+  const retryAll = many ? h('button', { class: `btn sm ${allGone ? 'danger' : 'primary'}`, style: 'margin-left:auto', type: 'button', disabled: !!PICK.busy || null, onclick: () => run(allGone ? 'cancel' : 'retry', blocked) }, ico(allGone ? 'cancelled' : 'undo', '', 14), allGone ? 'Cancel all' : 'Retry all') : null;
   const head = h('h2', { class: 's-blocked' }, ico('blocked'), 'Needs your attention', retryAll);
   if (!many || S.hosted) return [head, h('div', { class: 'box' }, blocked.map((t) => taskRow(t, true, null, true)))]; // the hosted copy refuses every change
   const ids = blocked.map((t) => t.id);

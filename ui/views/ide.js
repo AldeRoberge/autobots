@@ -42,7 +42,7 @@ async function stream(id, text, on) {
 
 export function ideView() {
   const repos = (S.repos || []).map((r) => r.name);
-  if (!repos.length) return h('div', { class: 'box empty' }, 'No projects yet. Add a project folder in Settings, then come back.');
+  if (!repos.length) return h('div', { class: 'box empty' }, h('div', { class: 'empty-t' }, 'No projects yet'), h('a', { class: 'btn sm primary', href: '#onboarding', style: 'margin-top:10px' }, 'Find my projects'));
   if (st.none) st.repo = '';
   else if (!st.repo || !repos.includes(st.repo)) { st.repo = repos[0]; st.chat = null; st.file = ''; }
   const side = h('aside', { class: 'ide-side' });

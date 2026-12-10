@@ -64,7 +64,7 @@ function graphSvg(g, merging) {
 export function branchesView() {
   const repos = S.repos || [];
   if (S.hosted) return h('div', { class: 'box empty' }, 'The branch graph reads git on the computer, so it is only on the dashboard there.');
-  if (!repos.length) return h('div', { class: 'box empty' }, 'No projects found yet.');
+  if (!repos.length) return h('div', { class: 'box empty' }, h('div', { class: 'empty-t' }, 'No projects yet'), h('a', { class: 'btn sm primary', href: '#onboarding', style: 'margin-top:10px' }, 'Find my projects'));
   if (!BR.repo || !repos.some((r) => r.name === BR.repo)) {
     BR.repo = (repos.find((r) => S.tasks.some((t) => t.repo === r.name && t.status === 'running')) || repos[0]).name;
     BR.data = null;

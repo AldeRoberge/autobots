@@ -258,7 +258,8 @@ function buildStatus() {
   if (!everyone.length) {
     statusBox.replaceChildren(h('div', { class: 'box' }, h('div', { class: 'empty' },
       h('div', { class: 'empty-t' }, 'No projects yet'),
-      h('p', { class: 'muted sm', style: 'margin:4px 0 0' }, 'autobots adds every git repo it finds in the folders it scans. Check those folders in ', h('a', { href: '#settings' }, 'Settings'), ', then come back here.'))));
+      h('p', { class: 'muted sm', style: 'margin:4px 0 0' }, 'autobots adds every git repo it finds in the folders it scans.'),
+      h('a', { class: 'btn sm primary', href: '#onboarding', style: 'margin-top:10px' }, 'Find my projects'))));
     return;
   }
   const rows = statusRowsView();
