@@ -1464,6 +1464,7 @@ a.orch:hover, a.orch-h:hover { text-decoration: none; background: var(--subtle);
 .sub-win { display: grid; grid-template-columns: 54px minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: var(--fs-xs); }
 .sub-win-l { color: var(--muted); }
 .sub-win-t { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sub-wins { display: grid; gap: 8px; }
 .sub-bar { position: relative; height: 8px; border-radius: 4px; overflow: visible; }
 .sub-bar i { border-radius: 4px; background: var(--sub-good); }
 .sub-bar i.mid { background: var(--sub-mid); } .sub-bar i.bad { background: var(--sub-bad); }

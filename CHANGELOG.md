@@ -1,6 +1,8 @@
 # Changelog
 
 ## 2026-12-10
+- Subscriptions cards: the weekly and 5-hour usage bars now sit together under the headline, in the same format.
+  fr: Cartes Abonnements : les barres d'utilisation de la semaine et des 5 heures sont maintenant côte à côte sous le titre, avec le même format.
 - Subscriptions page: account emails and chart labels no longer get cut off or overlap, the forecast headline stands out more, and the usage line is easier to follow.
   fr: Page Abonnements : les courriels et les étiquettes des graphiques ne sont plus coupés ni superposés, le titre de prévision ressort davantage et la courbe d'utilisation se suit mieux.
 - GPT 6.2 Astra and Sol (and GPT 6 Astra, 6.1 Sol) are in the model list for Codex chats, with OpenAI list prices for cost estimates.

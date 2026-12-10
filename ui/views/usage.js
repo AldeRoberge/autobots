@@ -233,14 +233,12 @@ function card(s) {
     h('div', { class: 'sub-big' }, h('b', { class: out ? 's-failed' : '' }, lead ? '–' : pct(left)), h('span', null, lead ? lead : LEFT[per] || LEFT.cycle),
       w && w.pacePercent != null ? h('span', { class: `sub-vs ${w.usedPercent - w.pacePercent >= 10 ? 's-failed' : w.usedPercent <= w.pacePercent ? 's-ok' : 'muted'}` },
         Math.abs(w.usedPercent - w.pacePercent) < 1 ? 'on an even pace' : w.usedPercent > w.pacePercent ? `${Math.round(w.usedPercent - w.pacePercent)} pts ahead of an even pace` : `${Math.round(w.pacePercent - w.usedPercent)} pts behind an even pace`) : null),
-    w ? bar(w, capital(per)) : null,
+    w || s.session || s.opus ? h('div', { class: 'sub-wins' }, w ? bar(w, capital(per)) : null, s.session ? bar(s.session, '5-hour') : null, s.opus ? bar(s.opus, 'Opus week') : null) : null,
     weekChart(s),
     h('div', { class: 'sub-facts' },
       stat('Using', w?.ratePerHour == null ? '–' : `${perDay(w.ratePerHour)}/day`, w?.rateBasis === 'recent' ? 'last 24 h, est.' : w?.rateBasis === 'cycle' ? AVERAGE[per] || AVERAGE.cycle : 'not enough readings'),
       runs,
-      stat('Resets', w?.resetsAt ? when(w.resetsAt, 'in') : '–', w?.resetsAt ? at(w.resetsAt) : null)),
-    s.session ? bar(s.session, '5-hour') : null,
-    s.opus ? bar(s.opus, 'Opus week') : null);
+      stat('Resets', w?.resetsAt ? when(w.resetsAt, 'in') : '–', w?.resetsAt ? at(w.resetsAt) : null)));
 }
 
 // ───────── usage emails ─────────
