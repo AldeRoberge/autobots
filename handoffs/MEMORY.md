@@ -5,3 +5,4 @@ Add one line only for something new: `YYYY-MM-DD <agent>: what went wrong, what 
 A lesson seen three times moves into the "This project" section of AGENTS.md (or into a script that prevents it) and leaves this file.
 
 ## General
+2026-12-09 claude: the main checkout had 9 unstaged files from another session; work in a `git worktree` from `origin/main` instead of touching them.

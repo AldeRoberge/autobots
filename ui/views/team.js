@@ -68,7 +68,7 @@ function reportRow(x, c) {
   return h('div', { class: `report${local ? ' click' : ''}`, onclick: local ? () => openTask(x.id) : null },
     h('span', { class: cls }, ico(icon, '', 14)),
     h('div', { class: 'grow' },
-      h('div', { class: 'title sm' }, repoTag(x.repo), ' ', x.title),
+      h('div', { class: 'title sm' }, repoTag(x.repo), ' ', h('span', { 'data-notr': '' }, x.title)),
       h('div', { class: 'meta' }, h('span', { class: cls }, how), ' · ', when(x.at), x.branch && x.status !== 'merged' ? [' · ', branchChip(x.branch)] : null, x.prUrl ? [' · ', h('a', { href: x.prUrl, target: '_blank', rel: 'noreferrer', onclick: (e) => e.stopPropagation() }, 'pull request')] : null),
       x.status === 'blocked' && askWhy(x) ? h('div', { class: 'meta row-note' }, askWhy(x)) : null));
 }
@@ -125,7 +125,7 @@ function youCard() {
   return h('div', { class: 'you' },
     h('span', { class: 'av you-av', 'aria-hidden': 'true' }, ico('you', '', 18)),
     h('div', { class: 'grow' },
-      h('div', { class: 'you-t' }, ag.length ? `${plural(ag.length, 'agent')} working` : 'All quiet', ' ', h('span', { class: 'muted' }, `in ${plural(projects.size, 'project')} on ${online.length}/${plural(comps.length, 'computer')}`)),
+      h('div', { class: 'you-t' }, ag.length ? `${plural(ag.length, 'agent')} working` : 'All quiet', ' ', h('span', { class: 'muted' }, `in ${projects.size.toLocaleString()} project${projects.size === 1 ? '' : 's'} on ${online.length}/${comps.length.toLocaleString()} computer${comps.length === 1 ? "" : "s"}`)),
       h('div', { class: 'you-k' },
         h('button', { type: 'button', class: `kchip${need ? ' attn' : ''}`, onclick: () => showTasks('blocked') }, h('b', null, need), ' need you'),
         h('button', { type: 'button', class: 'kchip', onclick: () => showTasks('done') }, h('b', null, done), ' delivered today'))));

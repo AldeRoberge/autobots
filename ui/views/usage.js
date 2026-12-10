@@ -208,7 +208,7 @@ function card(s) {
   const head = h('div', { class: 'sub-card-h' },
     h('span', { class: `sub-av p-${p}`, 'aria-hidden': 'true', title: NAME[p] }, ACCOUNT_ICONS[p] || (s.email[0] || '?').toUpperCase()),
     h('div', { class: 'sub-who' }, h('b', { title: s.email }, s.email),
-      h('span', { class: 'muted sm' }, [s.plan ? `${NAME[p]} ${s.plan}` : NAME[p], s.source && SOURCE[s.source] ? ` · ${SOURCE[s.source]}` : '', s.expected ? '' : ' · not in your list'].join(''))),
+      h('span', { class: 'muted sm' }, s.plan ? `${NAME[p]} ${s.plan}` : NAME[p], s.source && SOURCE[s.source] ? [' · ', SOURCE[s.source]] : null, s.expected ? null : ' · not in your list')),
     s.state === 'live' ? h('span', { class: 'dot ok', title: s.fetchedAt ? `Read ${new Date(s.fetchedAt).toLocaleTimeString()}` : '' }) : h('span', { class: `dot ${s.state === 'error' ? 'error' : s.state === 'needs-signin' ? 'unchecked' : 'no-key'}` }));
 
   if (s.state === 'not-linked') {

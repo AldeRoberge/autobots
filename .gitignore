@@ -20,3 +20,4 @@ docker-data/
 
 # tokenade — legacy per-project embedding model cache (now global)
 .fastembed_cache/
+tmp/

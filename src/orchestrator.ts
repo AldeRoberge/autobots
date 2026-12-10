@@ -122,7 +122,8 @@ export function parseGrep(output: string): CodeNote[] {
 
 /** Notes in the files git tracks on the repo's default branch (the user's working tree is never read). */
 export async function findCodeNotes(path: string, ref: string): Promise<CodeNote[]> {
-  const r = await gitRaw(path, ['grep', '-n', '-I', '-E', '(TODO|FIXME|HACK|XXX)\\b', ref, '--']);
+  // `\b` is a GNU regex extension; macOS's git regex treats it differently, so match the word end portably.
+  const r = await gitRaw(path, ['grep', '-n', '-I', '-E', '(TODO|FIXME|HACK|XXX)([^A-Za-z0-9_]|$)', ref, '--']);
   if (r.code !== 0) return [];
   // `git grep <ref>` prefixes every line with "<ref>:".
   return parseGrep(r.stdout.split('\n').map((l) => (l.startsWith(ref + ':') ? l.slice(ref.length + 1) : l)).join('\n'));

@@ -398,7 +398,7 @@ function engineRow(e) {
       repos.length ? h('div', { class: 'meta' }, 'Preferred by: ', repos.join(', ')) : null,
       runs.length ? h('div', { style: 'margin-top:6px' }, runs.slice(0, 6).map(({ t, a }) => h('div', { class: 'row click', style: 'padding:4px 0;border:0', onclick: () => openTask(t.id) },
         h('span', { class: a.outcome === 'delivered' ? 's-delivered' : a.outcome ? 's-blocked' : 's-running' }, ico(a.outcome === 'delivered' ? 'delivered' : a.outcome ? 'blocked' : 'running', a.outcome ? '' : 'spin', 14)),
-        h('div', { class: 'grow' }, repoTag(t.repo), ' ', t.title, h('div', { class: 'meta' }, `attempt ${a.n} · ${a.outcome || 'running'}`, a.reason ? ' · ' + a.reason : '')),
+        h('div', { class: 'grow' }, repoTag(t.repo), ' ', h('span', { 'data-notr': '' }, t.title), h('div', { class: 'meta' }, `attempt ${a.n} · ${a.outcome || 'running'}`, a.reason ? [' · ', a.reason] : '')),
         h('span', { class: 'muted sm' }, when(a.startedAt))))) : h('div', { class: 'meta' }, 'Not used yet.'),
     ));
   d.addEventListener('toggle', () => (d.open ? openKeys.add(key) : openKeys.delete(key)));

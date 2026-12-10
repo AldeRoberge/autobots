@@ -320,6 +320,10 @@ export function providersOverview() {
   const toggle = h('div', { class: 'ch-tabs', role: 'tablist', 'aria-label': 'Share of' }, Object.entries(POV_METRICS).map(([k, [lab]]) => h('button', { type: 'button', class: 'chip', role: 'tab', 'aria-selected': String(POV.metric === k), onclick: () => { POV.metric = k; render(true); } }, lab)));
   povWire();
   if (POV_FOCUS.pin && !m.series.some((s) => s.id === POV_FOCUS.pin)) POV_FOCUS.pin = null;
+  // Say who the failures are, so an amber 67% is not a mystery.
+  const lost = real.map((x) => ({ id: x.id, bad: x.calls - x.ok })).filter((x) => x.bad > 0).sort((x, y) => y.bad - x.bad);
+  const allBad = lost.reduce((n, x) => n + x.bad, 0);
+  const failedLine = t.rate != null && t.rate < 0.9 && lost.length ? h('p', { class: 'muted pov-why' }, `${pctOf(1 - t.rate)} of calls failed, mostly ${m.nameOf(lost[0].id)} (${lost[0].bad.toLocaleString()} of ${allBad.toLocaleString()} failures).`) : null;
   const root = h('div', { class: 'pov-root' }, head,
     h('div', { class: 'pov-kpis' },
       kpi('calls', t.calls.toLocaleString()),
@@ -328,6 +332,7 @@ export function providersOverview() {
       kpi('tokens', compact(t.tokens)),
       Object.assign(kpi('money saved', usd(t.saved), 's-delivered'), { title: "What these tokens would have cost on OpenAI instead. Each provider's model is priced as the closest of gpt-5-nano, gpt-5-mini or gpt-5 (list prices, last 30 days)." }),
       kpi('providers used', String(real.length))),
+    failedLine,
     h('div', { class: 'pov-grid' },
       h('div', { class: 'pov-card' }, h('h3', null, 'Reliability over time', h('span', { class: 'muted' }, `calls that worked, trailing ${povTrail(m)}`)), povLegend(m.series.filter((s) => s.id !== '_other')), povLine(m)),
       h('div', { class: 'pov-card' }, h('h3', null, `Calls per ${stepName(m.stepMs)}`, h('span', { class: 'muted' }, 'stacked by provider')), povLegend(m.series), povBars(m)),
