@@ -1612,3 +1612,19 @@ a.orch:hover, a.orch-h:hover { text-decoration: none; background: var(--subtle);
 .blk-group > summary { cursor: pointer; list-style: none; border-top: 1px solid var(--border-m); }
 .blk-group > summary::-webkit-details-marker { display: none; }
 .blk-group[open] > summary .chev { transform: rotate(90deg); }
+/* Drop-down menu on a button (lib/popmenu.js). */
+.popmenu { position: fixed; z-index: 60; min-width: 220px; max-width: calc(100vw - 16px); padding: 4px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-md); box-shadow: var(--shadow); }
+.popmenu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; background: none; border: 0; border-radius: var(--r-sm, 6px); color: var(--fg); font: inherit; font-size: var(--fs-md); text-align: left; cursor: pointer; }
+.popmenu button:hover:not(:disabled), .popmenu button:focus-visible { background: var(--btn-h); outline: none; }
+.popmenu button:disabled { opacity: .5; cursor: default; }
+.popmenu button.danger { color: var(--danger); }
+.popmenu hr { border: 0; border-top: 1px solid var(--border-m); margin: 4px 0; }
+.pm-ico { width: 14px; flex: none; display: inline-flex; }
+.popcaret { transform: rotate(90deg); }
+/* Ideas: state tabs, a limit banner that stands out, and readable rows. */
+.ideas-view .ideas-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.ideas-view .scouts .box-h.scout-limit { color: var(--attn); background: var(--attn-bg); }
+.ideas-view details.box > summary .grow { font-size: var(--fs-lg); }
+.ideas-view details.box > summary .st, .ideas-view details.box > summary .score { font-size: var(--fs-sm); }
+.ideas-view .idea-meta { font-size: var(--fs-sm); }
+.ptools .grow { white-space: nowrap; }

@@ -1534,5 +1534,17 @@ export default {
  "{0} is at its limit": "{0} alcanzó su límite",
  "no answer in {0}": "sin respuesta en {0}",
  "connection refused at {0}": "conexión rechazada en {0}",
- "no provider": "ningún proveedor"
+ "no provider": "ningún proveedor",
+ "Nothing in this state.": "Nada en este estado.",
+ "Scouts resume": "Los exploradores se reanudan",
+ "Merge other branches into main": "Fusionar las otras ramas en main",
+ "Fix conflicts with a task": "Resolver conflictos con una tarea",
+ "Options for Update all": "Opciones de actualizar todo",
+ "Act on the ticked projects": "Actuar sobre los proyectos marcados",
+ "Fetch, sync, pull, commit or push: tick projects first.": "Obtener, sincronizar, traer, confirmar o subir: marca proyectos primero.",
+ "Cancel the task": "Cancelar la tarea",
+ "Copy the ID": "Copiar el ID",
+ "Open the log": "Abrir el registro",
+ "Fetch ({0})": "Obtener ({0})",
+ "Sync ({0})": "Sincronizar ({0})"
 };

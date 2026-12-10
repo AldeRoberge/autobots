@@ -1531,5 +1531,17 @@ export default {
  "{0} is at its limit": "{0} a atteint sa limite",
  "no answer in {0}": "aucune réponse en {0}",
  "connection refused at {0}": "connexion refusée à {0}",
- "no provider": "aucun fournisseur"
+ "no provider": "aucun fournisseur",
+ "Nothing in this state.": "Rien dans cet état.",
+ "Scouts resume": "Les éclaireurs reprennent",
+ "Merge other branches into main": "Fusionner les autres branches dans main",
+ "Fix conflicts with a task": "Corriger les conflits avec une tâche",
+ "Options for Update all": "Options de la mise à jour complète",
+ "Act on the ticked projects": "Agir sur les projets cochés",
+ "Fetch, sync, pull, commit or push: tick projects first.": "Récupérer, synchroniser, tirer, valider ou pousser : cochez d’abord des projets.",
+ "Cancel the task": "Annuler la tâche",
+ "Copy the ID": "Copier l’identifiant",
+ "Open the log": "Ouvrir le journal",
+ "Fetch ({0})": "Récupérer ({0})",
+ "Sync ({0})": "Synchroniser ({0})"
 };
