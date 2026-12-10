@@ -1,6 +1,8 @@
 # Changelog
 
 ## 2026-12-10
+- Subscriptions page: account emails and chart labels no longer get cut off or overlap, the forecast headline stands out more, and the usage line is easier to follow.
+  fr: Page Abonnements : les courriels et les étiquettes des graphiques ne sont plus coupés ni superposés, le titre de prévision ressort davantage et la courbe d'utilisation se suit mieux.
 - GPT 6.2 Astra and Sol (and GPT 6 Astra, 6.1 Sol) are in the model list for Codex chats, with OpenAI list prices for cost estimates.
   fr: GPT 6.2 Astra et Sol (ainsi que GPT 6 Astra et 6.1 Sol) figurent dans la liste des modèles des conversations Codex, avec les tarifs publics d'OpenAI pour les estimations de coût.
 - A task whose project is gone shows Cancel as its main action (and Cancel all in Needs your attention); empty Projects, Branches and IDE pages offer a Find my projects button.
