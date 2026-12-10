@@ -11,6 +11,9 @@ type Price = [number, number];
 /** Prefix of a model name -> price. The longest matching prefix wins. */
 export const DEFAULT_PRICES: Record<string, Record<string, Price>> = {
   openai: {
+    // Standard text rates from developers.openai.com/api/docs/pricing. The -law and -healthcare variants share their base model's prefix and price.
+    'gpt-6.2-astra': [8, 40], 'gpt-6.2-sol': [2, 10], 'gpt-6.1-sol': [2, 10], 'gpt-6-astra': [10, 50],
+    'gpt-6-cyber': [20, 100], 'gpt-6-rosalind': [10, 50], 'chat-latest': [5, 30],
     'gpt-5-nano': [0.05, 0.4], 'gpt-5-mini': [0.25, 2], 'gpt-5': [1.25, 10],
     'gpt-4.1-nano': [0.1, 0.4], 'gpt-4.1-mini': [0.4, 1.6], 'gpt-4.1': [2, 8],
     'gpt-4o-mini': [0.15, 0.6], 'gpt-4o': [2.5, 10],

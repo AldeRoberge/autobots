@@ -20,6 +20,8 @@ describe('pricing', () => {
   it('prices a known model by its longest prefix and makes unknown models free', () => {
     assert.deepEqual(priceFor('openai', 'gpt-4o-mini-2024-07-18'), [0.15, 0.6]);
     assert.equal(costUsd('openai', 'gpt-4o', 1_000_000, 1_000_000), 12.5);
+    assert.deepEqual(priceFor('openai', 'gpt-6.2-astra-healthcare'), [8, 40]);
+    assert.deepEqual(priceFor('openai', 'gpt-6-astra-law'), [10, 50]);
     assert.equal(costUsd('openai', 'mystery-model', 1000, 1000), 0);
     assert.equal(costUsd('local', 'anything', 1000, 1000), 0);
   });
