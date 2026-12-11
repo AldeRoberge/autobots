@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-11
+- Local models no longer pile up on your computer: Ollama, LM Studio and Bionic calls now share one queue (one at a time, with a short rest between calls), wait while the CPU or memory is nearly full, and go to a free hosted provider when the queue is long. Paid providers are never used for this. Tune it with `localModels` in the config; the Requests page shows the queue.
+  fr: Les modèles locaux n'accaparent plus votre ordinateur : les appels à Ollama, LM Studio et Bionic partagent une seule file (un à la fois, avec une courte pause), attendent quand le processeur ou la mémoire est presque plein, et passent à un fournisseur gratuit en ligne quand la file s'allonge. Les fournisseurs payants ne servent jamais à cela. Réglage : `localModels` dans la configuration ; la page Requêtes montre la file.
+
 ## 2026-12-10
 - Settings has an About section (version, commit, build time, start time), and there are now Status and Changelog pages at `/status/` and `/changelog/`. The API is described in `docs/openapi.json` (also at `/api/openapi.json`), pages carry OpenGraph tags, and `launch.bat` starts the dashboard.
   fr: Les Réglages ont une section À propos (version, commit, heure de compilation, heure de démarrage), et les pages État et Journal des changements existent à `/status/` et `/changelog/`. L'API est décrite dans `docs/openapi.json` (aussi à `/api/openapi.json`), les pages portent des balises OpenGraph et `launch.bat` démarre le tableau de bord.

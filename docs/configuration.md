@@ -63,7 +63,18 @@ Each engine run uses a full copy of the project and its dependencies. On a lapto
 | `engines.order` | `["claude", "codex", "antigravity", "lmlink", "bionic", "api"]` | Engines in the order they are tried. The first one that is installed, not paused and has what it needs runs the task. |
 | `engines.custom` | `{}` | Your own engines: `{ "name": { "command": "...", "args": [...] } }`. They are added to the end of the order by themselves. |
 | `disabledProviders` | `[]` | Provider ids to never call, e.g. `["openrouter"]`. |
+| `localModels` | see below | How hard models running on this computer (Ollama, LM Studio, Bionic...) may push it. They share one queue. |
 | `mcpServers` | `{}` | Extra MCP servers handed to the Claude Code and Codex engines: `{ "name": { "command", "args", "env"? } }`. Names may use letters, digits, `_` and `-`. |
+
+`localModels` keys (all optional):
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `concurrency` | `1` | Local calls running at once, across all local providers together (1 to 8). |
+| `gapSeconds`, `busyGapSeconds` | `1`, `5` | Rest after a local call before the next one, when the computer is fine and when it is getting busy. |
+| `cpuPercent`, `memoryPercent` | `85`, `90` | No new local call starts above these. Calls wait (at most `maxWaitMinutes`) until the computer calms down. |
+| `maxWaitMinutes` | `5` | Longest a call waits for a calmer computer before it goes ahead anyway. |
+| `spill` | `true` | A call that would wait for the local queue goes to a free hosted provider instead. Paid providers are never used for this, and a call with an image or one pinned to a provider stays local. `false` keeps everything local and queued. |
 
 ```json
 {

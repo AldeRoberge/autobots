@@ -18,3 +18,4 @@ Delete a line when it is done. Ideas outside a task's scope go here too, with th
 2026-12-09 claude: item 12 (launch): `run.bat` and `setup.bat` exist, but the `-ExecutionPolicy Bypass` call and the pause-on-error guard were not checked. Read both and confirm.
 2026-12-09 claude: table rules (design skill section 12): `ui/views/projects/table.js` not checked for icons, sort, search and editable columns. Check with `grep -n "sort\|search\|hide" ui/views/projects/table.js`.
 
+2026-12-11 claude: disk load is not read by the local gate (memory is the proxy). Add a Windows disk-queue reading (typeperf) to src/machine.ts and feed it to loadOf in src/providers/localgate.ts.

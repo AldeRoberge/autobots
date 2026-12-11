@@ -3,6 +3,7 @@ import { hostname } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Deliver, DeployConfig } from './types.ts';
+import { DEFAULT_LOCAL, readLocalLimits, type LocalLimits } from './providers/localgate.ts';
 import { expandHome } from './util.ts';
 
 export interface CustomEngine {
@@ -69,6 +70,8 @@ export interface Config {
   repos: Record<string, RepoConfig>;
   /** Local code search for every engine: an index of all repos, served to CLI engines as an MCP server. */
   codeIndex: boolean;
+  /** How hard local models may push this computer: one queue for all of them (see src/providers/localgate.ts). */
+  localModels: LocalLimits;
   /** Every 30 minutes, cancel vague, duplicate and stale auto-found tasks and suggest tasks from TODO/FIXME notes. */
   orchestrator: boolean;
   /**
@@ -101,7 +104,9 @@ export const SCOUT_MAX_PER_DAY_CEILING = 500;
 
 export const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-type Partialish = Partial<Omit<Config, 'engines'>> & {
+type Partialish = Partial<Omit<Config, 'engines' | 'localModels'>> & {
+  /** Seconds and minutes in the file; read by readLocalLimits. */
+  localModels?: unknown;
   engineTimeoutMinutes?: number;
   verifyTimeoutMinutes?: number;
   pollSeconds?: number;
@@ -146,6 +151,7 @@ export function defaults(home: string): Config {
     engines: { order: ['claude', 'codex', 'antigravity', 'bionic', 'api'], custom: {} },
     repos: {},
     codeIndex: true,
+    localModels: DEFAULT_LOCAL,
     orchestrator: true,
     outsideFixes: true,
     mcpServers: {},
@@ -228,6 +234,7 @@ export function loadConfig(home = process.env.AUTOBOTS_HOME ?? join(PROJECT_ROOT
     },
     repos: m.repos ?? {},
     codeIndex: m.codeIndex ?? base.codeIndex,
+    localModels: readLocalLimits(m.localModels),
     orchestrator: typeof m.orchestrator === 'boolean' ? m.orchestrator : base.orchestrator,
     outsideFixes: typeof m.outsideFixes === 'boolean' ? m.outsideFixes : base.outsideFixes,
     publish: {

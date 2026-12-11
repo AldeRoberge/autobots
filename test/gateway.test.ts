@@ -280,31 +280,33 @@ describe('provider lanes', () => {
     const ac = new AbortController();
     const calls = [1, 2, 3].map(() => registry.chat(msg, [], ac.signal));
     await Promise.all(calls);
-    // "one" is a local-looking address, so its limit starts at 1. The first success lifts it to 2, so at most two overlap.
-    assert.ok(maxInFlight <= 2, `saw ${maxInFlight} at once`);
+    // "one" is a local address, so it takes one call at a time however many are asked for.
+    assert.equal(maxInFlight, 1, `saw ${maxInFlight} at once`);
     const lane = registry.lanesView().find((l) => l.id === 'one')!;
     assert.equal(lane.inFlight, 0);
     assert.equal(lane.waiting, 0);
   });
 
-  it('spreads calls across providers when the first one is busy', async () => {
+  it('shares one queue between every local provider', async () => {
     const registry = new Registry(home, [...builtin.map((b) => b.id)]);
     await registry.load();
     for (const k of Object.keys(hits)) delete hits[k];
     const ac = new AbortController();
+    maxInFlight = 0;
     await Promise.all([registry.chat(msg, [], ac.signal), registry.chat(msg, [], ac.signal)]);
-    assert.equal(hits.one, 1);
-    assert.equal(hits.two, 1);
+    // "one" and "two" are both on this computer: never loaded together, so they never overlap.
+    assert.equal(maxInFlight, 1);
+    assert.equal((hits.one ?? 0) + (hits.two ?? 0), 2);
   });
 
-  it('grows a provider limit after enough successes', async () => {
+  it('keeps a local provider at one slot however many calls succeed', async () => {
     const registry = new Registry(home, [...builtin.map((b) => b.id), 'two']);
     await registry.load();
     const ac = new AbortController();
     assert.equal(registry.lanesView().find((l) => l.id === 'one'), undefined);
     await registry.chat(msg, [], ac.signal);
-    // One success at a limit of 1 lifts it to 2.
-    assert.equal(registry.lanesView().find((l) => l.id === 'one')!.limit, 2);
+    await registry.chat(msg, [], ac.signal);
+    assert.equal(registry.lanesView().find((l) => l.id === 'one')!.limit, 1);
   });
 });
 

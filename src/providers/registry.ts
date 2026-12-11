@@ -7,7 +7,9 @@ import { builtin } from './builtin.ts';
 import { chat, listModels, ping, type QuotaWindow } from './client.ts';
 import type { ProviderStat } from '../types.ts';
 import { estimateCallTokens, type QuotaHint } from '../usage.ts';
-import { priceFor, readOverrides } from '../pricing.ts';
+import { DEFAULT_PRICES, priceFor, readOverrides } from '../pricing.ts';
+import { DEFAULT_LOCAL, LocalGate, isLocalUrl, type GateView, type LocalLimits } from './localgate.ts';
+import type { MachineStats } from '../machine.ts';
 import { ProviderError, type ChatMessage, type ErrorKind, type ProviderPlugin, type Resolved } from './types.ts';
 
 /** What a caller learns about each attempt of one chat call, as it happens: a start, then an end. */
@@ -91,6 +93,9 @@ const valid = (p: unknown): p is ProviderPlugin => {
   const x = p as ProviderPlugin;
   return !!x && typeof x.id === 'string' && /^[a-z0-9_-]+$/.test(x.id) && typeof x.name === 'string' && typeof x.baseUrl === 'string' && typeof x.model === 'string' && Array.isArray(x.vars);
 };
+
+/** Whether a call carries an image (a list of content parts with an image in it). */
+const hasImages = (messages: ChatMessage[]): boolean => messages.some((m) => Array.isArray(m.content) && (m.content as { type?: string }[]).some((c) => c?.type === 'image_url' || c?.type === 'image'));
 
 /** Plugin registry: loads built-ins and `<home>/plugins/*`, resolves credentials, tracks health, fails over. */
 export class Registry {
@@ -340,14 +345,28 @@ export class Registry {
   /**
    * Concurrency lanes. Each provider takes at most `limit` calls at once. The limit grows by one after every `limit`
    * successful calls (up to `max`) and halves when the provider pushes back (rate limit, quota, server error, timeout).
-   * A local server starts at one slot, so two calls never load the same model together.
+   * A local server stays at one slot, and every local server shares one queue (`local`), so models are not loaded together.
    */
+  /** The queue for every model server on this computer, and how hard it may push the machine. */
+  readonly local = new LocalGate({ ...DEFAULT_LOCAL, gapMs: 0, busyGapMs: 0 }); // no rest until the Runner applies the config
+  /** Sets the local limits and where to read this computer's load from (wired at boot). */
+  configureLocal(limits: LocalLimits, read?: () => Pick<MachineStats, 'cpu' | 'memory'> | null) {
+    this.local.configure(limits, read);
+  }
+  localView(): GateView {
+    return this.local.view();
+  }
+  /** A provider a waiting local call may go to: hosted, free (never paid, never one with a price), and no images in the call. */
+  private canSpillTo(q: Resolved, messages: ChatMessage[]): boolean {
+    if (isLocalUrl(q.baseUrl) || q.id in DEFAULT_PRICES || this.unitCost(q) > 0) return false;
+    return !hasImages(messages);
+  }
   private lanes = new Map<string, Lane>();
   private lane(p: Resolved): Lane {
     let l = this.lanes.get(p.id);
     if (!l) {
-      const local = /(localhost|127.0.0.1|[::1])/.test(p.baseUrl);
-      l = { inFlight: 0, limit: local ? 1 : 2, max: local ? 2 : 16, ok: 0, waiters: [] };
+      const local = isLocalUrl(p.baseUrl);
+      l = { inFlight: 0, limit: local ? 1 : 2, max: local ? 1 : 16, ok: 0, waiters: [] };
       this.lanes.set(p.id, l);
     }
     return l;
@@ -432,6 +451,8 @@ export class Registry {
       // Spread the work: the least busy provider first; the priority order only breaks ties.
       // Free providers first, then the cheapest paid one. Among equals: the least busy, then the priority order.
       order = [...order].sort((a, b) => this.unitCost(a) - this.unitCost(b) || this.busyness(a) - this.busyness(b) || a.priority - b.priority);
+      // Images need the local vision model, and with spilling off the user wants everything local: local servers go first and wait their turn.
+      if (hasImages(messages) || !this.local.limits.spill) order = [...order.filter((p) => isLocalUrl(p.baseUrl)), ...order.filter((p) => !isLocalUrl(p.baseUrl))];
     }
     // Shown live on the Activity page, nested under whatever asked (a scout, a task, a goal).
     const first = order[0];
@@ -460,10 +481,33 @@ export class Registry {
     // A provider that said "too big" is not broken, and the providers tried after it may fail for unrelated reasons (no credit, rate limit).
     // Report the size problem, so the caller shrinks the conversation instead of treating the whole list as down.
     let tooBig: ProviderError | undefined;
-    for (const p of order) {
+    // Local servers share one queue. A call that would wait for it goes to a free hosted provider instead when one is
+    // next in line (never a paid one, never with images); a skipped local server is tried again last if they all fail.
+    const queue = [...order];
+    const forced = new Set<string>();
+    for (let i = 0; i < queue.length; i++) {
+      const p = queue[i]!;
+      const local = isLocalUrl(p.baseUrl);
+      if (local && !forced.has(p.id) && this.local.limits.spill && this.local.wouldWait() && queue.slice(i + 1).some((q) => this.canSpillTo(q, messages))) {
+        onNote(`${p.id}: this computer's local models are busy; trying a free hosted provider`);
+        forced.add(p.id);
+        queue.push(p);
+        continue;
+      }
       const t0 = Date.now();
       step(`waiting for ${p.name} (${model ?? p.model})`);
-      const release = await this.acquire(p);
+      const releaseGate = local ? await this.local.acquire(p.id, signal, (why) => onNote(`${p.id}: waiting, ${why}`)) : undefined;
+      let releaseLane: () => void;
+      try {
+        releaseLane = await this.acquire(p);
+      } catch (e) {
+        releaseGate?.();
+        throw e;
+      }
+      const release = () => {
+        releaseLane();
+        releaseGate?.();
+      };
       hooks?.onAttempt?.({ type: 'start', provider: p.id, model: model ?? p.model });
       this.record(p.id, (h) => h.calls++);
       try {

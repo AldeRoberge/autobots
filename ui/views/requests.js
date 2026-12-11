@@ -19,6 +19,8 @@ const REQ = {
   totals: null,
   /** @type {any[]} */
   lanes: [],
+  /** The shared queue of local models: { limit, inFlight, waiting, load }. @type {any} */
+  local: null,
   /** @type {EventSource | null} */
   es: null,
   /** @type {Set<string>} */
@@ -49,6 +51,7 @@ function refetch() {
       const body = await (await fetch('api/requests', { cache: 'no-store' })).json();
       REQ.totals = body.totals;
       REQ.lanes = body.lanes ?? REQ.lanes;
+      REQ.local = body.local ?? REQ.local;
       schedule();
     } catch {
       /* the stream reconnects on its own; the next event refetches */
@@ -67,6 +70,7 @@ export function ensureRequestFeed() {
     REQ.recent = d.recent;
     REQ.totals = d.totals;
     REQ.lanes = d.lanes ?? [];
+    REQ.local = d.local ?? null;
     schedule();
   });
   es.addEventListener('start', (/** @type {MessageEvent} */ e) => {
@@ -147,8 +151,14 @@ function row(/** @type {any} */ x) {
 
 /** Each provider's slots: how many calls run, how many wait, and the limit the provider has earned so far. */
 function lanesBox() {
-  if (!REQ.lanes.length) return null;
-  return h('div', { class: 'box req-lanes' }, REQ.lanes.map((/** @type {any} */ l) => h('div', { class: 'row' },
+  if (!REQ.lanes.length && !REQ.local) return null;
+  const q = REQ.local;
+  // One short piece per phrase, so each can be translated on its own.
+  const bits = q ? [`${q.inFlight} running`, ...(q.waiting ? [`${q.waiting} waiting`] : []), ...(q.load.level === 'overloaded' ? ['Waiting for a calmer computer'] : q.load.level === 'busy' ? ['Easing off the load'] : []), ...(q.load.reason ? q.load.reason.split(', ') : [])] : [];
+  return h('div', { class: 'box req-lanes' }, q ? h('div', { class: 'row' },
+    h('b', null, 'On this computer'),
+    h('span', { class: 'grow muted sm' }, bits.flatMap((b, i) => [i ? ' · ' : '', h('span', null, b)])),
+    h('span', { class: 'muted sm' }, `${q.limit} at a time`)) : null, REQ.lanes.map((/** @type {any} */ l) => h('div', { class: 'row' },
     h('b', null, l.id),
     h('span', { class: 'grow muted sm' }, `${l.inFlight} running${l.waiting ? `, ${l.waiting} waiting` : ''}`),
     h('span', { class: 'req-bar', title: `limit ${l.limit} of ${l.max}` }, h('i', { style: `width:${Math.min(100, (l.inFlight / Math.max(1, l.limit)) * 100)}%` })),

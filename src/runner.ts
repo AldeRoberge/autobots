@@ -142,6 +142,7 @@ export class Runner {
     registry.ops = this.ops;
     this.engines = buildEngines(cfg, registry, () => this.index, () => this.repos);
     this.machine = new Machine(cfg.home);
+    registry.configureLocal(cfg.localModels, () => this.machine.get(3000));
     const self = this;
     this.host = {
       cfg,
