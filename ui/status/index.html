@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Status · Autobots</title>
+  <meta name="description" content="Live status of this autobots server: version, build, uptime and health.">
+  <meta name="color-scheme" content="dark light">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../app.css">
+  <style>
+    .page { max-width: 640px; margin: 0 auto; padding: 32px 20px 56px; }
+    .page h1 { margin: 0 0 18px; font-size: var(--fs-2xl); font-weight: 600; display: flex; align-items: center; gap: 10px; }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 20px; margin: 0; padding: 16px; border: 1px solid var(--border); border-radius: var(--r-xl); background: var(--subtle); }
+    dt { color: var(--muted); }
+    dd { margin: 0; overflow-wrap: anywhere; }
+    .page nav { display: flex; gap: 14px; margin-top: 18px; }
+    #err { color: var(--danger, #f85149); }
+  </style>
+</head>
+<body>
+  <main class="page" id="main">
+    <h1><span class="dot" id="dot"></span>Status</h1>
+    <dl id="out"><dt>Loading</dt><dd></dd></dl>
+    <p id="err" role="alert" hidden></p>
+    <nav><a href="../">Dashboard</a><a href="../changelog/">Changelog</a><a href="../api/openapi.json">API (OpenAPI)</a></nav>
+  </main>
+  <script type="module">
+    const out = document.getElementById('out');
+    const err = document.getElementById('err');
+    const dot = document.getElementById('dot');
+    const row = (k, v) => { const dt = document.createElement('dt'); dt.textContent = k; const dd = document.createElement('dd'); dd.textContent = v; out.append(dt, dd); };
+    const dur = (s) => { const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return [d && `${d} d`, (d || h) && `${h} h`, `${m} min`].filter(Boolean).join(' '); };
+    async function tick() {
+      try {
+        const r = await fetch('../api/health', { cache: 'no-store' });
+        if (!r.ok) throw new Error(r.status === 401 ? 'Sign in on the dashboard first' : `Server answered ${r.status}`);
+        const i = await r.json();
+        out.replaceChildren();
+        row('Status', i.status);
+        row('Version', i.version);
+        row('Commit', i.commit || 'unknown');
+        row('Built', i.builtAt ? new Date(i.builtAt).toLocaleString() : 'unknown');
+        row('Started', new Date(i.startedAt).toLocaleString());
+        row('Uptime', dur(i.uptimeSeconds));
+        err.hidden = true;
+        dot.className = 'dot ok';
+      } catch (e) {
+        err.textContent = e.message === 'Failed to fetch' ? 'Server not reachable' : e.message;
+        err.hidden = false;
+        dot.className = 'dot error';
+      }
+    }
+    tick();
+    setInterval(tick, 5000);
+  </script>
+</body>
+</html>

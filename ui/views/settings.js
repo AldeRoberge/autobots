@@ -3,6 +3,7 @@
 import { api } from '../lib/api.js';
 import { toast } from '../lib/dialog.js';
 import { h } from '../lib/dom.js';
+import { when } from '../lib/format.js';
 import { canNotify, notifyOn, setNotify } from '../lib/task-notify.js';
 import { addTemplate, setTemplates, templates } from '../lib/templates.js';
 import { LANGS, currentLang, setLang } from '../lib/i18n.js';
@@ -63,6 +64,33 @@ function transferSection() {
       input),
   ];
 }
+/** @type {{ version: string, commit: string, builtAt: string, startedAt: string } | null} */
+let about = null;
+let aboutAsked = false;
+/** Version and build stamp of the running server (GET /api/health), read once when Settings first opens. */
+function aboutSection() {
+  if (!aboutAsked) {
+    aboutAsked = true;
+    api('/api/health').then((i) => { about = i; if (view.name === 'settings') render(true); }, () => { aboutAsked = false; });
+  }
+  if (!about) return [h('h3', null, 'About')];
+  const repo = 'https://github.com/AldeRoberge/autobots';
+  const rows = [
+    ['Version', about.version],
+    ['Commit', about.commit ? h('a', { href: `${repo}/commit/${about.commit}`, target: '_blank', rel: 'noreferrer', 'data-notr': true }, about.commit) : 'unknown'],
+    ['Built', about.builtAt ? [new Date(about.builtAt).toLocaleString(), ' · ', when(Date.parse(about.builtAt))] : 'unknown'],
+    ['Started', when(Date.parse(about.startedAt))],
+  ];
+  return [
+    h('h3', null, 'About'),
+    h('div', { class: 'box' }, rows.map(([k, v]) => h('div', { class: 'row', style: 'padding:8px 16px;align-items:center;gap:8px;flex-wrap:wrap' },
+      h('b', { style: 'min-width:90px' }, k), h('span', { style: 'flex:1;min-width:0;overflow-wrap:anywhere' }, v)))),
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-top:10px' },
+      h('a', { class: 'btn', href: 'changelog/' }, 'Changelog'),
+      h('a', { class: 'btn', href: 'status/' }, 'Status'),
+      h('a', { class: 'btn', href: 'api/openapi.json' }, 'API description')),
+  ];
+}
 export function settingsView() {
   const cur = currentTheme();
   const grid = h('div', { class: 'theme-grid', role: 'group', 'aria-label': 'Theme' }, THEMES.map((t) => {
@@ -106,6 +134,7 @@ export function settingsView() {
     notify,
     prompts,
     S.hosted ? null : transferSection(),
+    aboutSection(),
     ob && !S.hosted ? [
       h('h3', null, 'Setup'),
       h('div', { class: 'box' }, ob.steps.map((s) => h('div', { class: 'row', style: 'padding:8px 16px;align-items:center;flex-wrap:wrap;row-gap:2px' },

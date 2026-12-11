@@ -41,6 +41,7 @@
     "test": "node --test \"test/*.test.ts\"",
     "typecheck": "tsc -p . && tsc -p tsconfig.ui.json",
     "lint": "node scripts/lint.mjs",
+    "openapi": "node scripts/gen-openapi.ts",
     "check": "npm run lint && npm run typecheck && npm test",
     "setup": "node scripts/setup.mjs",
     "handoff": "node scripts/handoff.mjs"

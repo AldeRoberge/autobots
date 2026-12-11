@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, normalize, sep } from 'node:path';
 import { ask, codeHitsFor, codeTools, type AskEvent, type AskTurn } from '../ask.ts';
 import { HttpError, json, sendFile, type Route } from '../http.ts';
@@ -16,6 +16,8 @@ export function coreRoutes(s: ServerCtx): Route[] {
     { method: 'GET', path: '/api/state', handle: ({ res }) => json(res, 200, s.view()) },
     // Version and uptime for dashboards and keepalives (src/health.ts).
     { method: 'GET', path: '/api/health', handle: ({ res }) => json(res, 200, healthInfo(s.r.startedAt)) },
+    // CHANGELOG.md as written, for the Changelog page and Settings > About.
+    { method: 'GET', path: '/api/changelog', handle: ({ res }) => json(res, 200, { markdown: readFileSync(new URL('../../CHANGELOG.md', import.meta.url), 'utf8') }) },
     // The non-secret, non-executable part of config.json (src/settingsfile.ts), to carry to another computer.
     { method: 'GET', path: '/api/settings/export', handle: ({ res }) => json(res, 200, exportSettings(cfg.home)) },
     {

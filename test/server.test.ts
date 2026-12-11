@@ -439,6 +439,25 @@ describe('autobots server', () => {
     });
   });
 
+  describe('status, changelog and OpenAPI', () => {
+    it('serves the status and changelog pages, and /api/health carries the build stamp', async () => {
+      assert.equal((await raw(h.port, '/status/')).status, 200);
+      assert.equal((await raw(h.port, '/changelog/')).status, 200);
+      const health = JSON.parse((await raw(h.port, '/api/health')).body);
+      assert.equal(typeof health.commit, 'string');
+      assert.equal(typeof health.builtAt, 'string');
+    });
+    it('returns the changelog text and an OpenAPI description of the live routes', async () => {
+      const log = JSON.parse((await raw(h.port, '/api/changelog')).body);
+      assert.match(log.markdown, /^# Changelog/);
+      const spec = JSON.parse((await raw(h.port, '/api/openapi.json')).body);
+      assert.equal(spec.openapi, '3.1.0');
+      assert.ok(spec.paths['/api/health'].get);
+      assert.ok(spec.paths['/api/tasks/{p1}/log'].get);
+      assert.ok(spec.paths['/api/tasks'].post.requestBody);
+    });
+  });
+
   describe('static UI', () => {
     it('serves index.html at /', async () => {
       const r = await raw(h.port, '/');

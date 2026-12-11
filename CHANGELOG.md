@@ -1,6 +1,8 @@
 # Changelog
 
 ## 2026-12-10
+- Settings has an About section (version, commit, build time, start time), and there are now Status and Changelog pages at `/status/` and `/changelog/`. The API is described in `docs/openapi.json` (also at `/api/openapi.json`), pages carry OpenGraph tags, and `launch.bat` starts the dashboard.
+  fr: Les Réglages ont une section À propos (version, commit, heure de compilation, heure de démarrage), et les pages État et Journal des changements existent à `/status/` et `/changelog/`. L'API est décrite dans `docs/openapi.json` (aussi à `/api/openapi.json`), les pages portent des balises OpenGraph et `launch.bat` démarre le tableau de bord.
 - Subscriptions cards: the weekly and 5-hour usage bars now sit together under the headline, in the same format.
   fr: Cartes Abonnements : les barres d'utilisation de la semaine et des 5 heures sont maintenant côte à côte sous le titre, avec le même format.
 - Subscriptions page: account emails and chart labels no longer get cut off or overlap, the forecast headline stands out more, and the usage line is easier to follow.

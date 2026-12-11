@@ -32,6 +32,8 @@ import { gatewayRoutes } from './routes/gateway.ts';
 import { RequestJournal } from './requests.ts';
 import { Budgets } from './budgets.ts';
 import { Credits } from './credits.ts';
+import { buildOpenApi } from './openapi.ts';
+import { appVersion } from './health.ts';
 import { coreRoutes } from './routes/core.ts';
 import { fileRoutes } from './routes/files.ts';
 import { taskRoutes } from './routes/tasks.ts';
@@ -170,6 +172,8 @@ export function startServer(r: Runner): Promise<{ server: Server; port: number; 
   const credits = new Credits(join(cfg.home, 'credits.json'));
   const ctx: ServerCtx = { r, cfg, store, push, view, summary, need, clients, scans: new Scans(), peers, status, chats, requests, budgets, credits };
   const routes: Route[] = [...coreRoutes(ctx), ...taskRoutes(ctx), ...repoRoutes(ctx), ...accountRoutes(ctx), ...onboardingRoutes(ctx), ...peerRoutes(ctx), ...chatRoutes(ctx), ...gatewayRoutes(ctx), ...fileRoutes(ctx)];
+  // The API description is built from the table above (src/openapi.ts).
+  routes.push({ method: 'GET', path: '/api/openapi.json', handle: ({ res }) => json(res, 200, buildOpenApi(routes, appVersion())) });
 
   // ── auth: one shared token. A browser trades it once (POST /api/login) for a signed session cookie that lasts a year. ──
   const tokenOk = (given: string) => {
